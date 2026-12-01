@@ -149,6 +149,8 @@ fn stale_device_index_is_rejected() {
         device_type: DeviceType::Cpu,
         memory_free: 0,
         memory_total: 0,
+        device_id: None,
+        caps: forge_core::DeviceCaps::default(),
     };
     assert!(Backend::open_device(&bogus).is_err());
 }

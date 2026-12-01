@@ -333,6 +333,8 @@ fn supports_op_and_props_reject_stale_index() {
         device_type: DeviceType::Cpu,
         memory_free: 0,
         memory_total: 0,
+        device_id: None,
+        caps: forge_core::DeviceCaps::default(),
     };
     assert!(bogus.props().is_err(), "stale props");
     assert!(bogus.supports_op(OpSpec::Add).is_err(), "stale probe");

@@ -43,6 +43,12 @@ pub struct DeviceInfo {
     pub device_type: DeviceType,
     pub memory_free: usize,
     pub memory_total: usize,
+    /// Backend-specific device id (often a PCI address). `None` when the
+    /// backend does not expose one, for example on CPU.
+    pub device_id: Option<String>,
+    /// Native capability flags. These describe what the backend *reports*; they
+    /// do not prove that a particular transfer or graph will overlap.
+    pub caps: DeviceCaps,
 }
 
 /// Load the ggml backend registry exactly once per process.
@@ -119,14 +125,24 @@ pub(crate) fn snapshot(index: usize) -> Result<DeviceInfo, crate::error::Error> 
         let mut free = 0usize;
         let mut total = 0usize;
         forge_sys::ggml_backend_dev_memory(dev, &mut free, &mut total);
-        Ok(DeviceInfo {
+        let mut info = DeviceInfo {
             index,
             name,
             description,
             device_type,
             memory_free: free,
             memory_total: total,
-        })
+            device_id: None,
+            caps: DeviceCaps::default(),
+        };
+        // `props` re-reads the same registry entry; it is the single place
+        // that translates the native caps block, so snapshot and `props()`
+        // cannot drift.
+        if let Ok(props) = info.props() {
+            info.device_id = props.device_id;
+            info.caps = props.caps;
+        }
+        Ok(info)
     }
 }
 
@@ -202,7 +218,7 @@ pub fn supports_gpu_offload() -> bool {
 
 /// Functionality flags for one registry device
 /// (`ggml_backend_dev_caps`, copied out by value).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DeviceCaps {
     /// Device supports asynchronous compute.
     pub async_compute: bool,
@@ -214,6 +230,34 @@ pub struct DeviceCaps {
     pub events: bool,
     /// Backend build supports memory mapping.
     pub mmap: bool,
+}
+
+impl DeviceCaps {
+    /// Backend reports asynchronous compute support. This is a capability
+    /// flag, not evidence that RAMforge currently has a safe async path.
+    pub fn supports_async_compute(&self) -> bool {
+        self.async_compute
+    }
+
+    /// Backend reports event objects for cross-stream ordering.
+    pub fn supports_events(&self) -> bool {
+        self.events
+    }
+
+    /// Backend can allocate host-visible buffers.
+    pub fn supports_host_buffer(&self) -> bool {
+        self.host_buffer
+    }
+
+    /// Backend can wrap caller-owned host pointers without a copy.
+    pub fn supports_buffer_from_host_ptr(&self) -> bool {
+        self.buffer_from_host_ptr
+    }
+
+    /// Backend build supports memory mapping.
+    pub fn supports_mmap(&self) -> bool {
+        self.mmap
+    }
 }
 
 /// Full property block for one registry device
@@ -555,5 +599,30 @@ mod tests {
         assert_eq!(DeviceType::from_ggml(dev_type::ACCEL), DeviceType::Accel);
         assert_eq!(DeviceType::from_ggml(dev_type::META), DeviceType::Meta);
         assert_eq!(DeviceType::from_ggml(1234), DeviceType::Unknown(1234));
+    }
+
+    #[test]
+    fn device_caps_default_is_explicitly_unsupported() {
+        let caps = DeviceCaps::default();
+        assert!(!caps.supports_async_compute());
+        assert!(!caps.supports_events());
+        assert!(!caps.supports_host_buffer());
+        assert!(!caps.supports_buffer_from_host_ptr());
+        assert!(!caps.supports_mmap());
+    }
+
+    #[test]
+    fn enumerate_devices_exposes_consistent_caps() {
+        let devices = enumerate_devices();
+        assert!(
+            !devices.is_empty(),
+            "at least the CPU backend is registered"
+        );
+        for device in &devices {
+            let props = device.props().expect("props for a live registry index");
+            assert_eq!(device.caps, props.caps);
+            assert_eq!(device.device_id, props.device_id);
+            assert_eq!(device.device_type, props.device_type);
+        }
     }
 }
