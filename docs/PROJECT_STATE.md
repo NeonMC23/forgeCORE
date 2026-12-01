@@ -20,6 +20,18 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
+## Device capability snapshots (2026-12-01)
+
+`DeviceInfo` now carries the backend device id and the native capability block
+copied from `ggml_backend_dev_props`: asynchronous compute, events,
+host-visible buffers, caller-owned pointer wrapping, and mmap support.
+`DeviceCaps` exposes these as explicit accessors and defaults to all-false.
+`enumerate_devices` and `DeviceInfo::props()` share one translation path; a test
+compares every live device against `props()`. These are backend reports: the
+async/event flags do **not** prove that a graph or transfer can be overlapped
+safely, and RAMforge keeps `overlap_proven = false` until a native interval hook
+exists.
+
 ## Native resource-lifetime contract (2026-10-30)
 
 The native pin is unchanged. The tracked residency patch now adds:
