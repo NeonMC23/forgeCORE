@@ -20,6 +20,15 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
+## Real GPU validation (2026-12-01)
+
+Out-of-tree Vulkan and CUDA builds were produced from the unchanged pinned
+source. `examples/devices` reports both Vulkan devices (Intel UHD and RTX 3050)
+and the CUDA device; `examples/multi_device` loads a GGUF across explicit device
+indices, runs greedy decode, and prints native per-layer placement. A 1.5B model
+split 15 layers to Intel UHD and 14 to the RTX 3050 produced correct greedy
+tokens. No native source or protected patch was modified.
+
 ## Device capability snapshots (2026-12-01)
 
 `DeviceInfo` now carries the backend device id and the native capability block
