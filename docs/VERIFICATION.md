@@ -65,7 +65,16 @@ cargo test -p forge-core --test kv_state --locked
 cargo test -p forge-core --test expert_boundary --locked
 cargo test -p forge-core --test expert_boundary_cancel --locked
 cargo test -p forge-core --test expert_boundary_ffi_safety --locked
+cargo test -p forge-core --test paged_kv --locked
 cargo test -p forge-core --test public_api_contract --locked
+
+# Opt-in real-model paged-KV copy-bridge validation (requires a local standard
+# attention GGUF, e.g. Qwen2.5-1.5B; does not claim native PagedAttention)
+FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
+  cargo test -p forge-core --test paged_kv_real --locked -- --ignored --nocapture
+
+# Reproducible JSON microbenchmark of the implemented paged-KV bridge operations
+cargo run --quiet -p forge-core --example paged_kv_bench --locked
 
 # Documentation and fixture integrity
 sh scripts/check-docs.sh
@@ -101,6 +110,9 @@ cargo run --quiet -p forge-core --example devices --locked
      (`mapping_ranges::repacked_tensors_are_reported_anonymous`).
    - GPT-NeoX/Pythia: `FORGE_GPTNEOX_MODEL=<gptneox gguf>`
      (`gptneox_execution`).
+   - Paged-KV copy-bridge real-model parity: `FORGE_PAGED_KV_MODEL=<gguf>`
+     (`paged_kv_real`; explicit host copy/repack bridge only, not native
+     PagedAttention).
 
    Run them explicitly with `cargo test ... -- --ignored`. If the required
    environment variable is missing, the test fails with a clear prerequisite

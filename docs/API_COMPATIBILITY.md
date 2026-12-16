@@ -82,6 +82,19 @@ lockstep.
   the decode thread and must not re-enter decode/context mutation. A binding
   call from inside a demand callback is permitted only when the context is the
   sole active and in-flight context; otherwise it returns `Busy`.
+- **Paged KV boundary (contract version 1, R11.6):**
+  `forge_core::paged_kv::{PagedKvFormat, PagedKvLayout, PagedKvBlockId,
+  PagedKvBlockTable, PagedKvBlockMut, PagedKvBlockRef, PagedKvCapabilities,
+  PagedKvTransferReport, PagedKvNativeObservation, PagedKvError}` and
+  `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv,
+  observe_paged_kv}`. This is an explicit synchronous host copy/repack boundary
+  between native sequence KV state and caller-owned host paged blocks. Native
+  attention does **not** consume external paged blocks; PagedAttention is not
+  implemented and is blocked on a native extension (see `docs/PAGED_KV.md`).
+  Supported format subset: F32/F16/BF16, equal K/V types, standard
+  single-attention `llama_kv_cache`, contiguous positions from zero, explicit
+  `FlashAttnType::Enabled`/`Disabled`, empty destination for import. No device
+  KV tier or quantized KV support.
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -115,8 +128,8 @@ lockstep.
   `context error: `, `decode error: `, `logits error: `, `batch error: `,
   `staging error: `, `memory error: `, `state error: `, `gguf error: `,
   `tokenizer error: `, `sample error: `, `embeddings error: `, `backend error: `).
-  `ResidencyError` is an explicit enum. Callers may match prefixes/typed
-  errors; changing an existing prefix is breaking.
+  `ResidencyError` and `PagedKvError` are explicit enums. Callers may match
+  prefixes/typed errors; changing an existing prefix is breaking.
 - **Deprecation:** public compatibility items are removed only after a
   documented deprecation/migration window; no compatibility API is removed in
   this campaign.

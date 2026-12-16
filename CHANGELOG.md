@@ -23,6 +23,13 @@ and release policy.
   `context/expert.rs`, preserving the public `forge_core::context` paths.
 - Workspace package metadata, MSRV policy (`1.88`), compatibility policy,
   public API contract test, and this changelog.
+- R11.6 paged-KV boundary (`forge_core::paged_kv`): provider-neutral layout,
+  block-table, generation/COW validation, capability/observation types and
+  explicit synchronous native sequence-state export/import bridge
+  (`Context::{export_paged_kv, import_paged_kv, observe_paged_kv}`) for
+  caller-owned host paged blocks. Does **not** implement native PagedAttention;
+  native attention remains contiguous and the blocker/native extension is
+  documented in `docs/PAGED_KV.md`.
 
 ### Fixed / hardened
 
@@ -49,6 +56,11 @@ and release policy.
 
 ### Validation
 
+- R11.6 deterministic `paged_kv` tests cover F16/flash and F32/transposed-V
+  roundtrips, truncate/re-append, COW, validation/no-partial-write,
+  import/capacity-failure recovery and empty sequences; opt-in Qwen2.5-1.5B
+  validation matched contiguous logits with zero max abs diff; JSON benchmark
+  and real evidence live under `docs/evidence/R11_6_PAGED_KV/`.
 - Deterministic CPU tests cover static placement, binding atomicity, consume
   proof, demand ordering, failure/retry, panic/release failure, cancellation,
   callback-scoped binding exclusivity, context teardown/model unload, and raw

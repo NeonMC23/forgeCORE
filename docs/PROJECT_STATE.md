@@ -185,9 +185,43 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   not bindable; native slab bytes are separate from RAMforge budgets. See
   [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md). Deterministic tests:
   `expert_boundary` (8), `expert_boundary_cancel` (1),
-  `expert_boundary_ffi_safety` (1), and `public_api_contract` (4); full CPU
-  verification result at this consolidation milestone: **441 passed, 0 failed,
-  36 ignored**.
+  `expert_boundary_ffi_safety` (1), and `public_api_contract` (5); full CPU
+  verification result at this consolidation milestone: **455 passed, 0 failed,
+  37 ignored** (including 8 deterministic `paged_kv` integration tests and the
+  opt-in `paged_kv_real` test; R11.6 unit tests are in the library unit total).
+
+## R11.6 native paged-KV boundary (2026-12-16)
+
+- **Verdict:** partially complete / native PagedAttention blocked on pinned
+  backend. The pinned llama.cpp cache owns contiguous internal K/V tensors and
+  exposes no external block-storage or block-table attention C API; no native
+  source or protected patch change was made.
+- **Delivered:** `forge_core::paged_kv` provider-neutral descriptors
+  (`PagedKvFormat`, `PagedKvLayout`, `PagedKvBlockId`, `PagedKvBlockTable`,
+  `PagedKvBlockMut/Ref`, `PagedKvError`, capabilities/observation/report types)
+  and `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv,
+  observe_paged_kv}`: an explicit synchronous host copy/repack bridge between
+  native sequence KV state and caller-owned host paged blocks using public
+  `llama_state_seq_*` APIs. Supported subset: standard single-attention cache,
+  F32/F16/BF16 equal K/V, explicit flash-attention Enabled/Disabled, contiguous
+  positions from zero, empty destination for import; hybrid/recurrent/iswa/
+  DSV4/MLA/PLE/MROPE and quantized/device KV reject explicitly.
+- **Safety:** blocks are borrowed only for one synchronous call and never
+  retained by native code; stale generations, context/sequence mismatch,
+  duplicate/missing/wrong-size blocks, immutable/shared COW rejects, and
+  destination-not-empty rejects happen before writes or native mutation;
+  context remains usable after native capacity failure. `observe_paged_kv`
+  reports zero retained external blocks and no native paged attention.
+- **Validation:** 8 deterministic `paged_kv` integration tests + unit tests
+  cover F16 flash-enabled and F32 flash-disabled transposed-V roundtrips,
+  truncate/re-append, COW, shared immutable prefix restore, validation/
+  no-partial-write, import rejection, empty roundtrip and capacity-failure
+  recovery. Opt-in real Qwen2.5-1.5B Q4_0
+  validation matched contiguous next-token logits with max abs diff `0.0` for
+  both flash-enabled F16 and flash-disabled F32. Benchmark JSON and real
+  evidence are under `docs/evidence/R11_6_PAGED_KV/`; see
+  [`PAGED_KV.md`](PAGED_KV.md) for the complete contract, native blocker audit
+  and required future native extension.
 
 ## Historical validation snapshot (2026-10-24)
 

@@ -26,6 +26,7 @@ after each milestone.
 | [`docs/MAPPING_LIFECYCLE.md`](MAPPING_LIFECYCLE.md) | Current reference | Native mapping identity, generation and invalidation guarantees |
 | [`docs/RESIDENCY_VALIDATION.md`](RESIDENCY_VALIDATION.md) | Current reference | Controlled page-residency experiment method and caveats |
 | [`docs/EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md) | Current reference | Static routed-expert host-slab binding and pre-layer actual-demand boundary |
+| [`docs/PAGED_KV.md`](PAGED_KV.md) | Current reference | R11.6 paged-KV descriptors, explicit native copy/repack bridge and native PagedAttention blocker |
 | [`docs/API_COMPATIBILITY.md`](API_COMPATIBILITY.md) | Current reference | Public/advanced/internal surface classification, semver/MSRV/feature/release policy and contracts |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Current | Unreleased changes and release notes |
 | [`docs/LICENSING.md`](LICENSING.md) | Current reference | Repository/upstream licensing and committed synthetic fixtures |
@@ -45,6 +46,7 @@ record instead.
 | [`docs/AUDIT.md`](AUDIT.md) | 2026-09-24 initial pre-pivot repository audit |
 | [`docs/POST_P6_COMPLETENESS_AUDIT.md`](POST_P6_COMPLETENESS_AUDIT.md) | 2026-10-06 v3.1.2 low-level completeness audit |
 | [`docs/PHASE_6_ENGINEERING_REPORT.md`](PHASE_6_ENGINEERING_REPORT.md) | Phase 6 operator/graph/abort-safety report |
+| [`docs/evidence/R11_6_PAGED_KV/`](evidence/R11_6_PAGED_KV/) | R11.6 paged-KV copy-bridge benchmark and real Qwen2.5-1.5B validation JSON |
 | [`docs/handoff/`](handoff/README.md) | Imported historical RAMforge V3.0.2 handoff package |
 | [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) | Archived pre-pivot source/tests (not compiled) |
 

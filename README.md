@@ -195,6 +195,29 @@ RAMforge measured Qwen four-layer host preparation falling from 276 ms to
 178 ms with direct coalesced reads, and about 7% lower end-to-end latency with
 asynchronous host reads. See `docs/NATIVE.md`.
 
+## Paged KV boundary and explicit copy bridge (R11.6)
+
+`forge_core::paged_kv` defines a provider-neutral, validated paged KV
+descriptor/block-table boundary (`PagedKvLayout`, `PagedKvFormat`,
+`PagedKvBlockId`, `PagedKvBlockTable`, `PagedKvBlockMut/Ref`, `PagedKvError`)
+and an explicit synchronous native sequence-state copy/repack bridge:
+`Context::export_paged_kv`, `Context::import_paged_kv`,
+`Context::observe_paged_kv`, and `Context::paged_kv_capabilities`.
+
+The pinned native backend still owns a contiguous internal KV cache and has no
+external block-table or paged-attention hook; the bridge copies committed KV
+state to/from caller-owned host paged blocks via the public
+`llama_state_seq_*` APIs. Native attention does **not** consume external paged
+blocks, and native PagedAttention remains a documented future native-extension
+work item. Supported deterministic paths cover standard single-attention
+caches, F32/F16/BF16, explicit flash attention Enabled/Disabled (including the
+transposed-V layout), contiguous positions from zero, truncation/re-append,
+COW/immutable block rejection, stale generation and failure recovery. Real
+Qwen2.5-1.5B validation matched contiguous next-token logits with zero max abs
+diff. See [`docs/PAGED_KV.md`](docs/PAGED_KV.md), the R11.6 section of
+[`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md), and machine-readable evidence
+under [`docs/evidence/R11_6_PAGED_KV/`](docs/evidence/R11_6_PAGED_KV/).
+
 ## Controlled residency validation
 
 `forge_core::residency_experiment` provides an isolated Linux validation
@@ -227,6 +250,8 @@ and invalidation assumptions.
 - `docs/LICENSING.md` — upstream license terms, attribution and committed
   synthetic fixtures.
 - `docs/GGUF_OWNERSHIP.md` — deliberate forgeCORE/RAMforge GGUF split.
+- [`docs/PAGED_KV.md`](docs/PAGED_KV.md) — R11.6 paged-KV boundary, explicit
+  native copy/repack bridge, native backend audit and PagedAttention blocker.
 - `docs/PIVOT.md`, `docs/POST_P6_COMPLETENESS_AUDIT.md`,
   `docs/PHASE_6_ENGINEERING_REPORT.md`, `docs/handoff/` — historical evidence
   snapshots (frozen; see the documentation index).
@@ -234,7 +259,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-16 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation):**
+**Verified 2026-12-16 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 paged-KV boundary):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -242,7 +267,10 @@ and invalidation assumptions.
   tensor/views/eager F32 ops/graphs/CPU plans, payload-lazy GGUF structural
   inspection, checked quantization geometry, Linux residency contract
   primitives, and the CPU host-slab expert boundary/static MoE placement
-  contract (contract version 1).
+  contract (contract version 1), and the R11.6 paged-KV descriptor/layout
+  contract with its explicit synchronous native sequence-state copy/repack
+  bridge (host blocks only; native PagedAttention is not implemented and is
+  blocked on a native backend extension).
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
   observation, scheduler trace and expert-routing observation. Recorded
@@ -263,8 +291,10 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **441 passed, 0 failed, 36 ignored**; ignored tests are explicit
+  **455 passed, 0 failed, 37 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
+  MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` and
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass.
 - Deterministic fixtures execute real validation by default: four committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`) and 28
   structural/malformed GGUF fixtures
@@ -273,8 +303,9 @@ and invalidation assumptions.
 - `scripts/verify.sh` is the single verification entry point; native pin/patch
   integrity is checked by `scripts/verify-native-pin.sh`; CPU CI workflows are
   in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`) and now
-  include an MSRV job. The workflows were locally validated structurally; the
-  first remote GitHub Actions run has not been observed yet.
+  include an MSRV job. Hosted CPU CI (docs/fixtures, CPU native build/lint/tests,
+  MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
 - Remaining deferred work is recorded honestly in the roadmap: no GPU/VRAM
-  expert tier, no generic backend-neutral staging abstraction yet (FC-5), no
+  expert tier, no native PagedAttention (blocked on a protected native
+  extension), no generic backend-neutral staging abstraction yet (FC-5), no
   async/multi-backend scheduler (FC-7+), and no release tag/published crates.

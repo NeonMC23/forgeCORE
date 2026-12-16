@@ -48,8 +48,9 @@ Studio workflows/plugins.
 
 ## 3. Interfaces forgeCORE provides to RAMforge
 
-RAMforge's adapter currently consumes the following safe surfaces (audited
-read-only at RAMforge `6f7d46d`):
+RAMforge's adapter consumes the following safe surfaces (RAMforge baseline
+pinned to forgeCORE `113d30febbec9542a14460d1033fd71aaea13908`; current R11.5
+host paged KV manager is not yet wired to the R11.6 bridge):
 
 | Surface | API / purpose | Stability recommendation |
 |---|---|---|
@@ -62,6 +63,7 @@ read-only at RAMforge `6f7d46d`):
 | Residency/lifetime facts | `Model::{instance_id,lifetime_state,residency_contract_version,release_mapping_pages,tensor_mappings,release_tensor_pages,prefetch_tensor_pages,sample_tensor_pages}`, `Context::lifetime_state`, `ResidencyError`, `PageSample`/`PageReleaseResult` | Stable core Linux contract version 1; platform-unsupported explicit |
 | Observation/diagnostics | `ContextTraceOptions`/`TraceEvent`, `NodeDispatchOptions`/events/summary, `ExpertRoutingOptions`/observations | Experimental/advanced; diagnostics-only, CPU/pin-specific |
 | Expert boundary (R11.3) | `Model::{expert_info, expert_tensors}`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, expert_boundary_events, expert_lifecycle_state}`, `ExpertDemandHandler` and `expert` types | Advanced contract version 1, CPU host-slab static placement and actual-demand windows; no GPU/VRAM/async/prefetch claim |
+| Paged KV boundary (R11.6) | `forge_core::paged_kv` descriptors/table/errors and `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv, observe_paged_kv}` | Advanced contract version 1, explicit host copy/repack bridge only; native attention does not consume external blocks and native PagedAttention is blocked on a native extension (`PAGED_KV.md`) |
 | CUDA staging lifecycle | `Context::{stage_layer_cuda, staged_layer_info, invalidate_graph, evict_layer_cuda, staging_state, stage_layer_pending_cuda, commit_pending_cuda, commit_pending_delta_cuda, discard_pending_cuda, set_staging_pool_limit, set_staging_standby_limit, ...}` and `forge_core::staging` (`Engine`, `StagingBuffer`, direct fd reads, batch H2D) | Experimental/backend-specific; CUDA-driver-specific, requires native patch and recorded GPU validation |
 | GGUF inspection / quant geometry | `forge_core::gguf` (`inspect*`), `QuantFormat`, `block_spec`, `row_bytes`, `tensor_bytes` | Stable strict contract; RAMforge has separate richer parser |
 
@@ -88,22 +90,22 @@ read-only at RAMforge `6f7d46d`):
 
 ## 5. Dependency pin and compatibility state
 
-- RAMforge's published workspace baseline pins
-  `forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "631cbae" }`;
-  its current local R11.3 integration uses a development `[patch]` to the
-  sibling forgeCORE checkout until a new forgeCORE revision is published.
+- RAMforge consumes `forge-core` through a pinned immutable Git revision
+  (`113d30febbec9542a14460d1033fd71aaea13908`) with no local sibling `[patch]`
+  override; the consumer-side contract is documented in RAMforge's
+  `docs/FORGECORE_INTEGRATION.md`.
 - forgeCORE has no tags/releases and all crates are `0.1.0`. **FC-2** establishes
   the consumption contract in [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md):
   workspace metadata/MSRV (`1.88`), stable/advanced/internal surface classes,
   semver/error/feature/release policy, and the deterministic
   `public_api_contract` test. A first release tag remains a deliberate
   release-time action, not implied by local validation.
-- RAMforge should consume a published forgeCORE tag/commit through the safe
-  `forge-core` surface and remove its local sibling patch once that revision is
-  pushed; forgeCORE itself depends on no consumer repository.
-- Explicit contract versions are `RESIDENCY_CONTRACT_VERSION = 1` and
-  `EXPERT_CONTRACT_VERSION = 1`; both are checked against native readbacks.
-  No general API/backend capability negotiation exists yet.
+- forgeCORE depends on no consumer repository; RAMforge should continue to pin
+  verified published Git revisions and avoid permanent local paths.
+- Explicit contract versions are `RESIDENCY_CONTRACT_VERSION = 1`,
+  `EXPERT_CONTRACT_VERSION = 1`, and `PAGED_KV_CONTRACT_VERSION = 1` (the last
+  covers the explicit host copy/repack boundary; native PagedAttention remains
+  unimplemented). No general API/backend capability negotiation exists yet.
 
 ## 6. Required interface discipline for future work
 
