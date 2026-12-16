@@ -119,12 +119,15 @@ The pin is `LLAMA_TAG`/`LLAMA_SHA` at the top of
 
 The Rust API enumerates whatever the native build registered.
 `registered_backends()` reports backend names and device counts;
-`enumerate_devices()` reports individual devices. This environment builds
-CPU-only (no GPU device is currently usable). To enable accelerators,
-reconfigure the native tree with the ggml backend flags, e.g.
-`-DGGML_CUDA=ON` (see upstream `ggml/CMakeLists.txt` for the full list),
-rebuild, and re-run the suite — `enumerate_devices`, `registered_backends`,
-and the GPU probe test pick new backends up with no Rust changes.
+`enumerate_devices()` reports individual devices. The default workspace
+`build/` tree is CPU-only (`GGML_CUDA=OFF`). A separate `build-cuda/` tree can
+be configured with the CUDA script below; running it requires CUDA runtime
+libraries (for example `libcudart.so.13` and `libcublas.so.13`) on the loader
+path in addition to the driver. To enable accelerators, reconfigure the native
+tree with the ggml backend flags, e.g. `-DGGML_CUDA=ON` (see upstream
+`ggml/CMakeLists.txt` for the full list), rebuild, and re-run the suite —
+`enumerate_devices`, `registered_backends`, and the GPU probe test pick new
+backends up with no Rust changes.
 
 A CUDA build additionally requires a driver/kernel-module match, the CUDA
 toolkit (`nvcc`), and compatible host compilers. Device discovery alone is not

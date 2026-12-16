@@ -207,28 +207,43 @@ and invalidation assumptions.
 
 ## Docs
 
-- `docs/PIVOT.md` — why the pivot, what was kept/removed, API and FFI
-  design, verified ggml semantics, validation record.
-- `docs/NATIVE.md` — native dependency runbook.
+- `docs/audits/FORGECORE_ARCHITECTURE_AUDIT.md` — verified current-state
+  architecture, capability and gap audit (2026-12-16).
+- `docs/roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md` — prioritized development
+  milestones with dependencies and acceptance criteria.
+- `docs/INTEGRATION.md` — forgeCORE responsibilities and interfaces with
+  RAMforge and the wider forge ecosystem.
+- `docs/NATIVE.md` — native dependency runbook and pin management.
+- `docs/PIVOT.md` — historical why-pivot/API/FFI design record.
 - `docs/LICENSING.md` — upstream license terms and attribution.
 - `docs/CONVENTIONS.md` — conventions governing the frozen oracles.
-- `docs/handoff/` — historical pre-pivot notes (frozen).
+- `docs/GGUF_OWNERSHIP.md` — deliberate forgeCORE/RAMforge GGUF split.
+- `docs/handoff/` — historical pre-pivot notes (frozen evidence records).
 
 ## Status
 
-CPU-validated milestone: device discovery, F32 add/matmul execution,
-model loading with metadata, context/batch/decode/logits CPU
-inference path, native tokenizer (encode/decode/vocab), native
-sampler chains (greedy/dist/temp/top-k/top-p/min-p), model
-GPU-offload wiring (layer counts, split modes, device selection,
-tensor splits, mmap/mlock and mmap-no-prefetch modes, capability facts), context/batch
-extension (effective sizing, multi-sequence and embedding batches,
-threading, pooling/attention/flash selection, embedding outputs,
-advisory KV/op offload flags), native KV sequence ops and
-byte-oriented state snapshots (clear/remove/copy/keep, position
-shifts, exact state sizes, KV cache dtypes), and explicit validation
-errors — 383 tests green with strict clippy (3 opt-in tests ignored). Out of scope here:
-generation policy/loops, allocated/resident memory reporting
-(unavailable in the pinned C API), memory estimation, streaming,
-residency control, multi-GPU orchestration, and RAMforge integration
-(see `docs/handoff/` reports for the phased roadmap state).
+**Verified by the 2026-12-16 architecture audit:**
+
+- Implemented and CPU-tested: model loading/options/metadata, context /
+  batch / decode / logits / embeddings, tokenizer, sampler chains,
+  KV/state primitives, device/backend discovery and capability facts,
+  tensor/views/eager F32 ops/graphs/CPU plans, payload-lazy GGUF structural
+  inspection, checked quantization geometry, and Linux residency contract
+  primitives.
+- Implemented, hardware/opt-in dependent: static GPU offload configuration,
+  CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
+  observation, scheduler trace and expert-routing observation. Recorded
+  CUDA/Vulkan/multi-device validation is documented in
+  `docs/PROJECT_STATE.md` and `docs/NATIVE.md`; it requires matching native
+  builds and runtime libraries (and is not reproducible in every environment).
+- Default CPU test run at audited HEAD: **427 passed, 0 failed, 23 ignored**.
+  Fixture-gated tests pass by early return when fixture environment variables
+  are unset and are not executed real-model coverage.
+- Known verification debt at audited HEAD: `cargo fmt --all -- --check` and
+  strict `cargo clippy --workspace --all-targets --locked -- -D warnings`
+  currently fail on pre-existing formatting/lint issues (tracked in roadmap
+  milestone FC-1).
+
+Current limitations and professionalization work (CI, API versioning,
+modularity, backend-neutral staging, missing async/scheduler primitives) are
+recorded in the audit and roadmap linked above.

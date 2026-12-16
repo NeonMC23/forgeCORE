@@ -1,6 +1,15 @@
 # forgeCORE project state
 
-**As of:** 2026-10-30<br>
+> **Audit note (2026-12-16):** This document mixes current capability sections
+> with older historical validation snapshots. The verified current state, gaps
+> and roadmap are in the [architecture audit](audits/FORGECORE_ARCHITECTURE_AUDIT.md),
+> [development roadmap](roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md) and
+> [integration assessment](INTEGRATION.md). Statements below such as "No GPU
+> hardware was available" or "GPU execution is not validated" describe earlier
+> validation periods; later sections and recorded CUDA/Vulkan evidence
+> supersede them.
+
+**As of:** 2026-10-30 (with later dated sections)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -115,8 +124,11 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   reuses reported explicitly. Cache entries are bounded and freshness-windowed.
   Native per-page states let one deduplicated observation drive per-source
   resident/nonresident/unknown, exclusive/shared, fresh/reused, skipped, and
-  budget-excluded accounting without redundant `mincore()` calls. It is still residency observation only. GPU execution is **not** validated on
-  hardware in this environment.
+  budget-excluded accounting without redundant `mincore()` calls. It is still
+  residency observation only. GPU execution has recorded hardware validation
+  (see "Real GPU validation" above and `docs/NATIVE.md`); it requires a
+  matching native build and runtime libraries and is not universally
+  reproducible in every environment.
 - `Model → Context → Batch → decode → Logits` CPU inference path, with
   real-model validation on `llama` (SmolLM2), `qwen2` (Qwen2.5-1.5B), and
   `gptneox` (Pythia-70M).
@@ -333,8 +345,10 @@ read-only in the RAMforge run inventory.
 
 ## Explicit limitations
 
-- No GPU hardware was available. GPU/offload code paths compile and validate
-  inputs, but real device execution is unverified.
+- Historical pre-2026-11 snapshot: no GPU hardware was available and real
+  device execution was unverified. Recorded CUDA/Vulkan validation is in the
+  later sections above; those paths still require matching native builds and
+  runtime libraries to reproduce.
 - Async/multi-device scheduling graphs, events, explicit buffer-type selection,
   and `tensor_buft_overrides` are not implemented.
 - KV allocated/resident bytes and per-layer K/V read-back are unavailable in
