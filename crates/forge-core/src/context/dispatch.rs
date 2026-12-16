@@ -85,7 +85,7 @@ pub struct NodeDispatchEvent {
     pub op_name: Option<String>,
     pub op_name_truncated: bool,
     /// Declared source tensor names, in native source order, truncated to
-    /// [`MAX_DISPATCH_SOURCES`] entries.
+    /// `MAX_DISPATCH_SOURCES` entries.
     pub source_names: Vec<String>,
     /// Bounded per-source mapping ranges and reference counts. Residency is
     /// aggregated once in [`NodeDispatchEvent::dispatch_sample`].

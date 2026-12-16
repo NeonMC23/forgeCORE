@@ -10,8 +10,8 @@
 //! the quantization **interface** every format will implement:
 //!
 //! 1. exact block geometry ([`block_spec`]);
-//! 2. scalar row dequantization ([`dequantize_row`]);
-//! 3. reference dot/matvec over dequantized rows ([`matvec_reference`]);
+//! 2. scalar row dequantization (`dequantize_row`);
+//! 3. reference dot/matvec over dequantized rows (`matvec_reference`);
 //! 4. deterministic block-level tests (below and in `tests/quant_contract.rs`).
 //!
 //! Formats without a reviewed scalar decoder return an explicit
@@ -32,7 +32,7 @@
 //!   low 4-bit nibbles, 64 bytes of high 2-bit groups, 16 signed int8
 //!   scales, then the little-endian F16 super-block scale `d`;
 //!   `value = d * scale * (six_bit_quant - 32)`. The byte map is
-//!   documented on [`dequantize_block_q6_k`].
+//!   documented on `dequantize_block_q6_k`.
 //!
 //! ## Row geometry
 //!
