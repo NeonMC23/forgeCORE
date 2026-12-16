@@ -144,6 +144,20 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   file ranges and quantization geometry) through `forge_core::gguf`.
 - Quantization storage geometry through `forge_core::quant`
   (`block_spec`, `row_bytes`, `tensor_bytes`, `QuantFormat`).
+- Expert boundary and static MoE placement (R11.3, 2026-12-16):
+  `Model::expert_info` / `expert_tensors` classify routed vs shared expert
+  tensors; `Context::bind_expert_slices` / `unbind_expert_slices` /
+  `unbind_all_experts` / `expert_bindings` validate and copy selected routed
+  slices into native-owned aligned host slabs for CPU `MUL_MAT_ID` with
+  generation invalidation and observed consume counts;
+  `Context::set_expert_demand_handler` delivers actual post-top-k selected
+  expert ids before MoE weights are consumed, with bounded events, lifecycle
+  counters, clean failure/cancel cleanup and retry support. GPU/repacked
+  host-slab binding is rejected explicitly; shared tensors are classified but
+  not bindable; native slab bytes are separate from RAMforge budgets. See
+  [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md). Deterministic tests:
+  `expert_boundary` (7) and `expert_boundary_cancel` (1); full CPU verification
+  result at this milestone: **430 passed, 0 failed, 36 ignored**.
 
 ## Historical validation snapshot (2026-10-24)
 

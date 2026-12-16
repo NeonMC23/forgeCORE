@@ -56,6 +56,8 @@ cargo test -p forge-core --test gguf_fixture --locked
 cargo test -p forge-core --test cpu_decode --locked
 cargo test -p forge-core --test tokenizer --locked
 cargo test -p forge-core --test kv_state --locked
+cargo test -p forge-core --test expert_boundary --locked
+cargo test -p forge-core --test expert_boundary_cancel --locked
 
 # Documentation and fixture integrity
 sh scripts/check-docs.sh

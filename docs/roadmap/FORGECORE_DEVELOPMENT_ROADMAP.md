@@ -62,7 +62,7 @@ Guardrails for all future milestones:
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Needed**: 0.1.0, no tags/features/MSRV, string error | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Needed**: context monolith, CUDA leakage, orphan files | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Partial**: pin/patch tracked; ABI check conditional; GPU validation non-reproducible | Medium |
-| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Missing/partial**: Buffer facts-only, CUDA-specific staging, no explicit bufts/overrides | High |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Partial (R11.3, 2026-12-16):** CPU routed-expert static host-slab binding + actual-demand boundary added (`EXPERT_BOUNDARY.md`); Buffer facts-only, CUDA-specific staging, generic explicit bufts/overrides still open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
 | FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Missing** | High |
 | FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **CUDA-only experimental** | High |

@@ -22,6 +22,7 @@ pub mod context;
 pub mod device;
 pub mod dtype;
 pub mod error;
+pub mod expert;
 pub mod gguf;
 pub mod graph;
 pub mod memory;
@@ -52,6 +53,13 @@ pub use device::{
 };
 pub use dtype::DType;
 pub use error::{Error, Result};
+pub use expert::{
+    ExpertBindOutcome, ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind,
+    ExpertBoundarySummary, ExpertDemandHandler, ExpertDemandRequest, ExpertLifecycleState,
+    ExpertPlacement, ExpertReleaseRequest, ExpertSlice, ExpertSliceId, ExpertTensorInfo,
+    ExpertTensorKind, ExpertWindowOutcome, ModelExpertInfo, EXPERT_CONTRACT_VERSION,
+    MAX_EXPERT_BOUNDARY_EVENTS,
+};
 pub use forge_staging as staging;
 pub use gguf::{
     inspect as inspect_gguf, inspect_bytes as inspect_gguf_bytes,

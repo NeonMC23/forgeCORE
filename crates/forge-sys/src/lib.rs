@@ -365,6 +365,207 @@ pub struct llama_staged_layer_info {
     pub reserved: u32,
 }
 
+/// Native expert-boundary status/kind constants (`llama.h`).
+pub mod expert {
+    pub const TENSOR_OTHER: i32 = 0;
+    pub const TENSOR_ROUTED: i32 = 1;
+    pub const TENSOR_SHARED: i32 = 2;
+
+    pub const PLACEMENT_MODEL_STORAGE: u32 = 0;
+    pub const PLACEMENT_HOST_BOUND_SLAB: u32 = 1;
+
+    pub const OK: i32 = 0;
+    pub const ERR_INVALID_ARGUMENT: i32 = -1;
+    pub const ERR_NOT_MOE: i32 = -2;
+    pub const ERR_UNKNOWN_TENSOR: i32 = -3;
+    pub const ERR_NOT_ROUTED: i32 = -4;
+    pub const ERR_EXPERT_RANGE: i32 = -5;
+    pub const ERR_SIZE_MISMATCH: i32 = -6;
+    pub const ERR_UNSUPPORTED_LAYOUT: i32 = -7;
+    pub const ERR_BUSY: i32 = -8;
+    pub const ERR_ALLOCATION: i32 = -9;
+    pub const ERR_DUPLICATE: i32 = -10;
+    pub const ERR_NOT_BOUND: i32 = -11;
+    pub const ERR_CALLBACK: i32 = -12;
+    pub const ERR_ABORTED: i32 = -13;
+    pub const ERR_STALE_GENERATION: i32 = -14;
+    pub const ERR_UNSUPPORTED_BACKEND: i32 = -15;
+
+    pub const WINDOW_COMPLETED: u32 = 0;
+    pub const WINDOW_CANCELLED: u32 = 1;
+}
+
+/// `struct llama_model_expert_info` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_model_expert_info {
+    pub is_moe: i32,
+    pub n_expert: i32,
+    pub n_expert_used: i32,
+    pub n_layer: i32,
+    pub routed_tensor_count: i32,
+    pub shared_tensor_count: i32,
+    pub binding_generation: u64,
+    pub observer_contract_version: u32,
+    pub reserved: u32,
+}
+
+/// `struct llama_model_tensor_expert_desc` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_model_tensor_expert_desc {
+    pub name: [c_char; 160],
+    pub layer: i32,
+    pub kind: i32,
+    pub tensor_type: i32,
+    pub n_expert: i32,
+    pub ne: [i64; 4],
+    pub nb: [u64; 4],
+    pub slice_bytes: u64,
+    pub tensor_bytes: u64,
+    pub host_buffer: u32,
+    pub repacked: u32,
+    pub contiguous: u32,
+    pub bindable: u32,
+}
+
+impl Default for llama_model_tensor_expert_desc {
+    fn default() -> Self {
+        Self {
+            name: [0; 160],
+            layer: -1,
+            kind: 0,
+            tensor_type: 0,
+            n_expert: 0,
+            ne: [0; 4],
+            nb: [0; 4],
+            slice_bytes: 0,
+            tensor_bytes: 0,
+            host_buffer: 0,
+            repacked: 0,
+            contiguous: 0,
+            bindable: 0,
+        }
+    }
+}
+
+/// `struct llama_expert_slice_binding` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_expert_slice_binding {
+    pub tensor_name: *const c_char,
+    pub expert: i32,
+    pub reserved: i32,
+    pub data: *const c_void,
+    pub size: usize,
+}
+
+/// `struct llama_expert_slice_ref` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_expert_slice_ref {
+    pub tensor_name: *const c_char,
+    pub expert: i32,
+    pub reserved: i32,
+}
+
+/// `struct llama_expert_bind_result` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_expert_bind_result {
+    pub binding_generation: u64,
+    pub copied_bytes: u64,
+    pub released_bytes: u64,
+    pub bound_count: u32,
+    pub replaced_count: u32,
+    pub removed_count: u32,
+    pub reserved: u32,
+}
+
+/// `struct llama_expert_binding_info` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_expert_binding_info {
+    pub tensor_name: [c_char; 160],
+    pub layer: i32,
+    pub expert: i32,
+    pub bytes: u64,
+    pub binding_generation: u64,
+    pub consume_count: u64,
+    pub bound: u32,
+    pub effective_placement: u32,
+}
+
+impl Default for llama_expert_binding_info {
+    fn default() -> Self {
+        Self {
+            tensor_name: [0; 160],
+            layer: -1,
+            expert: -1,
+            bytes: 0,
+            binding_generation: 0,
+            consume_count: 0,
+            bound: 0,
+            effective_placement: 0,
+        }
+    }
+}
+
+/// `llama_expert_demand_callback` (`llama.h`).
+pub type llama_expert_demand_callback = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        layer: c_int,
+        selected_experts: *const c_int,
+        n_selected: c_int,
+        n_expert_used: c_int,
+        unique_experts: *const c_int,
+        n_unique: c_int,
+        n_tokens: c_int,
+        execution_generation: u64,
+        out_window_id: *mut u64,
+    ) -> c_int,
+>;
+
+/// `llama_expert_release_callback` (`llama.h`).
+pub type llama_expert_release_callback = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        layer: c_int,
+        window_id: u64,
+        outcome: u32,
+        execution_generation: u64,
+    ) -> c_int,
+>;
+
+/// `struct llama_expert_demand_observer` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_expert_demand_observer {
+    pub on_demand: llama_expert_demand_callback,
+    pub on_release: llama_expert_release_callback,
+    pub user_data: *mut c_void,
+    pub reserved: u32,
+}
+
+/// `struct llama_context_expert_lifecycle_state` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_context_expert_lifecycle_state {
+    pub observer_installed: u32,
+    pub active_windows: u32,
+    pub context_id: u64,
+    pub execution_generation: u64,
+    pub demand_windows: u64,
+    pub completed_windows: u64,
+    pub failed_windows: u64,
+    pub cancelled_windows: u64,
+    pub aborted_executions: u64,
+    pub last_layer: i32,
+    pub last_status: i32,
+    pub last_window_id: u64,
+}
+
 /// `struct llama_model_params` (`llama.h`). Construct via
 /// [`llama_model_default_params`], never by hand.
 #[repr(C)]
@@ -955,6 +1156,56 @@ unsafe extern "C" {
     pub fn llama_tensor_src_count(tensor: *const ggml_tensor) -> c_int;
     pub fn llama_tensor_src_name(tensor: *const ggml_tensor, index: i32) -> *const c_char;
     pub fn llama_tensor_src_id(tensor: *const ggml_tensor, index: i32) -> u64;
+    pub fn llama_model_expert_contract_version() -> u32;
+    pub fn llama_model_expert_info(
+        model: *const llama_model,
+        out: *mut llama_model_expert_info,
+    ) -> c_int;
+    pub fn llama_model_expert_tensor_count(model: *const llama_model) -> c_int;
+    pub fn llama_model_expert_tensor_desc(
+        model: *const llama_model,
+        index: i32,
+        out: *mut llama_model_tensor_expert_desc,
+    ) -> c_int;
+    pub fn llama_model_expert_binding_count(model: *const llama_model) -> c_int;
+    pub fn llama_model_expert_binding_info(
+        model: *const llama_model,
+        index: i32,
+        out: *mut llama_expert_binding_info,
+    ) -> c_int;
+    pub fn llama_model_expert_binding_query(
+        model: *const llama_model,
+        tensor_name: *const c_char,
+        expert: i32,
+        out: *mut llama_expert_binding_info,
+    ) -> c_int;
+    pub fn llama_context_set_expert_demand_observer(
+        ctx: *mut llama_context,
+        observer: *const llama_expert_demand_observer,
+    ) -> c_int;
+    pub fn llama_context_expert_lifecycle_state(
+        ctx: *const llama_context,
+        out: *mut llama_context_expert_lifecycle_state,
+    ) -> c_int;
+    pub fn llama_context_bind_expert_slices(
+        ctx: *mut llama_context,
+        bindings: *const llama_expert_slice_binding,
+        n_bindings: usize,
+        expected_generation: u64,
+        out: *mut llama_expert_bind_result,
+    ) -> c_int;
+    pub fn llama_context_unbind_expert_slices(
+        ctx: *mut llama_context,
+        refs: *const llama_expert_slice_ref,
+        n_refs: usize,
+        expected_generation: u64,
+        out: *mut llama_expert_bind_result,
+    ) -> c_int;
+    pub fn llama_context_unbind_all_experts(
+        ctx: *mut llama_context,
+        expected_generation: u64,
+        out: *mut llama_expert_bind_result,
+    ) -> c_int;
     pub fn llama_model_n_params(model: *const llama_model) -> u64;
     // Device/offload capability facts (`llama.h`). All four take no
     // arguments and cannot fail: `max_devices` returns a constant
@@ -1334,6 +1585,31 @@ mod layout_tests {
         );
         assert_eq!(offset_of!(llama_context_lifetime_state, inflight), 16);
         assert_eq!(offset_of!(llama_context_lifetime_state, synchronized), 20);
+    }
+
+    #[test]
+    fn llama_expert_boundary_layout() {
+        assert_eq!(size_of::<llama_model_expert_info>(), 40);
+        assert_eq!(offset_of!(llama_model_expert_info, binding_generation), 24);
+        assert_eq!(size_of::<llama_model_tensor_expert_desc>(), 272);
+        assert_eq!(offset_of!(llama_model_tensor_expert_desc, ne), 176);
+        assert_eq!(offset_of!(llama_model_tensor_expert_desc, nb), 208);
+        assert_eq!(offset_of!(llama_model_tensor_expert_desc, slice_bytes), 240);
+        assert_eq!(
+            offset_of!(llama_model_tensor_expert_desc, tensor_bytes),
+            248
+        );
+        assert_eq!(size_of::<llama_expert_slice_binding>(), 32);
+        assert_eq!(size_of::<llama_expert_slice_ref>(), 16);
+        assert_eq!(size_of::<llama_expert_bind_result>(), 40);
+        assert_eq!(size_of::<llama_expert_binding_info>(), 200);
+        assert_eq!(offset_of!(llama_expert_binding_info, consume_count), 184);
+        assert_eq!(size_of::<llama_expert_demand_observer>(), 32);
+        assert_eq!(size_of::<llama_context_expert_lifecycle_state>(), 80);
+        assert_eq!(
+            offset_of!(llama_context_expert_lifecycle_state, last_window_id),
+            72
+        );
     }
 
     #[test]

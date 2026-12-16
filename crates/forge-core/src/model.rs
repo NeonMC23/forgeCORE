@@ -11,6 +11,10 @@
 
 use crate::device::{self, DeviceInfo};
 use crate::error::{Error, Result};
+use crate::expert::{
+    map_expert_status, parse_model_expert_info, parse_tensor_expert_desc, ExpertTensorInfo,
+    ModelExpertInfo, EXPERT_CONTRACT_VERSION,
+};
 use crate::residency::{ModelLifetimeState, ResidencyError, RESIDENCY_CONTRACT_VERSION};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -1025,6 +1029,46 @@ impl Model {
             )));
         }
         Ok(())
+    }
+
+    /// Read-only MoE expert metadata and binding generation for this model.
+    pub fn expert_info(&self) -> Result<ModelExpertInfo> {
+        let mut raw = forge_sys::llama_model_expert_info::default();
+        // SAFETY: raw is a live model; out points to writable storage.
+        let rc = unsafe { forge_sys::llama_model_expert_info(self.inner.raw, &mut raw) };
+        if rc != forge_sys::expert::OK {
+            return Err(map_expert_status("model expert info", rc));
+        }
+        let info = parse_model_expert_info(&raw);
+        debug_assert_eq!(info.observer_contract_version, EXPERT_CONTRACT_VERSION);
+        Ok(info)
+    }
+
+    /// Read-only routed/shared expert tensor descriptors with native layout
+    /// facts and host-slab bindability.
+    pub fn expert_tensors(&self) -> Result<Vec<ExpertTensorInfo>> {
+        // SAFETY: raw is a live model; pure count query.
+        let count = unsafe { forge_sys::llama_model_expert_tensor_count(self.inner.raw) };
+        if count < 0 {
+            return Err(Error::model(format!(
+                "native expert tensor count failed ({count})"
+            )));
+        }
+        let mut tensors = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let mut raw = forge_sys::llama_model_tensor_expert_desc::default();
+            // SAFETY: index is in range and raw is writable.
+            let rc = unsafe {
+                forge_sys::llama_model_expert_tensor_desc(self.inner.raw, index, &mut raw)
+            };
+            if rc != forge_sys::expert::OK {
+                return Err(Error::model(format!(
+                    "native expert tensor descriptor {index} failed ({rc})"
+                )));
+            }
+            tensors.push(parse_tensor_expert_desc(&raw));
+        }
+        Ok(tensors)
     }
 
     /// Read-only tensor inventory for one `blk.N` layer.

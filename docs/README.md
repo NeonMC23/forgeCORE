@@ -25,6 +25,7 @@ after each milestone.
 | [`docs/GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md) | Current reference | Deliberate forgeCORE/RAMforge GGUF reader split and follow-up decision |
 | [`docs/MAPPING_LIFECYCLE.md`](MAPPING_LIFECYCLE.md) | Current reference | Native mapping identity, generation and invalidation guarantees |
 | [`docs/RESIDENCY_VALIDATION.md`](RESIDENCY_VALIDATION.md) | Current reference | Controlled page-residency experiment method and caveats |
+| [`docs/EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md) | Current reference | Static routed-expert host-slab binding and pre-layer actual-demand boundary |
 | [`docs/LICENSING.md`](LICENSING.md) | Current reference | Repository/upstream licensing and committed synthetic fixtures |
 | [`docs/TOOLCHAIN.md`](TOOLCHAIN.md) | Current reference | Toolchain/cache location policy |
 | [`docs/CONVENTIONS.md`](CONVENTIONS.md) | Current reference | Numerical conventions for the frozen validation oracles |

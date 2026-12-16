@@ -98,6 +98,21 @@ The patch adds several narrow capabilities:
   dispatch ranges after the caller has validated the mapping id/generation.
   Unsupported platforms and invalid/stale mappings return explicit status; no
   pointer is exposed.
+- Static MoE expert placement and pre-layer actual-expert demand boundary
+  (R11.3): `llama_model_expert_info` / `llama_model_expert_tensor_desc`
+  classify routed vs shared expert tensors and layout facts;
+  `llama_context_bind_expert_slices` validates and copies selected routed
+  expert slices into model-owned aligned host slabs consumed by the CPU
+  `MUL_MAT_ID` kernels (per-slice consume counter; explicit unbind/generation;
+  device/repacked layouts rejected explicitly). `llama_context_set_expert_demand_observer`
+  isolates `ffn_moe_topk-<layer>` and `ffn_moe_out-<layer>` through the
+  scheduler callback, reads actual top-k ids after synchronization before MoE
+  weight consumption, aborts cleanly on callback failure/cancel, and reports
+  lifecycle counters. A scheduler callback returning false now aborts graph
+  compute rather than silently continuing later splits. The `ggml_tensor`
+  trailing padding field was replaced by an optional `expert_data` pointer
+  (same struct size); `llama_model_params` layout is unchanged. See
+  [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md).
 
 It does not change `llama_model_params` layout or the default `AUTO`/`MMAP`
 behavior. The upstream checkout HEAD remains the pinned SHA; the patch is

@@ -63,6 +63,18 @@ fn main() {
             || !text.contains("llama_context_set_staging_standby_limit")
             || !text.contains("llama_context_memory_breakdown_count")
             || !text.contains("llama_context_memory_breakdown_entry")
+            || !text.contains("llama_model_expert_contract_version")
+            || !text.contains("llama_model_expert_info")
+            || !text.contains("llama_model_expert_tensor_count")
+            || !text.contains("llama_model_expert_tensor_desc")
+            || !text.contains("llama_model_expert_binding_count")
+            || !text.contains("llama_model_expert_binding_info")
+            || !text.contains("llama_model_expert_binding_query")
+            || !text.contains("llama_context_set_expert_demand_observer")
+            || !text.contains("llama_context_expert_lifecycle_state")
+            || !text.contains("llama_context_bind_expert_slices")
+            || !text.contains("llama_context_unbind_expert_slices")
+            || !text.contains("llama_context_unbind_all_experts")
         {
             panic!(
                 "forge-sys: {} lacks the required native residency patch. Re-run `sh scripts/setup-native.sh` to apply patches/llama-model-residency.patch.",

@@ -251,7 +251,7 @@ baseline):**
 - Local verification baseline at this revision: `cargo fmt --all -- --check`,
   strict `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
   `cargo test --workspace --locked` all pass. Default CPU run result:
-  **421 passed, 0 failed, 36 ignored**; ignored tests are explicit
+  **430 passed, 0 failed, 36 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
 - Deterministic fixtures execute real validation by default: four committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`) and 28
