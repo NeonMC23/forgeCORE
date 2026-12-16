@@ -1,0 +1,1824 @@
+diff --git a/include/llama.h b/include/llama.h
+index 4d0c6d5..a51ba9b 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -418,6 +418,11 @@ extern "C" {
+         // a source/target/parent context
+         // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
+         struct llama_context * ctx_other;
++
++        // Opt-in R11.7 external paged KV execution mode. The context then creates
++        // a metadata-only KV cache and requires external paged blocks/tables to be
++        // registered before decode. Default false (ordinary contiguous cache).
++        bool paged_kv;
+     };
+ 
+     struct llama_model_tensor_override {
+@@ -2195,6 +2200,114 @@ extern "C" {
+     LLAMA_API void llama_log_get(ggml_log_callback * log_callback, void ** user_data);
+     LLAMA_API void llama_log_set(ggml_log_callback   log_callback, void *  user_data);
+ 
++    //
++    // External paged KV execution (R11.7 contract version 1)
++    //
++
++    // Version of the external paged-KV execution contract.
++    LLAMA_API uint32_t llama_paged_kv_contract_version(void);
++
++    enum llama_paged_kv_status {
++        LLAMA_PAGED_KV_OK = 0,
++        LLAMA_PAGED_KV_INVALID_ARGUMENT = -1,
++        LLAMA_PAGED_KV_BUSY = -2,
++        LLAMA_PAGED_KV_UNSUPPORTED = -3,
++        LLAMA_PAGED_KV_STALE_GENERATION = -4,
++        LLAMA_PAGED_KV_MISSING_BLOCK = -5,
++        LLAMA_PAGED_KV_ALLOCATION_FAILED = -6,
++        LLAMA_PAGED_KV_INVALID_STATE = -7,
++    };
++
++    // One externally owned host KV block. The block owns two buffers in the
++    // canonical layout [layer][slot_in_block][kv_head][head_dim]; K and V are
++    // separate. The pointer addresses must remain valid and unmodified while
++    // registered; the native context never copies the block into its internal
++    // contiguous cache.
++    struct llama_paged_kv_block {
++        uint64_t id;
++        uint64_t generation;
++        void *   k;
++        void *   v;
++        size_t   k_bytes;
++        size_t   v_bytes;
++        uint32_t immutable; // 1 => shared/read-only prefix block; writes reject
++        uint32_t reserved;
++    };
++
++    // Per-context paged-KV execution facts and instrumentation.
++    struct llama_paged_kv_state {
++        uint32_t contract_version;
++        uint32_t block_tokens;
++        uint32_t n_layer;
++        uint32_t n_head;
++        uint32_t n_head_kv;
++        uint32_t head_dim_k;
++        uint32_t head_dim_v;
++        uint32_t type_k;
++        uint32_t type_v;
++        uint32_t registered_blocks;
++        uint32_t active_sequences;
++        uint32_t native_attention_paged;
++        uint64_t total_block_reads;
++        uint64_t total_token_writes;
++        uint64_t last_table_generation;
++        uint64_t reserved;
++    };
++
++    struct llama_paged_kv_sequence_info {
++        uint64_t generation;
++        uint64_t reserved;
++        uint32_t committed_tokens;
++        uint32_t capacity_tokens;
++        uint32_t n_blocks;
++        uint32_t reserved2;
++    };
++
++    // The context must have been created with params.paged_kv = true.
++    // Configure once before registering blocks or decoding.
++    LLAMA_API int32_t llama_context_paged_kv_configure(
++            struct llama_context * ctx,
++            uint32_t block_tokens);
++
++    // Register stable host block descriptors. Duplicate ids are rejected.
++    LLAMA_API int32_t llama_context_paged_kv_register_blocks(
++            struct llama_context * ctx,
++            const struct llama_paged_kv_block * blocks,
++            size_t n_blocks);
++
++    LLAMA_API int32_t llama_context_paged_kv_unregister_block(
++            struct llama_context * ctx,
++            uint64_t block_id,
++            uint64_t expected_generation);
++
++    // Bind or update one sequence's logical-to-physical block table.
++    // token_count is the number of already committed positions (0..token_count-1)
++    // and must match the native sequence cell range. The table capacity is
++    // n_blocks * block_tokens. expected_generation must equal the current table
++    // generation (0 for a new sequence).
++    LLAMA_API int32_t llama_context_paged_kv_set_sequence(
++            struct llama_context * ctx,
++            llama_seq_id seq_id,
++            const uint64_t * block_ids,
++            size_t n_blocks,
++            uint32_t token_count,
++            uint64_t generation,
++            uint64_t expected_generation);
++
++    LLAMA_API int32_t llama_context_paged_kv_remove_sequence(
++            struct llama_context * ctx,
++            llama_seq_id seq_id,
++            uint64_t expected_generation);
++
++    LLAMA_API int32_t llama_context_paged_kv_state(
++            const struct llama_context * ctx,
++            struct llama_paged_kv_state * out);
++
++    LLAMA_API int32_t llama_context_paged_kv_sequence_info(
++            const struct llama_context * ctx,
++            llama_seq_id seq_id,
++            struct llama_paged_kv_sequence_info * out);
++
+     //
+     // Performance utils
+     //
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index ba536a7..0e477c3 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -22,6 +22,7 @@
+ #include <cstdlib>
+ #include <iterator>
+ #include <cstring>
++#include <functional>
+ #include <limits>
+ #include <mutex>
+ #include <new>
+@@ -127,6 +128,7 @@ llama_context::llama_context(
+     cparams.embeddings_nextn        = false;
+     cparams.embeddings_nextn_masked = false;
+     cparams.offload_kqv             = params.offload_kqv;
++    cparams.paged_kv                = params.paged_kv;
+     cparams.no_perf                 = params.no_perf;
+     cparams.warmup                  = false;
+ 
+@@ -399,6 +401,7 @@ llama_context::llama_context(
+             /*.swa_full  =*/ params.swa_full,
+             /*.ctx_type  =*/ cparams.ctx_type,
+             /*.mem_other =*/ llama_get_memory(cparams.ctx_other),
++            /*.paged_kv  =*/ cparams.paged_kv,
+         };
+ 
+         memory.reset(model.create_memory(params_mem, cparams));
+@@ -4895,6 +4898,7 @@ llama_context_params llama_context_default_params() {
+         /*.sampler                     =*/ nullptr,
+         /*.n_sampler                   =*/ 0,
+         /*.ctx_other                   =*/ nullptr,
++        /*.paged_kv                    =*/ false,
+     };
+ 
+     return result;
+@@ -5801,6 +5805,159 @@ int32_t llama_context_unbind_all_experts(
+ 
+ #undef LLAMA_CONTEXT_EXPERT_FFI_TRY
+ 
++uint32_t llama_paged_kv_contract_version(void) {
++    return 1;
++}
++
++static int32_t llama_paged_kv_ffi_guard(const std::function<int32_t()> & fn) {
++    try {
++        return fn();
++    } catch (const std::bad_alloc &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    } catch (const std::exception &) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    } catch (...) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    }
++}
++
++int32_t llama_context_paged_kv_configure(
++        struct llama_context * ctx,
++        uint32_t block_tokens) {
++    if (ctx == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (ctx->has_inflight_execution()) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_configure(block_tokens);
++    });
++}
++
++int32_t llama_context_paged_kv_register_blocks(
++        struct llama_context * ctx,
++        const struct llama_paged_kv_block * blocks,
++        size_t n_blocks) {
++    if (ctx == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (ctx->has_inflight_execution()) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_register_blocks(blocks, n_blocks);
++    });
++}
++
++int32_t llama_context_paged_kv_unregister_block(
++        struct llama_context * ctx,
++        uint64_t block_id,
++        uint64_t expected_generation) {
++    if (ctx == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (ctx->has_inflight_execution()) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_unregister_block(block_id, expected_generation);
++    });
++}
++
++int32_t llama_context_paged_kv_set_sequence(
++        struct llama_context * ctx,
++        llama_seq_id seq_id,
++        const uint64_t * block_ids,
++        size_t n_blocks,
++        uint32_t token_count,
++        uint64_t generation,
++        uint64_t expected_generation) {
++    if (ctx == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (ctx->has_inflight_execution()) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    const uint32_t max_seq = ctx->get_cparams().kv_unified ? LLAMA_MAX_SEQ : ctx->get_cparams().n_seq_max;
++    if (seq_id < 0 || (uint32_t) seq_id >= max_seq) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_set_sequence(seq_id, block_ids, n_blocks,
++                token_count, generation, expected_generation);
++    });
++}
++
++int32_t llama_context_paged_kv_remove_sequence(
++        struct llama_context * ctx,
++        llama_seq_id seq_id,
++        uint64_t expected_generation) {
++    if (ctx == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (ctx->has_inflight_execution()) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    const uint32_t max_seq = ctx->get_cparams().kv_unified ? LLAMA_MAX_SEQ : ctx->get_cparams().n_seq_max;
++    if (seq_id < 0 || (uint32_t) seq_id >= max_seq) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_remove_sequence(seq_id, expected_generation);
++    });
++}
++
++int32_t llama_context_paged_kv_state(
++        const struct llama_context * ctx,
++        struct llama_paged_kv_state * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_get_state(out);
++    });
++}
++
++int32_t llama_context_paged_kv_sequence_info(
++        const struct llama_context * ctx,
++        llama_seq_id seq_id,
++        struct llama_paged_kv_sequence_info * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    const uint32_t max_seq = ctx->get_cparams().kv_unified ? LLAMA_MAX_SEQ : ctx->get_cparams().n_seq_max;
++    if (seq_id < 0 || (uint32_t) seq_id >= max_seq) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_get_sequence_info(seq_id, out);
++    });
++}
++
+ llama_context * llama_get_ctx_other(struct llama_context * ctx) {
+     return ctx->get_cparams().ctx_other;
+ }
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index b592de1..3498804 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -53,6 +53,7 @@ struct llama_cparams {
+     bool op_offload;
+     bool kv_unified;
+     bool pipeline_parallel;
++    bool paged_kv;
+ 
+     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
+ 
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 07ca49a..e334c34 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -468,6 +468,20 @@ void llm_graph_input_attn_no_cache::set_input(const llama_ubatch * ubatch) {
+ }
+ 
+ void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
++    if (mctx != nullptr && mctx->is_paged()) {
++        if (ubatch == nullptr || self_paged_positions == nullptr || self_paged_seq_ids == nullptr) {
++            return;
++        }
++        GGML_ASSERT(ggml_backend_buffer_is_host(self_paged_positions->buffer));
++        GGML_ASSERT(ggml_backend_buffer_is_host(self_paged_seq_ids->buffer));
++        int32_t * pos_data = (int32_t *) self_paged_positions->data;
++        int32_t * seq_data = (int32_t *) self_paged_seq_ids->data;
++        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
++            pos_data[i] = ubatch->pos[i];
++            seq_data[i] = ubatch->seq_id[i][0];
++        }
++        return;
++    }
+     mctx->set_input_k_idxs(self_k_idxs, ubatch);
+     mctx->set_input_v_idxs(self_v_idxs, ubatch);
+ 
+@@ -489,6 +503,15 @@ void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
+ bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
+     const auto * mctx = static_cast<const llama_kv_cache_context *>(params.mctx);
+ 
++    if (this->self_paged_positions != nullptr || (mctx != nullptr && mctx->is_paged())) {
++        if (this->self_paged_positions == nullptr || mctx == nullptr || !mctx->is_paged()) {
++            return false;
++        }
++        this->mctx = mctx;
++        return this->self_paged_positions->ne[0] == params.ubatch.n_tokens &&
++               this->self_paged_seq_ids->ne[0] == params.ubatch.n_tokens;
++    }
++
+     this->mctx = mctx;
+ 
+     bool res = true;
+@@ -2815,6 +2838,25 @@ ggml_tensor * llm_graph_context::build_attn(
+     return cur;
+ }
+ 
++static void llama_paged_kv_store_custom(ggml_tensor * dst, int ith, int nth, void * userdata) {
++    GGML_UNUSED(nth);
++    if (ith != 0) {
++        return;
++    }
++    auto * ud = static_cast<llama_paged_kv_op_ud *>(userdata);
++    ud->kv->paged_kv_store_layer(ud->il, dst->src[0], dst->src[1], dst->src[2], dst->src[3]);
++    if (dst->data != nullptr) {
++        *(float *) dst->data = 0.0f;
++    }
++}
++
++static void llama_paged_kv_attn_custom(ggml_tensor * dst, int ith, int nth, void * userdata) {
++    auto * ud = static_cast<llama_paged_kv_op_ud *>(userdata);
++    ud->kv->paged_kv_attn_layer(
++            ud->il, dst->src[0], dst->src[2], dst->src[3], dst,
++            ith, nth, ud->scale, ud->max_bias, ud->logit_softcap, ud->causal);
++}
++
+ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+            ggml_context * ctx0,
+      const llama_ubatch & ubatch,
+@@ -2824,6 +2866,18 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+ 
+     auto inp = std::make_unique<llm_graph_input_attn_kv>(hparams, cparams, mctx_cur);
+ 
++    if (mctx_cur->is_paged()) {
++        inp->self_paged_positions = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, ubatch.n_tokens);
++        ggml_set_input(inp->self_paged_positions);
++        ggml_set_name(inp->self_paged_positions, "paged_kv_positions");
++        inp->self_paged_seq_ids = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, ubatch.n_tokens);
++        ggml_set_input(inp->self_paged_seq_ids);
++        ggml_set_name(inp->self_paged_seq_ids, "paged_kv_seq_ids");
++        inp->paged_store_ud.resize(hparams.n_layer());
++        inp->paged_attn_ud.resize(hparams.n_layer());
++        return inp;
++    }
++
+     {
+         GGML_ASSERT(hparams.swa_type == LLAMA_SWA_TYPE_NONE && "Use llama_kv_cache_iswa for SWA");
+ 
+@@ -2880,24 +2934,59 @@ ggml_tensor * llm_graph_context::build_attn(
+     ggml_build_forward_expand(gf, k_cur);
+ 
+     const auto * mctx_cur = inp->mctx;
++    ggml_tensor * cur = nullptr;
++
++    if (mctx_cur->is_paged()) {
++        GGML_ASSERT(kq_b == nullptr && sinks == nullptr && v_mla == nullptr);
++        auto * kv = mctx_cur->get_kv();
++        GGML_ASSERT(kv != nullptr && inp->self_paged_positions != nullptr && inp->self_paged_seq_ids != nullptr);
++        GGML_ASSERT(il >= 0 && (size_t) il < inp->paged_store_ud.size());
++
++        ggml_tensor * store_args[] = { k_cur, v_cur, inp->self_paged_positions, inp->self_paged_seq_ids };
++        auto & store_ud = inp->paged_store_ud[il];
++        store_ud.kv = kv;
++        store_ud.il = il;
++        ggml_tensor * store_out = ggml_custom_4d(
++                ctx0, GGML_TYPE_F32, 1, 1, 1, 1,
++                store_args, 4, llama_paged_kv_store_custom, 1, &store_ud);
++        ggml_set_name(store_out, "paged_kv_store");
++        ggml_backend_sched_set_tensor_backend(sched, store_out, backend_cpu);
++        ggml_build_forward_expand(gf, store_out);
++
++        ggml_tensor * attn_args[] = { q_cur, store_out, inp->self_paged_positions, inp->self_paged_seq_ids };
++        auto & attn_ud = inp->paged_attn_ud[il];
++        attn_ud.kv = kv;
++        attn_ud.il = il;
++        attn_ud.scale = kq_scale;
++        attn_ud.max_bias = hparams.f_max_alibi_bias;
++        attn_ud.logit_softcap = hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f;
++        attn_ud.causal = cparams.causal_attn;
++        cur = ggml_custom_4d(
++                ctx0, GGML_TYPE_F32, n_embd_head_v * n_head, n_tokens, 1, 1,
++                attn_args, 4, llama_paged_kv_attn_custom, GGML_N_TASKS_MAX, &attn_ud);
++        ggml_set_name(cur, "paged_kv_attn");
++        ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
++        ggml_build_forward_expand(gf, cur);
++        cb(cur, "kqv_out", il);
++    } else {
++        // store to KV cache
++        {
++            const auto & k_idxs = inp->get_k_idxs();
++            const auto & v_idxs = inp->get_v_idxs();
+ 
+-    // store to KV cache
+-    {
+-        const auto & k_idxs = inp->get_k_idxs();
+-        const auto & v_idxs = inp->get_v_idxs();
+-
+-        ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
+-        ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+-    }
++            ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
++            ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
++        }
+ 
+-    ggml_tensor * kq_mask = inp->get_kq_mask();
++        ggml_tensor * kq_mask = inp->get_kq_mask();
+ 
+-    ggml_tensor * q = q_cur;
+-    ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+-    ggml_tensor * v = mctx_cur->get_v(ctx0, il);
++        ggml_tensor * q = q_cur;
++        ggml_tensor * k = mctx_cur->get_k(ctx0, il);
++        ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+ 
+-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, sinks, v_mla, 0, kq_scale, il);
+-    cb(cur, "kqv_out", il);
++        cur = build_attn_mha(q, k, v, kq_b, kq_mask, sinks, v_mla, 0, kq_scale, il);
++        cb(cur, "kqv_out", il);
++    }
+ 
+     if (inp->self_v_rot) {
+         cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot);
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index cc41106..7225799 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -32,6 +32,7 @@ class llama_kv_cache_iswa_context;
+ class llama_memory_recurrent_context;
+ class llama_memory_hybrid_context;
+ class llama_memory_hybrid_iswa_context;
++class llama_kv_cache;
+ 
+ // certain models (typically multi-modal) can produce different types of graphs
+ enum llm_graph_type {
+@@ -318,6 +319,15 @@ public:
+     const llama_cparams cparams;
+ };
+ 
++struct llama_paged_kv_op_ud {
++    llama_kv_cache * kv = nullptr;
++    int32_t il = -1;
++    float scale = 1.0f;
++    float max_bias = 0.0f;
++    float logit_softcap = 0.0f;
++    bool causal = true;
++};
++
+ class llm_graph_input_attn_kv : public llm_graph_input_i {
+ public:
+     llm_graph_input_attn_kv(
+@@ -349,6 +359,12 @@ public:
+     ggml_tensor * self_k_rot = nullptr;
+     ggml_tensor * self_v_rot = nullptr;
+ 
++    // R11.7 external paged KV mode metadata inputs and per-layer custom-op ud
++    ggml_tensor * self_paged_positions = nullptr; // I32 [n_batch]
++    ggml_tensor * self_paged_seq_ids   = nullptr; // I32 [n_batch]
++    std::vector<llama_paged_kv_op_ud> paged_store_ud;
++    std::vector<llama_paged_kv_op_ud> paged_attn_ud;
++
+     // note: these have to be copies because in order to be able to reuse a graph, its inputs
+     //       need to carry these parameters with them. otherwise, they can point to freed
+     //       llm_graph_params from a previous batch, causing stack-use-after-return
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 332d1ab..64243d8 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -14,6 +14,10 @@
+ #include <stdexcept>
+ #include <unordered_map>
+ 
++#if defined(__x86_64__) || defined(_M_X64)
++#include <immintrin.h>
++#endif
++
+ static bool ggml_is_power_of_2(int n) {
+     return (n & (n - 1)) == 0;
+ }
+@@ -79,13 +83,16 @@ llama_kv_cache::llama_kv_cache(
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+     const  layer_share_cb & share,
+-             const char *   name_tag) :
++             const char *   name_tag,
++                     bool   paged_kv) :
+     model(model), hparams(hparams), v_trans(v_trans),
+     n_seq_max(n_seq_max), n_stream(unified ? 1 : n_seq_max), n_pad(n_pad), n_swa(n_swa), swa_type(swa_type),
+     other(static_cast<llama_kv_cache *>(mem_other)),
+     v_cells_impl(other ? other->v_cells_impl : std::make_shared<llama_kv_cells_vec>()),
+     v_cells(*v_cells_impl) {
+ 
++    paged = paged_kv;
++
+     // shared cells view the source cache's K/V tensors, so the cell count
+     // follows the source allocation: a fitted target can be smaller than the
+     // draft default and oversized views would overflow the source tensors
+@@ -249,6 +256,58 @@ llama_kv_cache::llama_kv_cache(
+         layers.push_back({ il, k, v, k_stream, v_stream, });
+     }
+ 
++    if (paged) {
++        if (model.arch != LLM_ARCH_LLAMA && model.arch != LLM_ARCH_QWEN2) {
++            throw std::runtime_error("paged KV execution currently supports only llama and qwen2 architectures");
++        }
++        if (hparams.swa_type != LLAMA_SWA_TYPE_NONE || hparams.is_mla() || hparams.n_pos_per_embd() != 1 || hparams.ple_n_heads != 0) {
++            throw std::runtime_error("paged KV execution requires a standard single-attention cache without SWA/MLA/PLE/multi-position extensions");
++        }
++        for (int32_t il = 0; il < (int32_t) hparams.n_layer_all; ++il) {
++            const ggml_backend_dev_t dev = model.dev_layer(il);
++            if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                throw std::runtime_error("paged KV execution currently requires CPU layer placement");
++            }
++        }
++        {
++            const ggml_backend_dev_t dev = model.dev_output();
++            if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                throw std::runtime_error("paged KV execution currently requires CPU output placement");
++            }
++        }
++        if (hparams.n_layer() != layers.size()) {
++            throw std::runtime_error("paged KV execution requires every model layer to own a KV cache entry");
++        }
++        if (hparams.f_max_alibi_bias != 0.0f || hparams.attn_soft_cap) {
++            throw std::runtime_error("paged KV execution does not support ALiBi or attention logit soft-capping models");
++        }
++        const auto is_supported_kv_type = [](ggml_type type) {
++            return type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16;
++        };
++        if (!is_supported_kv_type(type_k) || !is_supported_kv_type(type_v)) {
++            throw std::runtime_error("paged KV execution supports F32, F16 and BF16 K/V storage only");
++        }
++        paged_type_k = type_k;
++        paged_type_v = type_v;
++        paged_n_layer = (uint32_t) hparams.n_layer();
++        paged_n_head = hparams.n_head(0);
++        paged_n_head_kv = hparams.n_head_kv(0);
++        paged_head_dim_k = hparams.n_embd_head_k(0);
++        paged_head_dim_v = hparams.n_embd_head_v(0);
++        if (paged_n_head == 0 || paged_n_head_kv == 0 || paged_n_head % paged_n_head_kv != 0 ||
++                paged_head_dim_k == 0 || paged_head_dim_v == 0) {
++            throw std::runtime_error("paged KV execution requires homogeneous non-zero attention geometry");
++        }
++        for (uint32_t il = 0; il < paged_n_layer; ++il) {
++            if (hparams.n_head(il) != paged_n_head || hparams.n_head_kv(il) != paged_n_head_kv ||
++                    hparams.n_embd_head_k(il) != paged_head_dim_k || hparams.n_embd_head_v(il) != paged_head_dim_v) {
++                throw std::runtime_error("paged KV execution requires homogeneous head geometry across all layers");
++            }
++        }
++        paged_row_bytes_k = (size_t) paged_n_head_kv * paged_head_dim_k * ggml_type_size(type_k);
++        paged_row_bytes_v = (size_t) paged_n_head_kv * paged_head_dim_v * ggml_type_size(type_v);
++    }
++
+     if (reuse) {
+         LLAMA_LOG_DEBUG("%s: reusing layers:\n", __func__);
+ 
+@@ -274,24 +333,33 @@ llama_kv_cache::llama_kv_cache(
+     }
+ 
+     // allocate tensors and initialize the buffers to avoid NaNs in the padding
+-    for (auto & [buft, ctx] : ctx_map) {
+-        ggml_backend_buffer_t buf;
+-        if (hparams.no_alloc) {
+-            buf = ggml_backend_buft_alloc_buffer(buft, /*size =*/ 0); // dummy buffer
+-            for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
+-                t->buffer = buf; // set dummy buffer for KV cache so that the backend scheduler won't try to allocate it
+-            }
+-        } else {
+-            buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
+-        }
+-        if (!buf) {
+-            throw std::runtime_error("failed to allocate buffer for kv cache");
++    if (paged) {
++        // Keep only the tensor metadata contexts alive; no internal contiguous
++        // KV allocation is created. External paged blocks provide K/V storage.
++        for (auto & [buft, ctx] : ctx_map) {
++            GGML_UNUSED(buft);
++            ctxs_bufs.emplace_back(std::move(ctx), ggml_backend_buffer_ptr {});
+         }
++    } else {
++        for (auto & [buft, ctx] : ctx_map) {
++            ggml_backend_buffer_t buf;
++            if (hparams.no_alloc) {
++                buf = ggml_backend_buft_alloc_buffer(buft, /*size =*/ 0); // dummy buffer
++                for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
++                    t->buffer = buf; // set dummy buffer for KV cache so that the backend scheduler won't try to allocate it
++                }
++            } else {
++                buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
++            }
++            if (!buf) {
++                throw std::runtime_error("failed to allocate buffer for kv cache");
++            }
+ 
+-        LLAMA_LOG_INFO("%s: %10s KV buffer size = %8.2f MiB\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0);
++            LLAMA_LOG_INFO("%s: %10s KV buffer size = %8.2f MiB\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0);
+ 
+-        ggml_backend_buffer_clear(buf, 0);
+-        ctxs_bufs.emplace_back(std::move(ctx), buf);
++            ggml_backend_buffer_clear(buf, 0);
++            ctxs_bufs.emplace_back(std::move(ctx), buf);
++        }
+     }
+ 
+     {
+@@ -372,9 +440,15 @@ void llama_kv_cache::clear(bool data) {
+         v_heads[s] = 0;
+     }
+ 
++    if (paged) {
++        paged_clear_sequences();
++    }
++
+     if (data) {
+         for (auto & [_, buf] : ctxs_bufs) {
+-            ggml_backend_buffer_clear(buf.get(), 0);
++            if (buf) {
++                ggml_backend_buffer_clear(buf.get(), 0);
++            }
+         }
+     }
+ }
+@@ -457,6 +531,51 @@ void llama_kv_cache::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, ll
+     GGML_ASSERT(seq_id_src >= 0 && (size_t) seq_id_src < seq_to_stream.size());
+     GGML_ASSERT(seq_id_dst >= 0 && (size_t) seq_id_dst < seq_to_stream.size());
+ 
++    if (paged) {
++        if (seq_id_src == seq_id_dst) {
++            return;
++        }
++        auto it = paged_sequences.find(seq_id_src);
++        if (it == paged_sequences.end()) {
++            return;
++        }
++        if (paged_sequences.find(seq_id_dst) != paged_sequences.end()) {
++            paged_remove_sequence_refs(seq_id_dst);
++            paged_sequences.erase(seq_id_dst);
++        }
++        paged_sequence copy = it->second;
++        for (uint64_t block_id : copy.block_ids) {
++            paged_block_refs[block_id]++;
++        }
++        paged_sequences[seq_id_dst] = std::move(copy);
++
++        const auto s0 = seq_to_stream[seq_id_src];
++        const auto s1 = seq_to_stream[seq_id_dst];
++        if (s0 == s1) {
++            auto & cells = v_cells[s0];
++            if (p0 < 0) p0 = 0;
++            if (p1 < 0) p1 = std::numeric_limits<llama_pos>::max();
++            for (uint32_t i = 0; i < cells.size(); ++i) {
++                if (cells.pos_in(i, p0, p1) && cells.seq_has(i, seq_id_src)) {
++                    cells.seq_add(i, seq_id_dst);
++                }
++            }
++        } else {
++            v_cells[s1].reset();
++            for (uint32_t i = 0; i < v_cells[s0].size(); ++i) {
++                if (!v_cells[s0].seq_has(i, seq_id_src)) {
++                    continue;
++                }
++                const llama_pos pos = v_cells[s0].pos_get(i);
++                v_cells[s1].pos_set(i, pos);
++                v_cells[s1].seq_add(i, seq_id_dst);
++                v_cells[s1].ext_set(i, v_cells[s0].ext_get(i));
++            }
++            v_heads[s1] = v_heads[s0];
++        }
++        return;
++    }
++
+     const auto s0 = seq_to_stream[seq_id_src];
+     const auto s1 = seq_to_stream[seq_id_dst];
+ 
+@@ -548,6 +667,19 @@ void llama_kv_cache::seq_keep(llama_seq_id seq_id) {
+ 
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+ 
++    if (paged) {
++        std::vector<llama_seq_id> drop;
++        for (const auto & [seq, _] : paged_sequences) {
++            if (seq != seq_id) {
++                drop.push_back(seq);
++            }
++        }
++        for (llama_seq_id seq : drop) {
++            paged_remove_sequence_refs(seq);
++            paged_sequences.erase(seq);
++        }
++    }
++
+     auto & cells = v_cells[seq_to_stream[seq_id]];
+     auto & head  = v_heads[seq_to_stream[seq_id]];
+ 
+@@ -572,6 +704,10 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
+     if (other) {
+         return;
+     }
++    if (paged) {
++        LLAMA_LOG_WARN("%s: position shifts are not supported in external paged KV mode\n", __func__);
++        return;
++    }
+ 
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+     GGML_ASSERT(hparams.n_pos_per_embd() == 1 && "seq_add() is only supported for n_pos_per_embd() == 1");
+@@ -622,6 +758,10 @@ void llama_kv_cache::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, in
+     if (other) {
+         return;
+     }
++    if (paged) {
++        LLAMA_LOG_WARN("%s: position scaling is not supported in external paged KV mode\n", __func__);
++        return;
++    }
+ 
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+     GGML_ASSERT(hparams.n_pos_per_embd() == 1 && "seq_div() is only supported for n_pos_per_embd() == 1");
+@@ -685,6 +825,9 @@ llama_pos llama_kv_cache::seq_pos_max(llama_seq_id seq_id) const {
+ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> ret;
+     for (const auto & [ctx, buf] : ctxs_bufs) {
++        if (!buf) {
++            continue; // external paged mode: metadata-only cache
++        }
+         ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buf.get());
+ 
+         if (hparams.no_alloc) {
+@@ -710,7 +853,7 @@ llama_memory_context_ptr llama_kv_cache::init_batch(
+ 
+         std::vector<llama_ubatch> ubatches;
+         while (true) {
+-            auto ubatch = n_stream == 1 ? balloc.split_simple(n_ubatch) : balloc.split_equal(n_ubatch, true, 0);
++            auto ubatch = (paged || n_stream == 1) ? balloc.split_simple(n_ubatch) : balloc.split_equal(n_ubatch, true, 0);
+ 
+             if (ubatch.n_tokens == 0) {
+                 break;
+@@ -765,6 +908,10 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
+     bool success = true;
+ 
+     for (const auto & ubatch : ubatches) {
++        if (paged && !paged_validate_ubatch(ubatch)) {
++            success = false;
++            break;
++        }
+         // only find a suitable slot for the ubatch. don't modify the cells yet
+         const auto sinfo_new = find_slot(ubatch, false);
+         if (sinfo_new.empty()) {
+@@ -1264,6 +1411,9 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
+ }
+ 
+ ggml_tensor * llama_kv_cache::get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const {
++    if (paged) {
++        throw std::runtime_error("internal contiguous get_k called in external paged KV mode");
++    }
+     const int32_t ikv = map_layer_ids.at(il);
+ 
+     auto * k = layers[ikv].k;
+@@ -1284,6 +1434,9 @@ ggml_tensor * llama_kv_cache::get_k(ggml_context * ctx, int32_t il, uint32_t n_k
+ }
+ 
+ ggml_tensor * llama_kv_cache::get_v(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const {
++    if (paged) {
++        throw std::runtime_error("internal contiguous get_v called in external paged KV mode");
++    }
+     const int32_t ikv = map_layer_ids.at(il);
+ 
+     auto * v = layers[ikv].v;
+@@ -1317,6 +1470,9 @@ ggml_tensor * llama_kv_cache::get_v(ggml_context * ctx, int32_t il, uint32_t n_k
+ 
+ ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggml_tensor * k_idxs, int32_t il, const slot_info & sinfo) const {
+     GGML_UNUSED(sinfo);
++    if (paged) {
++        throw std::runtime_error("internal contiguous cpy_k called in external paged KV mode");
++    }
+ 
+     const int32_t ikv = map_layer_ids.at(il);
+ 
+@@ -1352,6 +1508,9 @@ ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggm
+ 
+ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggml_tensor * v_idxs, int32_t il, const slot_info & sinfo) const {
+     GGML_UNUSED(sinfo);
++    if (paged) {
++        throw std::runtime_error("internal contiguous cpy_v called in external paged KV mode");
++    }
+ 
+     const int32_t ikv = map_layer_ids.at(il);
+ 
+@@ -2057,6 +2216,9 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+     if (other) {
+         return;
+     }
++    if (paged) {
++        throw std::runtime_error("state serialization is not supported for external paged KV contexts");
++    }
+ 
+     GGML_UNUSED(flags);
+ 
+@@ -2136,6 +2298,9 @@ const slot_info_vec_t *   sinfos_in) {
+     if (other) {
+         return;
+     }
++    if (paged) {
++        throw std::runtime_error("state deserialization is not supported for external paged KV contexts");
++    }
+ 
+     GGML_UNUSED(flags);
+ 
+@@ -2663,6 +2828,738 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+     return true;
+ }
+ 
++
++//
++// R11.7 external paged KV execution
++//
++
++static float llama_paged_kv_read_elem(const void * base, size_t index, ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_F32:  return ((const float *)      base)[index];
++        case GGML_TYPE_F16:  return ggml_fp16_to_fp32(((const ggml_fp16_t *) base)[index]);
++        case GGML_TYPE_BF16: return ggml_bf16_to_fp32(((const ggml_bf16_t *) base)[index]);
++        default: GGML_ABORT("unsupported paged KV type");
++    }
++}
++
++static void llama_paged_kv_write_elem(void * base, size_t index, ggml_type type, float value) {
++    switch (type) {
++        case GGML_TYPE_F32:  ((float *)      base)[index] = value; break;
++        case GGML_TYPE_F16:  ((ggml_fp16_t *) base)[index] = ggml_fp32_to_fp16(value); break;
++        case GGML_TYPE_BF16: ((ggml_bf16_t *) base)[index] = ggml_fp32_to_bf16(value); break;
++        default: GGML_ABORT("unsupported paged KV type");
++    }
++}
++
++static float llama_paged_kv_read_tensor(const ggml_tensor * tensor, int64_t i0, int64_t i1, int64_t i2) {
++    const char * ptr = (const char *) tensor->data
++        + i0*tensor->nb[0] + i1*tensor->nb[1] + i2*tensor->nb[2];
++    return llama_paged_kv_read_elem(ptr, 0, tensor->type);
++}
++
++bool llama_kv_cache::is_paged() const {
++    return paged;
++}
++
++int32_t llama_kv_cache::paged_kv_configure(uint32_t block_tokens) {
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (block_tokens == 0) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (paged_configured) {
++        return paged_block_tokens == block_tokens ? LLAMA_PAGED_KV_OK : LLAMA_PAGED_KV_INVALID_STATE;
++    }
++    const size_t elems = (size_t) paged_n_layer * (size_t) block_tokens;
++    if (elems > std::numeric_limits<size_t>::max() / std::max<size_t>(paged_row_bytes_k, 1) ||
++        elems > std::numeric_limits<size_t>::max() / std::max<size_t>(paged_row_bytes_v, 1)) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    paged_block_tokens = block_tokens;
++    paged_block_bytes_k = elems * paged_row_bytes_k;
++    paged_block_bytes_v = elems * paged_row_bytes_v;
++    paged_configured = true;
++    return LLAMA_PAGED_KV_OK;
++}
++
++void llama_kv_cache::paged_clear_sequences() {
++    paged_block_refs.clear();
++    paged_sequences.clear();
++    paged_last_table_generation = 0;
++}
++
++void llama_kv_cache::paged_remove_sequence_refs(llama_seq_id seq_id) {
++    auto it = paged_sequences.find(seq_id);
++    if (it == paged_sequences.end()) {
++        return;
++    }
++    for (uint64_t block_id : it->second.block_ids) {
++        auto rit = paged_block_refs.find(block_id);
++        if (rit != paged_block_refs.end()) {
++            if (rit->second > 1) {
++                rit->second--;
++            } else {
++                paged_block_refs.erase(rit);
++            }
++        }
++    }
++}
++
++void llama_kv_cache::paged_cleanup_sequence_if_empty(llama_seq_id seq_id) {
++    if (!paged || seq_id < 0) {
++        return;
++    }
++    if (seq_pos_max(seq_id) < 0) {
++        paged_remove_sequence_refs(seq_id);
++        paged_sequences.erase(seq_id);
++    }
++}
++
++const llama_kv_cache::paged_block * llama_kv_cache::paged_find_block(uint64_t id) const {
++    auto it = paged_blocks.find(id);
++    return it == paged_blocks.end() ? nullptr : &it->second;
++}
++
++int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * blocks, size_t n_blocks) {
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (!paged_configured) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    }
++    if (n_blocks > 0 && blocks == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    try {
++        std::vector<llama_paged_kv_block> validated;
++        validated.reserve(n_blocks);
++        std::unordered_map<uint64_t, bool> seen;
++        for (size_t i = 0; i < n_blocks; ++i) {
++            const auto & src = blocks[i];
++            if (src.k == nullptr || src.v == nullptr) {
++                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            }
++            if (src.k_bytes != paged_block_bytes_k || src.v_bytes != paged_block_bytes_v) {
++                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            }
++            if (((uintptr_t) src.k % 4) != 0 || ((uintptr_t) src.v % 4) != 0) {
++                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            }
++            if (paged_blocks.find(src.id) != paged_blocks.end() || seen.find(src.id) != seen.end()) {
++                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            }
++            seen[src.id] = true;
++            validated.push_back(src);
++        }
++        for (const auto & src : validated) {
++            paged_block block;
++            block.id = src.id;
++            block.generation = src.generation;
++            block.k = src.k;
++            block.v = src.v;
++            block.k_bytes = src.k_bytes;
++            block.v_bytes = src.v_bytes;
++            block.immutable = src.immutable != 0;
++            paged_blocks.emplace(src.id, block);
++        }
++    } catch (const std::bad_alloc &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    }
++    return LLAMA_PAGED_KV_OK;
++}
++
++int32_t llama_kv_cache::paged_kv_unregister_block(uint64_t id, uint64_t expected_generation) {
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    auto it = paged_blocks.find(id);
++    if (it == paged_blocks.end()) {
++        return LLAMA_PAGED_KV_MISSING_BLOCK;
++    }
++    if (it->second.generation != expected_generation) {
++        return LLAMA_PAGED_KV_STALE_GENERATION;
++    }
++    auto rit = paged_block_refs.find(id);
++    if (rit != paged_block_refs.end() && rit->second > 0) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    paged_blocks.erase(it);
++    return LLAMA_PAGED_KV_OK;
++}
++
++int32_t llama_kv_cache::paged_kv_set_sequence(
++        llama_seq_id seq_id,
++        const uint64_t * block_ids,
++        size_t n_blocks,
++        uint32_t token_count,
++        uint64_t generation,
++        uint64_t expected_generation) {
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (!paged_configured) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    }
++    if (seq_id < 0 || seq_id >= LLAMA_MAX_SEQ || generation == 0) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (n_blocks > 0 && block_ids == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (n_blocks > std::numeric_limits<uint32_t>::max() / paged_block_tokens) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    const uint32_t capacity = (uint32_t) n_blocks * paged_block_tokens;
++    if (token_count > capacity) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    auto existing = paged_sequences.find(seq_id);
++    const uint64_t current_generation = existing == paged_sequences.end() ? 0 : existing->second.generation;
++    if (expected_generation != current_generation) {
++        return LLAMA_PAGED_KV_STALE_GENERATION;
++    }
++    const int64_t committed = (int64_t) seq_pos_max(seq_id) + 1;
++    if (committed != (int64_t) token_count) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    }
++    try {
++        std::vector<uint64_t> new_blocks;
++        if (n_blocks > 0) {
++            new_blocks.assign(block_ids, block_ids + n_blocks);
++        }
++        std::unordered_map<uint64_t, bool> seen;
++        for (uint64_t block_id : new_blocks) {
++            if (paged_blocks.find(block_id) == paged_blocks.end()) {
++                return LLAMA_PAGED_KV_MISSING_BLOCK;
++            }
++            if (!seen.emplace(block_id, true).second) {
++                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            }
++        }
++        if (existing != paged_sequences.end()) {
++            paged_remove_sequence_refs(seq_id);
++        }
++        paged_sequence seq;
++        seq.generation = generation;
++        seq.block_ids = std::move(new_blocks);
++        for (uint64_t block_id : seq.block_ids) {
++            paged_block_refs[block_id]++;
++        }
++        paged_sequences[seq_id] = std::move(seq);
++        if (generation > paged_last_table_generation) {
++            paged_last_table_generation = generation;
++        }
++    } catch (const std::bad_alloc &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    }
++    return LLAMA_PAGED_KV_OK;
++}
++
++int32_t llama_kv_cache::paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) {
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (seq_id < 0 || seq_id >= LLAMA_MAX_SEQ) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    auto it = paged_sequences.find(seq_id);
++    if (it == paged_sequences.end()) {
++        return expected_generation == 0 ? LLAMA_PAGED_KV_OK : LLAMA_PAGED_KV_STALE_GENERATION;
++    }
++    if (it->second.generation != expected_generation) {
++        return LLAMA_PAGED_KV_STALE_GENERATION;
++    }
++    seq_rm(seq_id, -1, -1);
++    paged_remove_sequence_refs(seq_id);
++    paged_sequences.erase(seq_id);
++    return LLAMA_PAGED_KV_OK;
++}
++
++int32_t llama_kv_cache::paged_kv_get_state(llama_paged_kv_state * out) const {
++    if (!out) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    std::memset(out, 0, sizeof(*out));
++    out->contract_version = 1;
++    out->block_tokens = paged_block_tokens;
++    out->n_layer = paged_n_layer;
++    out->n_head = paged_n_head;
++    out->n_head_kv = paged_n_head_kv;
++    out->head_dim_k = paged_head_dim_k;
++    out->head_dim_v = paged_head_dim_v;
++    out->type_k = (uint32_t) paged_type_k;
++    out->type_v = (uint32_t) paged_type_v;
++    out->registered_blocks = (uint32_t) paged_blocks.size();
++    out->active_sequences = (uint32_t) paged_sequences.size();
++    out->native_attention_paged = 1;
++    out->total_block_reads = paged_total_block_reads.load(std::memory_order_relaxed);
++    out->total_token_writes = paged_total_token_writes.load(std::memory_order_relaxed);
++    out->last_table_generation = paged_last_table_generation;
++    return LLAMA_PAGED_KV_OK;
++}
++
++int32_t llama_kv_cache::paged_kv_get_sequence_info(llama_seq_id seq_id, llama_paged_kv_sequence_info * out) const {
++    if (!out) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (seq_id < 0 || seq_id >= LLAMA_MAX_SEQ) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    auto it = paged_sequences.find(seq_id);
++    if (it == paged_sequences.end()) {
++        return LLAMA_PAGED_KV_MISSING_BLOCK;
++    }
++    std::memset(out, 0, sizeof(*out));
++    out->generation = it->second.generation;
++    const int64_t committed = (int64_t) seq_pos_max(seq_id) + 1;
++    out->committed_tokens = committed > 0 ? (uint32_t) committed : 0;
++    out->capacity_tokens = (uint32_t) (it->second.block_ids.size() * paged_block_tokens);
++    out->n_blocks = (uint32_t) it->second.block_ids.size();
++    return LLAMA_PAGED_KV_OK;
++}
++
++bool llama_kv_cache::paged_validate_ubatch(const llama_ubatch & ubatch) const {
++    if (!paged || !paged_configured || ubatch.token == nullptr || ubatch.pos == nullptr) {
++        return false;
++    }
++    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
++        const llama_seq_id seq_id = ubatch.seq_id[i][0];
++        if (ubatch.n_seq_id[i] != 1 || seq_id < 0 || seq_id >= LLAMA_MAX_SEQ) {
++            return false;
++        }
++        const llama_pos pos = ubatch.pos[i];
++        if (pos < 0) {
++            return false;
++        }
++        auto sit = paged_sequences.find(seq_id);
++        if (sit == paged_sequences.end()) {
++            return false;
++        }
++        const auto & seq = sit->second;
++        const uint64_t logical = (uint64_t) pos / paged_block_tokens;
++        if (logical >= seq.block_ids.size()) {
++            return false;
++        }
++        const uint64_t block_id = seq.block_ids[logical];
++        const auto * block = paged_find_block(block_id);
++        if (block == nullptr) {
++            return false;
++        }
++        if (block->immutable) {
++            return false;
++        }
++        auto rit = paged_block_refs.find(block_id);
++        if (rit == paged_block_refs.end() || rit->second > 1) {
++            // a block shared by multiple sequences requires COW before writing
++            return false;
++        }
++    }
++    return true;
++}
++
++void llama_kv_cache::paged_kv_store_layer(
++        int32_t il,
++        const ggml_tensor * k_cur,
++        const ggml_tensor * v_cur,
++        const ggml_tensor * positions,
++        const ggml_tensor * seq_ids) {
++    GGML_ASSERT(paged && paged_configured);
++    GGML_ASSERT(k_cur != nullptr && v_cur != nullptr && positions != nullptr && seq_ids != nullptr);
++    GGML_ASSERT(k_cur->data != nullptr && v_cur->data != nullptr);
++    const int64_t n_tokens = positions->ne[0];
++    GGML_ASSERT(k_cur->ne[2] == n_tokens && v_cur->ne[2] == n_tokens);
++    const int32_t * pos_data = (const int32_t *) positions->data;
++    const int32_t * seq_data = (const int32_t *) seq_ids->data;
++    for (int64_t t = 0; t < n_tokens; ++t) {
++        const llama_seq_id seq_id = seq_data[t];
++        const llama_pos pos = pos_data[t];
++        auto sit = paged_sequences.find(seq_id);
++        GGML_ASSERT(sit != paged_sequences.end());
++        const auto & seq = sit->second;
++        const uint64_t logical = (uint64_t) pos / paged_block_tokens;
++        GGML_ASSERT(logical < seq.block_ids.size());
++        auto * block = const_cast<paged_block *>(paged_find_block(seq.block_ids[logical]));
++        GGML_ASSERT(block != nullptr && !block->immutable);
++        const uint32_t slot = (uint32_t) ((uint64_t) pos % paged_block_tokens);
++        const size_t row_index = (size_t) il * paged_block_tokens + slot;
++        uint8_t * k_row = (uint8_t *) block->k + row_index * paged_row_bytes_k;
++        uint8_t * v_row = (uint8_t *) block->v + row_index * paged_row_bytes_v;
++        for (uint32_t h = 0; h < paged_n_head_kv; ++h) {
++            for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
++                const float value = llama_paged_kv_read_tensor(k_cur, d, h, t);
++                llama_paged_kv_write_elem(k_row, (size_t) h * paged_head_dim_k + d, paged_type_k, value);
++            }
++            for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                const float value = llama_paged_kv_read_tensor(v_cur, d, h, t);
++                llama_paged_kv_write_elem(v_row, (size_t) h * paged_head_dim_v + d, paged_type_v, value);
++            }
++        }
++    }
++    paged_total_token_writes.fetch_add((uint64_t) n_tokens, std::memory_order_relaxed);
++}
++
++extern "C" {
++void ggml_vec_dot_f32(int n, float * s, size_t bs, const float * x, size_t bx, const float * y, size_t by, int nrc);
++void ggml_vec_dot_f16(int n, float * s, size_t bs, ggml_fp16_t * x, size_t bx, ggml_fp16_t * y, size_t by, int nrc);
++void ggml_vec_dot_bf16(int n, float * s, size_t bs, ggml_bf16_t * x, size_t bx, ggml_bf16_t * y, size_t by, int nrc);
++double ggml_vec_soft_max_f32(const int n, float * y, const float * x, float max);
++void ggml_cpu_fp32_to_fp16(const float * x, ggml_fp16_t * y, int64_t n);
++void ggml_cpu_fp32_to_bf16(const float * x, ggml_bf16_t * y, int64_t n);
++}
++
++static void llama_paged_vec_dot(ggml_type type, int n, const void * x, const void * y, float * out) {
++    switch (type) {
++        case GGML_TYPE_F32:
++            ggml_vec_dot_f32(n, out, 0, (const float *) x, 0, (const float *) y, 0, 1);
++            break;
++        case GGML_TYPE_F16:
++            ggml_vec_dot_f16(n, out, 0, const_cast<ggml_fp16_t *>((const ggml_fp16_t *) x), 0,
++                    const_cast<ggml_fp16_t *>((const ggml_fp16_t *) y), 0, 1);
++            break;
++        case GGML_TYPE_BF16:
++            ggml_vec_dot_bf16(n, out, 0, const_cast<ggml_bf16_t *>((const ggml_bf16_t *) x), 0,
++                    const_cast<ggml_bf16_t *>((const ggml_bf16_t *) y), 0, 1);
++            break;
++        default:
++            GGML_ABORT("unsupported paged KV dot type");
++    }
++}
++
++#if defined(__x86_64__) || defined(_M_X64)
++__attribute__((target("avx512f,avx512dq,avx512bw,avx2,fma,f16c")))
++static float llama_paged_tinyblas_dot_f16_avx512(int n, const ggml_fp16_t * x, const ggml_fp16_t * y) {
++    __m512 acc = _mm512_setzero_ps();
++    for (int i = 0; i < n; i += 16) {
++        const __m512 vx = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *) (x + i)));
++        const __m512 vy = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *) (y + i)));
++        acc = _mm512_fmadd_ps(vx, vy, acc);
++    }
++    return _mm512_reduce_add_ps(acc);
++}
++
++__attribute__((target("avx512f,avx512dq,avx512bw,avx2,fma")))
++static float llama_paged_tinyblas_dot_bf16_avx512(int n, const ggml_bf16_t * x, const ggml_bf16_t * y) {
++    __m512 acc = _mm512_setzero_ps();
++    for (int i = 0; i < n; i += 16) {
++        const __m512 vx = _mm512_castsi512_ps(_mm512_slli_epi32(
++                _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i *) (x + i))), 16));
++        const __m512 vy = _mm512_castsi512_ps(_mm512_slli_epi32(
++                _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i *) (y + i))), 16));
++        acc = _mm512_fmadd_ps(vx, vy, acc);
++    }
++    return _mm512_reduce_add_ps(acc);
++}
++
++__attribute__((target("avx2,fma,f16c")))
++static float llama_paged_tinyblas_dot_f16_avx2(int n, const ggml_fp16_t * x, const ggml_fp16_t * y) {
++    __m256 acc = _mm256_setzero_ps();
++    for (int i = 0; i < n; i += 8) {
++        const __m256 vx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (x + i)));
++        const __m256 vy = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (y + i)));
++        acc = _mm256_fmadd_ps(vx, vy, acc);
++    }
++    __m128 x128 = _mm_add_ps(_mm256_extractf128_ps(acc, 1), _mm256_castps256_ps128(acc));
++    x128 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));
++    x128 = _mm_add_ss(x128, _mm_movehdup_ps(x128));
++    return _mm_cvtss_f32(x128);
++}
++
++__attribute__((target("avx2,fma")))
++static float llama_paged_tinyblas_dot_bf16_avx2(int n, const ggml_bf16_t * x, const ggml_bf16_t * y) {
++    __m256 acc = _mm256_setzero_ps();
++    for (int i = 0; i < n; i += 8) {
++        const __m256 vx = _mm256_castsi256_ps(_mm256_slli_epi32(
++                _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *) (x + i))), 16));
++        const __m256 vy = _mm256_castsi256_ps(_mm256_slli_epi32(
++                _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *) (y + i))), 16));
++        acc = _mm256_fmadd_ps(vx, vy, acc);
++    }
++    __m128 x128 = _mm_add_ps(_mm256_extractf128_ps(acc, 1), _mm256_castps256_ps128(acc));
++    x128 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));
++    x128 = _mm_add_ss(x128, _mm_movehdup_ps(x128));
++    return _mm_cvtss_f32(x128);
++}
++
++static bool llama_paged_tinyblas_dot(ggml_type type, int n, const void * x, const void * y, float * out) {
++    static const bool has_avx512 = __builtin_cpu_supports("avx512f") != 0;
++    static const bool has_avx2 = __builtin_cpu_supports("avx2") != 0 &&
++            __builtin_cpu_supports("fma") != 0 && __builtin_cpu_supports("f16c") != 0;
++    switch (type) {
++        case GGML_TYPE_F16:
++            if (has_avx512 && n % 16 == 0) {
++                *out = llama_paged_tinyblas_dot_f16_avx512(n, (const ggml_fp16_t *) x, (const ggml_fp16_t *) y);
++                return true;
++            }
++            if (has_avx2 && n % 8 == 0) {
++                *out = llama_paged_tinyblas_dot_f16_avx2(n, (const ggml_fp16_t *) x, (const ggml_fp16_t *) y);
++                return true;
++            }
++            return false;
++        case GGML_TYPE_BF16:
++            if (has_avx512 && n % 16 == 0) {
++                *out = llama_paged_tinyblas_dot_bf16_avx512(n, (const ggml_bf16_t *) x, (const ggml_bf16_t *) y);
++                return true;
++            }
++            if (has_avx2 && n % 8 == 0) {
++                *out = llama_paged_tinyblas_dot_bf16_avx2(n, (const ggml_bf16_t *) x, (const ggml_bf16_t *) y);
++                return true;
++            }
++            return false;
++        default:
++            return false;
++    }
++}
++#else
++static bool llama_paged_tinyblas_dot(ggml_type, int, const void *, const void *, float *) {
++    return false;
++}
++#endif
++
++static size_t llama_paged_type_size(ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_F32:  return sizeof(float);
++        case GGML_TYPE_F16:  return sizeof(ggml_fp16_t);
++        case GGML_TYPE_BF16: return sizeof(ggml_bf16_t);
++        default: GGML_ABORT("unsupported paged KV type");
++    }
++}
++
++static void llama_paged_convert_to_type(ggml_type type, const float * src, void * dst, int n) {
++    switch (type) {
++        case GGML_TYPE_F32:
++            std::memcpy(dst, src, (size_t) n * sizeof(float));
++            break;
++        case GGML_TYPE_F16:
++            ggml_cpu_fp32_to_fp16(src, (ggml_fp16_t *) dst, n);
++            break;
++        case GGML_TYPE_BF16:
++            ggml_cpu_fp32_to_bf16(src, (ggml_bf16_t *) dst, n);
++            break;
++        default:
++            GGML_ABORT("unsupported paged KV type");
++    }
++}
++
++void llama_kv_cache::paged_kv_attn_layer(
++        int32_t il,
++        const ggml_tensor * q,
++        const ggml_tensor * positions,
++        const ggml_tensor * seq_ids,
++        ggml_tensor * out,
++        int ith,
++        int nth,
++        float scale,
++        float max_bias,
++        float logit_softcap,
++        bool causal) const {
++    GGML_ASSERT(paged && paged_configured);
++    GGML_ASSERT(q != nullptr && positions != nullptr && seq_ids != nullptr && out != nullptr);
++    GGML_UNUSED(max_bias);
++    const int64_t n_tokens = positions->ne[0];
++    GGML_ASSERT(q->ne[2] == n_tokens);
++    const int32_t * pos_data = (const int32_t *) positions->data;
++    const int32_t * seq_data = (const int32_t *) seq_ids->data;
++    const uint32_t gqa = paged_n_head / paged_n_head_kv;
++    const int64_t total_rows = n_tokens * (int64_t) paged_n_head;
++    const bool flash = !v_trans; // in llama terminology v_trans == !flash_attn
++
++    const size_t k_head_bytes = (size_t) paged_head_dim_k * llama_paged_type_size(paged_type_k);
++    const size_t v_head_bytes = (size_t) paged_head_dim_v * llama_paged_type_size(paged_type_v);
++
++    struct active_cell {
++        uint32_t j;
++        const uint8_t * k_head;
++        const uint8_t * v_head;
++    };
++
++    std::vector<float> q_f32;
++    std::vector<uint8_t> q_typed;
++    std::vector<ggml_fp16_t> q_f16;
++    std::vector<float> scores;
++    std::vector<float> weights;
++    std::vector<uint8_t> w_typed;
++    std::vector<uint8_t> v_typed;
++    std::vector<float> v_f16_f32;
++    std::vector<ggml_fp16_t> v_f16;
++    std::vector<ggml_fp16_t> k_f16;
++    std::vector<active_cell> active;
++
++    for (int64_t row = ith; row < total_rows; row += nth) {
++        const int64_t t = row / paged_n_head;
++        const uint32_t h = (uint32_t) (row % paged_n_head);
++        const uint32_t h_kv = h / gqa;
++        const llama_seq_id seq_id = seq_data[t];
++        const llama_pos pos = pos_data[t];
++        auto sit = paged_sequences.find(seq_id);
++        GGML_ASSERT(sit != paged_sequences.end());
++        const auto & seq = sit->second;
++        const auto & cells = v_cells[seq_to_stream[seq_id]];
++        const uint32_t n_cells = cells.size();
++        float * out_ptr = (float *) ((char *) out->data + t * out->nb[1]) + (size_t) h * paged_head_dim_v;
++
++        active.clear();
++        for (uint32_t j = 0; j < n_cells; ++j) {
++            if (cells.is_empty(j) || !cells.seq_has(j, seq_id)) {
++                continue;
++            }
++            const llama_pos pk = cells.pos_get(j);
++            if (pk < 0 || (causal && pk > pos)) {
++                continue;
++            }
++            const uint64_t logical = (uint64_t) pk / paged_block_tokens;
++            GGML_ASSERT(logical < seq.block_ids.size());
++            const auto * block = paged_find_block(seq.block_ids[logical]);
++            GGML_ASSERT(block != nullptr);
++            const uint32_t slot = (uint32_t) ((uint64_t) pk % paged_block_tokens);
++            const size_t row_index = (size_t) il * paged_block_tokens + slot;
++            const uint8_t * k_row = (const uint8_t *) block->k + row_index * paged_row_bytes_k;
++            const uint8_t * v_row = (const uint8_t *) block->v + row_index * paged_row_bytes_v;
++            active.push_back({ j, k_row + (size_t) h_kv * k_head_bytes, v_row + (size_t) h_kv * v_head_bytes });
++        }
++
++        if (!active.empty()) {
++            paged_total_block_reads.fetch_add((uint64_t) active.size(), std::memory_order_relaxed);
++        }
++
++        // Gather the query head once per token/head row.
++        q_f32.resize(paged_head_dim_k);
++        for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
++            q_f32[d] = llama_paged_kv_read_tensor(q, d, h, t);
++        }
++
++        if (flash) {
++            // Match the flash-attention CPU path: K/V are cast to F16, Q is
++            // converted to the K vector-dot type, online softmax uses expf,
++            // and the V accumulator is F16.
++            q_f16.resize(paged_head_dim_k);
++            for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
++                q_f16[d] = ggml_fp32_to_fp16(q_f32[d]);
++            }
++            v_f16.assign(paged_head_dim_v, ggml_fp32_to_fp16(0.0f));
++            float M = -INFINITY;
++            float S = 0.0f;
++            for (const auto & ac : active) {
++                const uint8_t * kptr = ac.k_head;
++                const ggml_fp16_t * k_use = nullptr;
++                if (paged_type_k == GGML_TYPE_F16) {
++                    k_use = (const ggml_fp16_t *) kptr;
++                } else {
++                    k_f16.resize(paged_head_dim_k);
++                    for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
++                        const float kv = llama_paged_kv_read_elem(kptr, d, paged_type_k);
++                        k_f16[d] = ggml_fp32_to_fp16(kv);
++                    }
++                    k_use = k_f16.data();
++                }
++                float dot = 0.0f;
++                llama_paged_vec_dot(GGML_TYPE_F16, paged_head_dim_k, k_use, q_f16.data(), &dot);
++                float s = dot * scale;
++                if (logit_softcap != 0.0f) {
++                    s = logit_softcap * tanhf(s);
++                }
++                const float Mold = M;
++                float ms = 1.0f;
++                float vs = 1.0f;
++                if (s > M) {
++                    M = s;
++                    ms = expf(Mold - M);
++                    for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                        v_f16[d] = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v_f16[d]) * ms);
++                    }
++                } else {
++                    vs = expf(s - M);
++                }
++                for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                    float vv = llama_paged_kv_read_elem(ac.v_head, d, paged_type_v);
++                    const float vf16 = ggml_fp16_to_fp32(ggml_fp32_to_fp16(vv));
++                    const float acc = std::fma(vf16, vs, ggml_fp16_to_fp32(v_f16[d]));
++                    v_f16[d] = ggml_fp32_to_fp16(acc);
++                }
++                S = S * ms + vs;
++            }
++            const float S_inv = S == 0.0f ? 0.0f : 1.0f / S;
++            for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                out_ptr[d] = ggml_fp16_to_fp32(v_f16[d]) * S_inv;
++            }
++        } else {
++            q_typed.resize((size_t) paged_head_dim_k * llama_paged_type_size(paged_type_k));
++            llama_paged_convert_to_type(paged_type_k, q_f32.data(), q_typed.data(), (int) paged_head_dim_k);
++
++            scores.assign(n_cells, -INFINITY);
++            const bool use_tinyblas_k = n_tokens >= 2 &&
++                    (paged_type_k == GGML_TYPE_F16 || paged_type_k == GGML_TYPE_BF16);
++            for (const auto & ac : active) {
++                float dot = 0.0f;
++                bool tiny_done = false;
++                if (use_tinyblas_k) {
++                    tiny_done = llama_paged_tinyblas_dot(paged_type_k, paged_head_dim_k,
++                            ac.k_head, q_typed.data(), &dot);
++                }
++                if (!tiny_done) {
++                    llama_paged_vec_dot(paged_type_k, paged_head_dim_k, ac.k_head, q_typed.data(), &dot);
++                }
++                float s = dot * scale;
++                if (logit_softcap != 0.0f) {
++                    s = logit_softcap * tanhf(s);
++                }
++                scores[ac.j] = s;
++            }
++            float max_s = -INFINITY;
++            for (uint32_t j = 0; j < n_cells; ++j) {
++                max_s = std::max(max_s, scores[j]);
++            }
++            weights.resize(n_cells);
++            const double sum = ggml_vec_soft_max_f32((int) n_cells, weights.data(), scores.data(), max_s);
++            if (sum > 0.0) {
++                const float inv_sum = (float) (1.0 / sum);
++                for (const auto & ac : active) {
++                    weights[ac.j] *= inv_sum;
++                }
++            }
++
++            w_typed.resize((size_t) n_cells * llama_paged_type_size(paged_type_v));
++            v_typed.resize((size_t) n_cells * llama_paged_type_size(paged_type_v));
++            llama_paged_convert_to_type(paged_type_v, weights.data(), w_typed.data(), (int) n_cells);
++
++            const size_t v_elem = llama_paged_type_size(paged_type_v);
++            const bool use_tinyblas_v = n_tokens >= 2 &&
++                    (paged_type_v == GGML_TYPE_F16 || paged_type_v == GGML_TYPE_BF16);
++            for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                std::memset(v_typed.data(), 0, (size_t) n_cells * v_elem);
++                for (const auto & ac : active) {
++                    const float vv = llama_paged_kv_read_elem(ac.v_head, d, paged_type_v);
++                    llama_paged_kv_write_elem(v_typed.data(), (size_t) ac.j, paged_type_v, vv);
++                }
++                float out_val = 0.0f;
++                bool tiny_done = false;
++                if (use_tinyblas_v) {
++                    tiny_done = llama_paged_tinyblas_dot(paged_type_v, (int) n_cells,
++                            v_typed.data(), w_typed.data(), &out_val);
++                }
++                if (!tiny_done) {
++                    llama_paged_vec_dot(paged_type_v, (int) n_cells, v_typed.data(), w_typed.data(), &out_val);
++                }
++                out_ptr[d] = out_val;
++            }
++        }
++    }
++}
++
++bool llama_kv_cache_context::is_paged() const {
++    return kv != nullptr && kv->is_paged();
++}
++
++llama_kv_cache * llama_kv_cache_context::get_kv() const {
++    return kv;
++}
++
+ //
+ // llama_kv_cache_context
+ //
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index c4d8699..338654a 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -7,6 +7,7 @@
+ 
+ #include <unordered_map>
+ #include <vector>
++#include <atomic>
+ 
+ struct llama_cparams;
+ struct llama_hparams;
+@@ -114,7 +115,8 @@ public:
+         const  layer_reuse_cb & reuse,
+         const  layer_share_cb & share,
+         // a model can hold more than one cache, so the tensor names have to stay unique
+-                 const char *   name_tag = "");
++                 const char *   name_tag = "",
++                 bool           paged_kv = false);
+ 
+     ~llama_kv_cache() = default;
+ 
+@@ -146,6 +148,32 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    // R11.7 external paged KV execution interface
++    int32_t paged_kv_configure(uint32_t block_tokens) override;
++    int32_t paged_kv_register_blocks(const llama_paged_kv_block * blocks, size_t n_blocks) override;
++    int32_t paged_kv_unregister_block(uint64_t id, uint64_t expected_generation) override;
++    int32_t paged_kv_set_sequence(llama_seq_id seq_id, const uint64_t * block_ids,
++            size_t n_blocks, uint32_t token_count, uint64_t generation, uint64_t expected_generation) override;
++    int32_t paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) override;
++    int32_t paged_kv_get_state(llama_paged_kv_state * out) const override;
++    int32_t paged_kv_get_sequence_info(llama_seq_id seq_id, llama_paged_kv_sequence_info * out) const override;
++
++    bool is_paged() const;
++
++    // native paged attention kernel entry points (called by the graph custom ops)
++    void paged_kv_store_layer(int32_t il,
++            const ggml_tensor * k_cur,
++            const ggml_tensor * v_cur,
++            const ggml_tensor * positions,
++            const ggml_tensor * seq_ids);
++    void paged_kv_attn_layer(int32_t il,
++            const ggml_tensor * q,
++            const ggml_tensor * positions,
++            const ggml_tensor * seq_ids,
++            ggml_tensor * out,
++            int ith, int nth,
++            float scale, float max_bias, float logit_softcap, bool causal) const;
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+@@ -313,6 +341,48 @@ private:
+     // model layer id -> KV cache layer id
+     std::unordered_map<int32_t, int32_t> map_layer_ids;
+ 
++    // R11.7 external paged KV execution state
++    bool paged = false;
++    bool paged_configured = false;
++    uint32_t paged_block_tokens = 0;
++    uint32_t paged_n_layer = 0;
++    uint32_t paged_n_head = 0;
++    uint32_t paged_n_head_kv = 0;
++    uint32_t paged_head_dim_k = 0;
++    uint32_t paged_head_dim_v = 0;
++    ggml_type paged_type_k = GGML_TYPE_F32;
++    ggml_type paged_type_v = GGML_TYPE_F32;
++    size_t paged_row_bytes_k = 0;
++    size_t paged_row_bytes_v = 0;
++    size_t paged_block_bytes_k = 0;
++    size_t paged_block_bytes_v = 0;
++
++    struct paged_block {
++        uint64_t id = 0;
++        uint64_t generation = 0;
++        void * k = nullptr;
++        void * v = nullptr;
++        size_t k_bytes = 0;
++        size_t v_bytes = 0;
++        bool immutable = false;
++    };
++    struct paged_sequence {
++        uint64_t generation = 0;
++        std::vector<uint64_t> block_ids;
++    };
++    mutable std::unordered_map<uint64_t, paged_block> paged_blocks;
++    mutable std::unordered_map<llama_seq_id, paged_sequence> paged_sequences;
++    mutable std::unordered_map<uint64_t, uint32_t> paged_block_refs;
++    mutable uint64_t paged_last_table_generation = 0;
++    mutable std::atomic<uint64_t> paged_total_block_reads{0};
++    mutable std::atomic<uint64_t> paged_total_token_writes{0};
++
++    bool paged_validate_ubatch(const llama_ubatch & ubatch) const;
++    void paged_clear_sequences();
++    void paged_remove_sequence_refs(llama_seq_id seq_id);
++    void paged_cleanup_sequence_if_empty(llama_seq_id seq_id);
++    const paged_block * paged_find_block(uint64_t id) const;
++
+     size_t total_size() const;
+ 
+     size_t size_k_bytes() const;
+@@ -429,6 +499,9 @@ public:
+     // see llama_kv_cache::get_prev_tokens()
+     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
+ 
++    bool is_paged() const;
++    llama_kv_cache * get_kv() const;
++
+ private:
+     llama_memory_status status;
+ 
+diff --git a/src/llama-memory.h b/src/llama-memory.h
+index db82539..955f32e 100644
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -25,6 +25,9 @@ struct llama_memory_params {
+     llama_context_type ctx_type;
+ 
+     llama_memory_t mem_other;
++
++    // R11.7 external paged KV execution mode
++    bool paged_kv;
+ };
+ 
+ enum llama_memory_status {
+@@ -118,6 +121,38 @@ struct llama_memory_i {
+ 
+     virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
+ 
++    // R11.7 external paged KV execution interface (default: unsupported)
++    virtual int32_t paged_kv_configure(uint32_t block_tokens) {
++        GGML_UNUSED(block_tokens);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    virtual int32_t paged_kv_register_blocks(const llama_paged_kv_block * blocks, size_t n_blocks) {
++        GGML_UNUSED(blocks); GGML_UNUSED(n_blocks);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    virtual int32_t paged_kv_unregister_block(uint64_t id, uint64_t expected_generation) {
++        GGML_UNUSED(id); GGML_UNUSED(expected_generation);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    virtual int32_t paged_kv_set_sequence(llama_seq_id seq_id, const uint64_t * block_ids,
++            size_t n_blocks, uint32_t token_count, uint64_t generation, uint64_t expected_generation) {
++        GGML_UNUSED(seq_id); GGML_UNUSED(block_ids); GGML_UNUSED(n_blocks);
++        GGML_UNUSED(token_count); GGML_UNUSED(generation); GGML_UNUSED(expected_generation);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    virtual int32_t paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) {
++        GGML_UNUSED(seq_id); GGML_UNUSED(expected_generation);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    virtual int32_t paged_kv_get_state(llama_paged_kv_state * out) const {
++        GGML_UNUSED(out);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    virtual int32_t paged_kv_get_sequence_info(llama_seq_id seq_id, llama_paged_kv_sequence_info * out) const {
++        GGML_UNUSED(seq_id); GGML_UNUSED(out);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++
+     //
+     // state write/read
+     //
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 9973868..e3c39b0 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2714,6 +2714,31 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
+ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+     llama_memory_i * res;
+ 
++    if (params.paged_kv) {
++        if (arch != LLM_ARCH_LLAMA && arch != LLM_ARCH_QWEN2) {
++            throw std::runtime_error("paged KV execution currently supports only llama and qwen2 architectures");
++        }
++        return new llama_kv_cache(
++                *this,
++                hparams,
++                params.type_k,
++                params.type_v,
++                !cparams.flash_attn,
++                cparams.offload_kqv,
++                cparams.kv_unified,
++                cparams.n_ctx_seq,
++                cparams.n_seq_max,
++                1,
++                hparams.n_swa,
++                hparams.swa_type,
++                nullptr,
++                nullptr,
++                nullptr,
++                nullptr,
++                "",
++                true);
++    }
++
+     switch (arch) {
+         // Models that need specific instantiation should be handled in the
+         // switch statement

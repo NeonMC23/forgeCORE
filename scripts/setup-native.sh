@@ -2,14 +2,14 @@
 # Set up the pinned upstream llama.cpp/ggml checkout and native build.
 #
 # Everything lives outside the workspace under $FORGE_LLAMA_DIR:
-#   $FORGE_LLAMA_DIR/src    pinned upstream checkout plus the documented patch
+#   $FORGE_LLAMA_DIR/src    pinned upstream checkout plus the manifested patch series
 #   $FORGE_LLAMA_DIR/build  CMake build tree with the shared libraries
 #
 # Usage:
 #   . scripts/env.sh
 #   sh scripts/setup-native.sh
 #
-# Prerequisites: git, a C/C++ compiler, make, and cmake on PATH
+# Prerequisites: git, python3, a C/C++ compiler, make, and cmake on PATH
 # (see docs/NATIVE.md for the ephemeral cmake install).
 #
 # The upstream revision is pinned by tag AND commit SHA below; the script
@@ -24,10 +24,13 @@ LLAMA_SHA="${LLAMA_SHA:-7fe450e19305b828c199d602c23a8337aaa1f03b}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 SRC="$FORGE_LLAMA_DIR/src"
 BUILD="$FORGE_LLAMA_DIR/build"
-PATCH="$ROOT/patches/llama-model-residency.patch"
 
 if ! command -v git >/dev/null 2>&1; then
     echo "setup-native: git not found on PATH" >&2
+    exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "setup-native: python3 not found on PATH" >&2
     exit 1
 fi
 if ! command -v cmake >/dev/null 2>&1; then
@@ -50,16 +53,7 @@ if [ "$actual_sha" != "$LLAMA_SHA" ]; then
 fi
 echo "setup-native: upstream revision $actual_sha verified"
 
-if [ ! -f "$PATCH" ]; then
-    echo "setup-native: missing required patch: $PATCH" >&2
-    exit 1
-fi
-if git -C "$SRC" apply --reverse --check "$PATCH" >/dev/null 2>&1; then
-    echo "setup-native: model-residency patch already applied"
-else
-    git -C "$SRC" apply "$PATCH"
-    echo "setup-native: applied model-residency patch"
-fi
+python3 "$ROOT/scripts/native_patches.py" apply "$SRC"
 
 echo "setup-native: configuring CMake (CPU backends, shared libs) ..."
 cmake -S "$SRC" -B "$BUILD" \

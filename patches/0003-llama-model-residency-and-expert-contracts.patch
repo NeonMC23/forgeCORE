@@ -1,0 +1,1397 @@
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index e195f50..9973868 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -26,20 +26,109 @@
+ #include "ggml-cpp.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cassert>
++#include <cerrno>
+ #include <cfloat>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
++#include <iterator>
++#include <limits>
+ #include <cmath>
+ #include <functional>
+ #include <map>
++#include <mutex>
+ #include <numeric>
+ #include <regex>
++#include <set>
+ #include <sstream>
+ #include <stdexcept>
+ #include <string>
+ #include <vector>
+ 
++#ifndef _WIN32
++#include <unistd.h>
++#endif
++
++struct llama_page_interval {
++    uint64_t first;
++    uint64_t last;
++};
++
++static std::atomic<uint64_t> llama_next_model_instance{1};
++
++static uint64_t llama_next_model_instance_id() {
++    return llama_next_model_instance.fetch_add(1, std::memory_order_relaxed);
++}
++
++static uint64_t llama_page_size_for_model() {
++#ifndef _WIN32
++    const long page_size = sysconf(_SC_PAGESIZE);
++    if (page_size > 0) {
++        return (uint64_t) page_size;
++    }
++#endif
++    return 4096;
++}
++
++static void llama_merge_intervals(std::vector<llama_page_interval> & intervals) {
++    std::sort(intervals.begin(), intervals.end(), [](const llama_page_interval & a, const llama_page_interval & b) {
++        return a.first < b.first || (a.first == b.first && a.last < b.last);
++    });
++    std::vector<llama_page_interval> merged;
++    for (const auto & interval : intervals) {
++        if (merged.empty() || interval.first > merged.back().last) {
++            merged.push_back(interval);
++        } else if (interval.last > merged.back().last) {
++            merged.back().last = interval.last;
++        }
++    }
++    intervals = std::move(merged);
++}
++
++static uint64_t llama_interval_bytes(const std::vector<llama_page_interval> & intervals) {
++    uint64_t total = 0;
++    for (const auto & interval : intervals) {
++        total += interval.last - interval.first;
++    }
++    return total;
++}
++
++static std::vector<llama_page_interval> llama_subtract_intervals(
++        std::vector<llama_page_interval> selected,
++        const std::vector<llama_page_interval> & blocked) {
++    llama_merge_intervals(selected);
++    std::vector<llama_page_interval> result;
++    size_t blocked_index = 0;
++    for (const auto & interval : selected) {
++        uint64_t cursor = interval.first;
++        while (blocked_index < blocked.size() && blocked[blocked_index].last <= cursor) {
++            ++blocked_index;
++        }
++        size_t index = blocked_index;
++        while (index < blocked.size() && blocked[index].first < interval.last) {
++            const auto & block = blocked[index];
++            const uint64_t first = std::max(cursor, block.first);
++            const uint64_t last  = std::min(interval.last, block.last);
++            if (first > cursor) {
++                result.push_back({cursor, first});
++            }
++            if (last > cursor) {
++                cursor = last;
++            }
++            if (cursor >= interval.last) {
++                break;
++            }
++            ++index;
++        }
++        if (cursor < interval.last) {
++            result.push_back({cursor, interval.last});
++        }
++    }
++    return result;
++}
++
+ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
+     switch (arch) {
+         case LLM_ARCH_CLIP:
+@@ -1168,10 +1257,32 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
+     return buft_list;
+ }
+ 
++struct llama_expert_bound_slice_state {
++    std::string tensor_name;
++    int32_t layer = -1;
++    int32_t expert = -1;
++    ggml_tensor * tensor = nullptr;
++    uint64_t bytes = 0;
++    uint64_t generation = 0;
++    std::vector<uint8_t> storage;
++    uint8_t * aligned = nullptr;
++    uint64_t consume_count = 0;
++};
++
++struct llama_expert_slot_table_state {
++    std::vector<ggml_expert_data> slots;
++};
++
+ struct llama_model::impl {
+     impl() = default;
+     ~impl() = default;
+ 
++    const uint64_t instance_id = llama_next_model_instance_id();
++    mutable std::atomic<uint64_t> next_context_id{1};
++    mutable std::atomic<uint64_t> active_contexts{0};
++    mutable std::atomic<uint64_t> inflight_contexts{0};
++    mutable std::shared_mutex execution_gate;
++
+     uint64_t n_elements = 0;
+ 
+     size_t n_bytes = 0;
+@@ -1205,6 +1316,11 @@ struct llama_model::impl {
+     bool has_tensor_overrides;
+ 
+     std::vector<float> tensor_split_owned;
++
++    mutable std::mutex expert_bind_mutex;
++    uint64_t expert_binding_generation = 0;
++    std::vector<std::unique_ptr<llama_expert_bound_slice_state>> expert_bindings;
++    std::map<ggml_tensor *, std::unique_ptr<llama_expert_slot_table_state>> expert_tables;
+ };
+ 
+ llama_model::llama_model(const llama_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
+@@ -1223,6 +1339,328 @@ llama_model::~llama_model() {
+     }
+ }
+ 
++uint64_t llama_model::instance_id() const {
++    return pimpl->instance_id;
++}
++
++uint64_t llama_model::next_context_id() const {
++    return pimpl->next_context_id.fetch_add(1, std::memory_order_relaxed);
++}
++
++void llama_model::context_opened() const {
++    pimpl->active_contexts.fetch_add(1, std::memory_order_relaxed);
++}
++
++void llama_model::context_closed() const {
++    pimpl->active_contexts.fetch_sub(1, std::memory_order_relaxed);
++}
++
++void llama_model::execution_started() const {
++    pimpl->inflight_contexts.fetch_add(1, std::memory_order_relaxed);
++}
++
++void llama_model::execution_finished() const {
++    pimpl->inflight_contexts.fetch_sub(1, std::memory_order_relaxed);
++}
++
++uint64_t llama_model::active_contexts() const {
++    return pimpl->active_contexts.load(std::memory_order_relaxed);
++}
++
++uint64_t llama_model::inflight_contexts() const {
++    return pimpl->inflight_contexts.load(std::memory_order_relaxed);
++}
++
++std::shared_mutex & llama_model::execution_gate() const {
++    return pimpl->execution_gate;
++}
++
++int32_t llama_model::release_pages() {
++    std::unique_lock<std::shared_mutex> lock(pimpl->execution_gate, std::try_to_lock);
++    if (!lock.owns_lock()) {
++        return EBUSY;
++    }
++    for (auto & mapping : pimpl->mappings) {
++        const int rc = mapping->advise_pages();
++        if (rc != 0) {
++            return rc;
++        }
++    }
++    return 0;
++}
++
++int32_t llama_model::prefetch_tensor_pages(const int32_t * indices, size_t n_indices,
++        uint64_t * out_requested_bytes) {
++    if (indices == nullptr || n_indices == 0 || out_requested_bytes == nullptr) {
++        return -1;
++    }
++    // MADV_WILLNEED never removes pages, so it may share the gate with active
++    // inference. It still serializes against an exclusive release.
++    std::shared_lock<std::shared_mutex> lock(pimpl->execution_gate);
++    *out_requested_bytes = 0;
++    const int32_t count = tensor_mapping_count();
++    if (count < 0) {
++        return -1;
++    }
++    std::vector<uint8_t> selected((size_t) count, 0);
++    for (size_t i = 0; i < n_indices; ++i) {
++        if (indices[i] < 0 || indices[i] >= count) {
++            return -1;
++        }
++        selected[(size_t) indices[i]] = 1;
++    }
++
++    std::vector<std::vector<llama_page_interval>> pages(pimpl->mappings.size());
++    for (int32_t index = 0; index < count; ++index) {
++        if (!selected[(size_t) index]) {
++            continue;
++        }
++        llama_tensor_mapping info;
++        if (tensor_mapping_info(index, &info) != 0) {
++            return -1;
++        }
++        if (!info.file_backed) {
++            continue;
++        }
++        const uint64_t first = info.page_start;
++        const uint64_t last  = std::min(info.page_end, info.mapping_size);
++        if (last > first) {
++            pages[(size_t) info.mapping_index].push_back({first, last});
++        }
++    }
++    for (size_t mapping_index = 0; mapping_index < pimpl->mappings.size(); ++mapping_index) {
++        auto & intervals = pages[mapping_index];
++        if (intervals.empty()) {
++            continue;
++        }
++        llama_merge_intervals(intervals);
++        for (const auto & interval : intervals) {
++            const int rc = pimpl->mappings[mapping_index]->prefetch_pages_range(
++                    (size_t) interval.first, (size_t) interval.last);
++            if (rc != 0) {
++                return rc;
++            }
++            *out_requested_bytes += interval.last - interval.first;
++        }
++    }
++    return 0;
++}
++
++int32_t llama_model::tensor_mapping_count() const {
++    if (tensors_by_name.size() > (size_t) INT32_MAX) {
++        return -1;
++    }
++    return (int32_t) tensors_by_name.size();
++}
++
++int32_t llama_model::tensor_mapping_info(int32_t index, llama_tensor_mapping * out) const {
++    if (out == nullptr || index < 0 || (size_t) index >= tensors_by_name.size()) {
++        return -1;
++    }
++    const auto & entry = tensors_by_name[(size_t) index];
++    *out = {};
++    out->name = entry.first.c_str();
++    out->file_backed = 0;
++    out->mapping_index = -1;
++    out->page_size = llama_page_size_for_model();
++    if (entry.second == nullptr || entry.second->data == nullptr) {
++        return 0;
++    }
++    out->size = ggml_nbytes(entry.second);
++    if (out->size == 0) {
++        return 0;
++    }
++    for (size_t mapping_index = 0; mapping_index < pimpl->mappings.size(); ++mapping_index) {
++        size_t offset = 0;
++        if (!pimpl->mappings[mapping_index]->contains_range(entry.second->data, (size_t) out->size, &offset)) {
++            continue;
++        }
++        if (mapping_index > (size_t) INT32_MAX) {
++            return -1;
++        }
++        out->file_backed = 1;
++        out->mapping_index = (int32_t) mapping_index;
++        out->mapping_id = mapping_index;
++        out->mapping_generation = pimpl->instance_id;
++        out->mapping_size = pimpl->mappings[mapping_index]->size();
++        out->file_path = pimpl->mappings[mapping_index]->path();
++        out->file_size = pimpl->mappings[mapping_index]->size();
++        out->offset = offset;
++        const uint64_t page = out->page_size;
++        out->page_start = out->offset & ~(page - 1);
++        if (out->offset > UINT64_MAX - out->size) {
++            return -1;
++        }
++        const uint64_t end = out->offset + out->size;
++        if (end > UINT64_MAX - (page - 1)) {
++            return -1;
++        }
++        out->page_end = (end + page - 1) & ~(page - 1);
++        return 0;
++    }
++    return 0;
++}
++
++int32_t llama_model::sample_mapping_pages(uint64_t mapping_id, uint64_t expected_generation,
++        uint64_t page_start, uint64_t page_end, uint64_t max_pages,
++        llama_page_sample_result * out) const {
++    if (out == nullptr || max_pages == 0 || mapping_id >= pimpl->mappings.size()) {
++        return -1;
++    }
++    uint8_t * page_states = out->page_states;
++    uint64_t * page_offsets = out->page_offsets;
++    const uint64_t state_capacity = out->state_capacity;
++    *out = {};
++    out->page_states = page_states;
++    out->page_offsets = page_offsets;
++    out->state_capacity = state_capacity;
++    out->max_pages = std::min<uint64_t>(max_pages, 4096);
++    out->mapping_id = mapping_id;
++    out->mapping_generation = pimpl->instance_id;
++    if (expected_generation != 0 && expected_generation != pimpl->instance_id) {
++        out->error = ESTALE;
++        return 0;
++    }
++    auto & mapping = pimpl->mappings[(size_t) mapping_id];
++    const uint64_t last = std::min(page_end, mapping->size());
++    if (page_start >= last || page_start % (uint64_t) sysconf(_SC_PAGESIZE) != 0 ||
++            last % (uint64_t) sysconf(_SC_PAGESIZE) != 0) {
++        out->error = EINVAL;
++        return 0;
++    }
++    size_t states_written = 0;
++    const int rc = mapping->sample_pages_range((size_t) page_start, (size_t) last,
++        (size_t) out->max_pages, &out->requested_pages, &out->sampled_pages,
++        &out->resident_pages, &out->nonresident_pages, &out->unknown_pages,
++        &out->failed_pages, &out->page_size, &out->truncated, out->page_states,
++        out->page_offsets, (size_t) out->state_capacity, &states_written);
++    out->states_written = states_written;
++    out->mapping_size = mapping->size();
++    out->page_start = page_start;
++    out->page_end = last;
++    if (rc != 0) {
++        out->error = (uint32_t) rc;
++    } else if (out->requested_pages > 0 && out->sampled_pages == 0) {
++        out->error = ENOTSUP;
++    }
++    return 0;
++}
++
++int32_t llama_model::sample_tensor_pages(const char * name, uint64_t expected_generation,
++        uint64_t max_pages, llama_page_sample_result * out) const {
++    if (name == nullptr || out == nullptr || max_pages == 0) {
++        return -1;
++    }
++    uint8_t * page_states = out->page_states;
++    uint64_t * page_offsets = out->page_offsets;
++    const uint64_t state_capacity = out->state_capacity;
++    *out = {};
++    out->page_states = page_states;
++    out->page_offsets = page_offsets;
++    out->state_capacity = state_capacity;
++    out->max_pages = std::min<uint64_t>(max_pages, 4096);
++    if (expected_generation != 0 && expected_generation != pimpl->instance_id) {
++        out->error = ESTALE;
++        return 0;
++    }
++    for (int32_t index = 0; index < (int32_t) tensors_by_name.size(); ++index) {
++        if (tensors_by_name[(size_t) index].first != name) {
++            continue;
++        }
++        llama_tensor_mapping info;
++        if (tensor_mapping_info(index, &info) != 0) {
++            out->error = EINVAL;
++            return 0;
++        }
++        if (!info.file_backed || info.mapping_index < 0 ||
++                (size_t) info.mapping_index >= pimpl->mappings.size()) {
++            out->error = ENOTSUP;
++            return 0;
++        }
++        const uint64_t last = std::min(info.page_end, info.mapping_size);
++        const int rc = sample_mapping_pages(info.mapping_id, expected_generation,
++            info.page_start, last, out->max_pages, out);
++        out->tensor_offset = info.offset;
++        out->tensor_size = info.size;
++        return rc;
++    }
++    out->error = ENOENT;
++    return 0;
++}
++
++int32_t llama_model::release_tensor_pages(const int32_t * indices, size_t n_indices,
++        llama_model_page_release_result * out) {
++    if (out == nullptr || indices == nullptr || n_indices == 0) {
++        return -1;
++    }
++    std::unique_lock<std::shared_mutex> lock(pimpl->execution_gate, std::try_to_lock);
++    if (!lock.owns_lock()) {
++        return EBUSY;
++    }
++    *out = {};
++    const int32_t count = tensor_mapping_count();
++    if (count < 0) {
++        return -1;
++    }
++    std::vector<uint8_t> selected((size_t) count, 0);
++    for (size_t i = 0; i < n_indices; ++i) {
++        if (indices[i] < 0 || indices[i] >= count) {
++            return -1;
++        }
++        selected[(size_t) indices[i]] = 1;
++    }
++
++    std::vector<std::vector<llama_page_interval>> selected_pages(pimpl->mappings.size());
++    std::vector<std::vector<llama_page_interval>> blocked_pages(pimpl->mappings.size());
++    for (int32_t index = 0; index < count; ++index) {
++        llama_tensor_mapping info;
++        if (tensor_mapping_info(index, &info) != 0) {
++            return -1;
++        }
++        const bool is_selected = selected[(size_t) index] != 0;
++        if (!info.file_backed) {
++            if (is_selected) {
++                ++out->non_file_backed_tensors;
++            }
++            continue;
++        }
++        const uint64_t first = info.page_start;
++        const uint64_t last  = std::min(info.page_end, info.mapping_size);
++        if (last <= first) {
++            continue;
++        }
++        if (is_selected) {
++            ++out->selected_tensors;
++            selected_pages[(size_t) info.mapping_index].push_back({first, last});
++        } else {
++            blocked_pages[(size_t) info.mapping_index].push_back({first, last});
++        }
++    }
++
++    for (size_t mapping_index = 0; mapping_index < pimpl->mappings.size(); ++mapping_index) {
++        auto & selected_here = selected_pages[mapping_index];
++        auto & blocked_here = blocked_pages[mapping_index];
++        if (selected_here.empty()) {
++            continue;
++        }
++        llama_merge_intervals(blocked_here);
++        llama_merge_intervals(selected_here);
++        const uint64_t selected_bytes = llama_interval_bytes(selected_here);
++        const auto eligible = llama_subtract_intervals(selected_here, blocked_here);
++        const uint64_t eligible_bytes = llama_interval_bytes(eligible);
++        out->skipped_shared_bytes += selected_bytes - eligible_bytes;
++        for (const auto & interval : eligible) {
++            const int rc = pimpl->mappings[mapping_index]->advise_pages_range(
++                    (size_t) interval.first, (size_t) interval.last);
++            if (rc != 0) {
++                return rc;
++            }
++            out->released_bytes += interval.last - interval.first;
++        }
++    }
++    return 0;
++}
++
+ void llama_model_base::load_stats(llama_model_loader & ml) {
+     pimpl->n_elements = ml.n_elements;
+     pimpl->n_bytes = ml.n_bytes;
+@@ -1731,7 +2169,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         }
+     }
+ 
+-    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
++    // mmap-no-prefetch keeps the mapping file-backed but skips MAP_POPULATE
++    const bool prefetch_mapping = params.load_mode != LLAMA_LOAD_MODE_MMAP_NO_PREFETCH;
++    ml.init_mappings(prefetch_mapping, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+     pimpl->mappings.reserve(ml.mappings.size());
+ 
+     // create the backend buffers
+@@ -2820,6 +3260,118 @@ void llama_model_free(llama_model * model) {
+     delete model;
+ }
+ 
++uint32_t llama_model_residency_contract_version(void) {
++    return 1;
++}
++
++uint64_t llama_model_instance_id(const llama_model * model) {
++    return model == nullptr ? 0 : model->instance_id();
++}
++
++int32_t llama_model_lifetime_state(const llama_model * model, struct llama_model_lifetime_state * out) {
++    if (model == nullptr || out == nullptr) {
++        return -1;
++    }
++    *out = {};
++    out->instance_id = model->instance_id();
++    out->active_contexts = model->active_contexts();
++    out->inflight_contexts = model->inflight_contexts();
++    std::unique_lock<std::shared_mutex> lock(model->execution_gate(), std::try_to_lock);
++    out->quiescent = lock.owns_lock() ? 1 : 0;
++    return 0;
++}
++
++int32_t llama_model_sample_tensor_pages(const llama_model * model, const char * name,
++        uint64_t expected_generation, uint64_t max_pages,
++        struct llama_page_sample_result * out) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->sample_tensor_pages(name, expected_generation, max_pages, out);
++}
++
++int32_t llama_model_sample_mapping_pages(const llama_model * model, uint64_t mapping_id,
++        uint64_t expected_generation, uint64_t page_start, uint64_t page_end,
++        uint64_t max_pages, struct llama_page_sample_result * out) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->sample_mapping_pages(mapping_id, expected_generation, page_start, page_end,
++        max_pages, out);
++}
++
++int32_t llama_model_release_pages(llama_model * model) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->release_pages();
++}
++
++int32_t llama_model_tensor_mapping_count(const llama_model * model) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->tensor_mapping_count();
++}
++
++int32_t llama_model_tensor_mapping(const llama_model * model, int32_t index,
++        llama_tensor_mapping * out) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->tensor_mapping_info(index, out);
++}
++
++int32_t llama_model_release_tensor_pages(llama_model * model, const int32_t * indices,
++        size_t n_indices, llama_model_page_release_result * out) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->release_tensor_pages(indices, n_indices, out);
++}
++
++int32_t llama_model_prefetch_tensor_pages(llama_model * model, const int32_t * indices,
++        size_t n_indices, uint64_t * out_requested_bytes) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return model->prefetch_tensor_pages(indices, n_indices, out_requested_bytes);
++}
++
++const char * llama_tensor_op_name(const ggml_tensor * tensor) {
++    if (tensor == nullptr) {
++        return nullptr;
++    }
++    return ggml_op_name(tensor->op);
++}
++
++int32_t llama_tensor_src_count(const ggml_tensor * tensor) {
++    if (tensor == nullptr) {
++        return 0;
++    }
++    int32_t count = 0;
++    for (int i = 0; i < GGML_MAX_SRC; ++i) {
++        if (tensor->src[i] != nullptr) {
++            ++count;
++        }
++    }
++    return count;
++}
++
++const char * llama_tensor_src_name(const ggml_tensor * tensor, int32_t index) {
++    if (tensor == nullptr || index < 0 || index >= GGML_MAX_SRC || tensor->src[index] == nullptr) {
++        return nullptr;
++    }
++    return ggml_get_name(tensor->src[index]);
++}
++
++uint64_t llama_tensor_src_id(const ggml_tensor * tensor, int32_t index) {
++    if (tensor == nullptr || index < 0 || index >= GGML_MAX_SRC || tensor->src[index] == nullptr) {
++        return 0;
++    }
++    return (uint64_t) (uintptr_t) tensor->src[index];
++}
++
+ int32_t llama_model_n_ctx_train(const llama_model * model) {
+     return model->hparams.n_ctx_train;
+ }
+@@ -2844,6 +3396,719 @@ int32_t llama_model_n_layer_nextn(const llama_model * model) {
+     return model->hparams.n_layer_nextn;
+ }
+ 
++int32_t llama_model_memory_breakdown_count(const llama_model * model) {
++    if (model == nullptr) {
++        return -1;
++    }
++    return static_cast<int32_t>(model->memory_breakdown().size());
++}
++
++int32_t llama_model_memory_breakdown_entry(
++        const llama_model * model, int32_t index, llama_buffer_memory_info * out) {
++    if (model == nullptr || out == nullptr || index < 0) {
++        return -1;
++    }
++    const auto breakdown = model->memory_breakdown();
++    if (index >= static_cast<int32_t>(breakdown.size())) {
++        return -1;
++    }
++    auto it = breakdown.begin();
++    std::advance(it, index);
++    const ggml_backend_buffer_type_t buft = it->first;
++    const char * buffer_name = ggml_backend_buft_name(buft);
++    const ggml_backend_dev_t device = ggml_backend_buft_get_device(buft);
++    const char * device_name = device == nullptr ? "" : ggml_backend_dev_name(device);
++    std::snprintf(out->buffer_type, sizeof(out->buffer_type), "%s",
++            buffer_name == nullptr ? "" : buffer_name);
++    std::snprintf(out->device_name, sizeof(out->device_name), "%s",
++            device_name == nullptr ? "" : device_name);
++    out->model_bytes   = it->second;
++    out->context_bytes = 0;
++    out->compute_bytes = 0;
++    return 0;
++}
++
++static bool llama_tensor_storage_is_file_backed(
++        const llama_model * model, const std::string & name, bool * file_backed) {
++    if (file_backed == nullptr) {
++        return false;
++    }
++    const int32_t count = model->tensor_mapping_count();
++    for (int32_t i = 0; i < count; ++i) {
++        llama_tensor_mapping mapping = {};
++        if (model->tensor_mapping_info(i, &mapping) != 0 || mapping.name == nullptr) {
++            continue;
++        }
++        if (name == mapping.name) {
++            *file_backed = mapping.file_backed != 0;
++            return true;
++        }
++    }
++    return false;
++}
++
++static int32_t llama_model_tensor_storage_buffer_index(
++        const llama_model * model, int32_t target) {
++    std::vector<ggml_backend_buffer_t> buffers;
++    int32_t tensor_index = 0;
++    for (const auto & [name, tensor] : model->tensors_by_name) {
++        GGML_UNUSED(name);
++        if (tensor == nullptr || tensor->buffer == nullptr) {
++            continue;
++        }
++        auto it = std::find(buffers.begin(), buffers.end(), tensor->buffer);
++        if (it == buffers.end()) {
++            buffers.push_back(tensor->buffer);
++            if (tensor_index == target) {
++                return static_cast<int32_t>(buffers.size()) - 1;
++            }
++        } else if (tensor_index == target) {
++            return static_cast<int32_t>(it - buffers.begin());
++        }
++        ++tensor_index;
++    }
++    return -1;
++}
++
++int32_t llama_model_tensor_storage_count(const llama_model * model) {
++    if (model == nullptr) {
++        return -1;
++    }
++    int32_t count = 0;
++    for (const auto & [name, tensor] : model->tensors_by_name) {
++        GGML_UNUSED(name);
++        if (tensor != nullptr && tensor->buffer != nullptr) {
++            ++count;
++        }
++    }
++    return count;
++}
++
++int32_t llama_model_tensor_storage_entry(
++        const llama_model * model, int32_t index, llama_tensor_storage_info * out) {
++    if (model == nullptr || out == nullptr || index < 0) {
++        return -1;
++    }
++    int32_t seen = 0;
++    for (const auto & [name, tensor] : model->tensors_by_name) {
++        if (tensor == nullptr || tensor->buffer == nullptr) {
++            continue;
++        }
++        if (seen != index) {
++            ++seen;
++            continue;
++        }
++        const ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(tensor->buffer);
++        const ggml_backend_dev_t device = ggml_backend_buft_get_device(buft);
++        const char * device_name = device == nullptr ? "" : ggml_backend_dev_name(device);
++        std::snprintf(out->name, sizeof(out->name), "%s", name.c_str());
++        std::snprintf(out->buffer_type, sizeof(out->buffer_type), "%s",
++                ggml_backend_buffer_name(tensor->buffer));
++        std::snprintf(out->device_name, sizeof(out->device_name), "%s",
++                device_name == nullptr ? "" : device_name);
++        std::snprintf(out->type_name, sizeof(out->type_name), "%s",
++                ggml_type_name(tensor->type));
++        int32_t layer = -1;
++        if (std::sscanf(name.c_str(), "blk.%d.", &layer) != 1) {
++            layer = -1;
++        }
++        out->layer = layer;
++        out->buffer_index = llama_model_tensor_storage_buffer_index(model, index);
++        out->is_host = ggml_backend_buffer_is_host(tensor->buffer) ? 1 : 0;
++        bool file_backed = false;
++        llama_tensor_storage_is_file_backed(model, name, &file_backed);
++        out->file_backed = file_backed ? 1 : 0;
++        out->tensor_bytes = ggml_nbytes(tensor);
++        const void * base = ggml_backend_buffer_get_base(tensor->buffer);
++        out->tensor_offset = (base != nullptr && tensor->data != nullptr)
++            ? static_cast<uint64_t>(static_cast<const char *>(tensor->data) -
++                    static_cast<const char *>(base))
++            : UINT64_MAX;
++        out->buffer_bytes = ggml_backend_buffer_get_size(tensor->buffer);
++        return 0;
++    }
++    return -1;
++}
++
++int32_t llama_model_tensor_get_bytes(
++        const llama_model * model, const char * name,
++        uint64_t offset, void * out, size_t size) {
++    if (model == nullptr || name == nullptr || out == nullptr) {
++        return -1;
++    }
++    const ggml_tensor * tensor = model->get_tensor(name);
++    if (tensor == nullptr) {
++        return -1;
++    }
++    const size_t total = ggml_nbytes(tensor);
++    if (offset > total || size > total - static_cast<size_t>(offset)) {
++        return -1;
++    }
++    ggml_backend_tensor_get(tensor, out, static_cast<size_t>(offset), size);
++    return 0;
++}
++
++static int32_t llama_model_expert_classify(
++        const llama_model * model, const ggml_tensor * target,
++        int32_t * out_layer, int32_t * out_kind) {
++    if (model == nullptr || target == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    for (size_t index = 0; index < model->layers.size(); ++index) {
++        const llama_layer & layer = model->layers[index];
++        if (target == layer.ffn_gate_exps ||
++            target == layer.ffn_up_exps ||
++            target == layer.ffn_down_exps ||
++            target == layer.ffn_gate_up_exps) {
++            *out_layer = static_cast<int32_t>(index);
++            *out_kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED;
++            return llama_expert_error::LLAMA_EXPERT_OK;
++        }
++        if (target == layer.ffn_gate_shexp ||
++            target == layer.ffn_up_shexp ||
++            target == layer.ffn_down_shexp) {
++            *out_layer = static_cast<int32_t>(index);
++            *out_kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_SHARED;
++            return llama_expert_error::LLAMA_EXPERT_OK;
++        }
++    }
++    *out_layer = -1;
++    *out_kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++static void llama_model_collect_expert_tensors(
++        const llama_model * model, std::vector<std::pair<ggml_tensor *, int32_t>> & routed,
++        std::vector<std::pair<ggml_tensor *, int32_t>> & shared) {
++    routed.clear();
++    shared.clear();
++    if (model == nullptr) {
++        return;
++    }
++    std::set<ggml_tensor *> seen_routed;
++    std::set<ggml_tensor *> seen_shared;
++    for (size_t index = 0; index < model->layers.size(); ++index) {
++        const llama_layer & layer = model->layers[index];
++        const int32_t il = static_cast<int32_t>(index);
++        ggml_tensor * routed_fields[] = {
++            layer.ffn_gate_exps, layer.ffn_up_exps, layer.ffn_down_exps,
++            layer.ffn_gate_up_exps,
++        };
++        for (ggml_tensor * tensor : routed_fields) {
++            if (tensor != nullptr && seen_routed.insert(tensor).second) {
++                routed.emplace_back(tensor, il);
++            }
++        }
++        ggml_tensor * shared_fields[] = {
++            layer.ffn_gate_shexp, layer.ffn_up_shexp, layer.ffn_down_shexp,
++        };
++        for (ggml_tensor * tensor : shared_fields) {
++            if (tensor != nullptr && seen_shared.insert(tensor).second) {
++                shared.emplace_back(tensor, il);
++            }
++        }
++    }
++}
++
++static bool llama_model_expert_slice_bindable(const llama_model * model, const ggml_tensor * tensor) {
++    if (model == nullptr || tensor == nullptr || tensor->buffer == nullptr) {
++        return false;
++    }
++    if (model->hparams.n_expert <= 1) {
++        return false;
++    }
++    if (tensor->ne[2] != model->hparams.n_expert || tensor->ne[3] != 1) {
++        return false;
++    }
++    if (!ggml_backend_buffer_is_host(tensor->buffer) || tensor->extra != nullptr) {
++        return false;
++    }
++    if (!ggml_is_contiguous(tensor)) {
++        return false;
++    }
++    if (tensor->nb[2] == 0) {
++        return false;
++    }
++    if (ggml_nbytes(tensor) != static_cast<size_t>(tensor->nb[2]) * static_cast<size_t>(tensor->ne[2])) {
++        return false;
++    }
++    if (llama_model_effective_gpu_layers(model) > 0) {
++        return false;
++    }
++    return true;
++}
++
++int32_t llama_model::expert_info(struct llama_model_expert_info * out) const {
++    if (out == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = {};
++    std::vector<std::pair<ggml_tensor *, int32_t>> routed;
++    std::vector<std::pair<ggml_tensor *, int32_t>> shared;
++    llama_model_collect_expert_tensors(this, routed, shared);
++    out->is_moe = this->hparams.n_expert > 1 ? 1 : 0;
++    out->n_expert = static_cast<int32_t>(std::min<uint32_t>(
++            this->hparams.n_expert, static_cast<uint32_t>(INT32_MAX)));
++    out->n_expert_used = static_cast<int32_t>(std::min<uint32_t>(
++            this->hparams.n_expert_used(), static_cast<uint32_t>(INT32_MAX)));
++    out->n_layer = static_cast<int32_t>(std::min<uint32_t>(
++            this->hparams.n_layer(), static_cast<uint32_t>(INT32_MAX)));
++    out->routed_tensor_count = static_cast<int32_t>(routed.size());
++    out->shared_tensor_count = static_cast<int32_t>(shared.size());
++    {
++        std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++        out->binding_generation = pimpl->expert_binding_generation;
++    }
++    out->observer_contract_version = 1;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++int32_t llama_model::expert_tensor_count() const {
++    if (this->hparams.n_expert <= 1) {
++        return 0;
++    }
++    std::vector<std::pair<ggml_tensor *, int32_t>> routed;
++    std::vector<std::pair<ggml_tensor *, int32_t>> shared;
++    llama_model_collect_expert_tensors(this, routed, shared);
++    return static_cast<int32_t>(routed.size() + shared.size());
++}
++
++int32_t llama_model::expert_tensor_desc(int32_t index, llama_model_tensor_expert_desc * out) const {
++    if (out == nullptr || index < 0) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    std::vector<std::pair<ggml_tensor *, int32_t>> routed;
++    std::vector<std::pair<ggml_tensor *, int32_t>> shared;
++    llama_model_collect_expert_tensors(this, routed, shared);
++    const int32_t routed_count = static_cast<int32_t>(routed.size());
++    const bool is_routed = index < routed_count;
++    if (!is_routed && static_cast<size_t>(index - routed_count) >= shared.size()) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    const auto & entry = is_routed ? routed[static_cast<size_t>(index)]
++                                   : shared[static_cast<size_t>(index - routed_count)];
++    const ggml_tensor * tensor = entry.first;
++    if (tensor == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = llama_model_tensor_expert_desc{};
++    std::snprintf(out->name, sizeof(out->name), "%s", tensor->name);
++    out->layer = entry.second;
++    out->kind = is_routed ? llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED
++                          : llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_SHARED;
++    out->tensor_type = static_cast<int32_t>(tensor->type);
++    out->n_expert = is_routed ? static_cast<int32_t>(tensor->ne[2]) : 1;
++    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
++        out->ne[i] = tensor->ne[i];
++        out->nb[i] = static_cast<uint64_t>(tensor->nb[i]);
++    }
++    out->slice_bytes = is_routed ? static_cast<uint64_t>(tensor->nb[2])
++                                 : static_cast<uint64_t>(ggml_nbytes(tensor));
++    out->tensor_bytes = static_cast<uint64_t>(ggml_nbytes(tensor));
++    out->host_buffer = (tensor->buffer != nullptr && ggml_backend_buffer_is_host(tensor->buffer)) ? 1u : 0u;
++    out->repacked = tensor->extra != nullptr ? 1u : 0u;
++    out->contiguous = ggml_is_contiguous(tensor) ? 1u : 0u;
++    out->bindable = (is_routed && llama_model_expert_slice_bindable(this, tensor)) ? 1u : 0u;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++static int32_t llama_expert_fill_binding_info(
++        const llama_expert_bound_slice_state & binding,
++        uint64_t current_generation, llama_expert_binding_info * out) {
++    if (out == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = llama_expert_binding_info{};
++    std::snprintf(out->tensor_name, sizeof(out->tensor_name), "%s", binding.tensor_name.c_str());
++    out->layer = binding.layer;
++    out->expert = binding.expert;
++    out->bytes = binding.bytes;
++    out->binding_generation = current_generation;
++    out->consume_count = __atomic_load_n(&binding.consume_count, __ATOMIC_RELAXED);
++    out->bound = 1;
++    out->effective_placement = llama_expert_binding_placement::LLAMA_EXPERT_PLACEMENT_HOST_BOUND_SLAB;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++int32_t llama_model::expert_binding_count() const {
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    return static_cast<int32_t>(pimpl->expert_bindings.size());
++}
++
++int32_t llama_model::expert_binding_info(int32_t index, llama_expert_binding_info * out) const {
++    if (out == nullptr || index < 0) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (static_cast<size_t>(index) >= pimpl->expert_bindings.size()) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    return llama_expert_fill_binding_info(*pimpl->expert_bindings[static_cast<size_t>(index)],
++            pimpl->expert_binding_generation, out);
++}
++
++int32_t llama_model::expert_binding_query(
++        const char * tensor_name, int32_t expert, llama_expert_binding_info * out) const {
++    if (tensor_name == nullptr || out == nullptr || expert < 0) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    for (const auto & binding : pimpl->expert_bindings) {
++        if (binding->expert == expert && binding->tensor_name == tensor_name) {
++            return llama_expert_fill_binding_info(*binding, pimpl->expert_binding_generation, out);
++        }
++    }
++    return llama_expert_error::LLAMA_EXPERT_ERR_NOT_BOUND;
++}
++
++int32_t llama_model::bind_expert_slices(
++        const llama_expert_slice_binding * bindings, size_t n_bindings,
++        uint64_t expected_generation, llama_expert_bind_result * out) {
++    if (out == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = llama_expert_bind_result{};
++    if (bindings == nullptr || n_bindings == 0) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_generation != 0 && expected_generation != pimpl->expert_binding_generation) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_STALE_GENERATION;
++    }
++    if (this->hparams.n_expert <= 1) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_NOT_MOE;
++    }
++    std::vector<std::unique_ptr<llama_expert_bound_slice_state>> prepared;
++    std::vector<std::pair<ggml_tensor *, std::unique_ptr<llama_expert_slot_table_state>>> prepared_tables;
++    std::set<std::pair<std::string, int32_t>> seen;
++    try {
++        prepared.reserve(n_bindings);
++        for (size_t i = 0; i < n_bindings; ++i) {
++            const llama_expert_slice_binding & request = bindings[i];
++            if (request.tensor_name == nullptr || request.data == nullptr || request.size == 0) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++            }
++            const ggml_tensor * tensor = this->get_tensor(request.tensor_name);
++            if (tensor == nullptr) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_UNKNOWN_TENSOR;
++            }
++            int32_t layer = -1;
++            int32_t kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++            llama_model_expert_classify(this, tensor, &layer, &kind);
++            if (kind != llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_NOT_ROUTED;
++            }
++            if (request.expert < 0 || static_cast<int64_t>(request.expert) >= tensor->ne[2]) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_EXPERT_RANGE;
++            }
++            if (llama_model_effective_gpu_layers(this) > 0) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_BACKEND;
++            }
++            if (!llama_model_expert_slice_bindable(this, tensor)) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
++            }
++            const size_t expected = tensor->nb[2];
++            if (request.size != expected) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_SIZE_MISMATCH;
++            }
++            if (request.size > std::numeric_limits<size_t>::max() - 64) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++            }
++            if (!seen.emplace(request.tensor_name, request.expert).second) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_DUPLICATE;
++            }
++            auto item = std::make_unique<llama_expert_bound_slice_state>();
++            item->tensor_name = request.tensor_name;
++            item->layer = layer;
++            item->expert = request.expert;
++            item->tensor = const_cast<ggml_tensor *>(tensor);
++            item->bytes = static_cast<uint64_t>(request.size);
++            item->storage.resize(request.size + 64);
++            const uintptr_t raw = reinterpret_cast<uintptr_t>(item->storage.data());
++            item->aligned = reinterpret_cast<uint8_t *>((raw + 63u) & ~static_cast<uintptr_t>(63u));
++            std::memcpy(item->aligned, request.data, request.size);
++            item->consume_count = 0;
++            prepared.push_back(std::move(item));
++        }
++        if (pimpl->expert_bindings.size() > pimpl->expert_bindings.max_size() - prepared.size()) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        }
++        pimpl->expert_bindings.reserve(pimpl->expert_bindings.size() + prepared.size());
++
++        // Pre-allocate all slot tables before any binding state changes so an
++        // allocation failure cannot leave a partially committed bind batch.
++        std::set<ggml_tensor *> table_tensors;
++        for (const auto & item : prepared) {
++            if (pimpl->expert_tables.find(item->tensor) == pimpl->expert_tables.end() &&
++                table_tensors.insert(item->tensor).second) {
++                auto table = std::make_unique<llama_expert_slot_table_state>();
++                table->slots.assign(static_cast<size_t>(item->tensor->ne[2]),
++                        ggml_expert_data{ nullptr, nullptr });
++                prepared_tables.emplace_back(item->tensor, std::move(table));
++            }
++        }
++    } catch (const std::bad_alloc &) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++    } catch (const std::length_error &) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++    }
++    std::vector<ggml_tensor *> inserted_tables;
++    try {
++        for (auto & table : prepared_tables) {
++            pimpl->expert_tables.emplace(table.first, std::move(table.second));
++            inserted_tables.push_back(table.first);
++        }
++    } catch (const std::bad_alloc &) {
++        for (ggml_tensor * tensor : inserted_tables) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++    }
++    for (const auto & item : prepared) {
++        const auto table_it = pimpl->expert_tables.find(item->tensor);
++        if (table_it == pimpl->expert_tables.end() || table_it->second == nullptr) {
++            for (ggml_tensor * tensor : inserted_tables) {
++                pimpl->expert_tables.erase(tensor);
++            }
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        }
++    }
++    const uint64_t new_generation = pimpl->expert_binding_generation + 1;
++    uint64_t copied_bytes = 0;
++    uint32_t replaced_count = 0;
++    for (auto & item : prepared) {
++        const uint64_t bytes = item->bytes;
++        item->generation = new_generation;
++        auto & table_ptr = pimpl->expert_tables.find(item->tensor)->second;
++        item->tensor->expert_data = table_ptr->slots.data();
++        table_ptr->slots[static_cast<size_t>(item->expert)].data = item->aligned;
++        table_ptr->slots[static_cast<size_t>(item->expert)].consume_counter = &item->consume_count;
++        auto existing = std::find_if(pimpl->expert_bindings.begin(), pimpl->expert_bindings.end(),
++                [&](const std::unique_ptr<llama_expert_bound_slice_state> & candidate) {
++                    return candidate->expert == item->expert &&
++                           candidate->tensor_name == item->tensor_name;
++                });
++        if (existing != pimpl->expert_bindings.end()) {
++            *existing = std::move(item);
++            ++replaced_count;
++        } else {
++            pimpl->expert_bindings.push_back(std::move(item));
++        }
++        copied_bytes += bytes;
++    }
++    std::sort(pimpl->expert_bindings.begin(), pimpl->expert_bindings.end(),
++            [](const std::unique_ptr<llama_expert_bound_slice_state> & a,
++               const std::unique_ptr<llama_expert_bound_slice_state> & b) {
++                return a->tensor_name < b->tensor_name ||
++                       (a->tensor_name == b->tensor_name && a->expert < b->expert);
++            });
++    pimpl->expert_binding_generation = new_generation;
++    out->binding_generation = new_generation;
++    out->copied_bytes = copied_bytes;
++    out->bound_count = static_cast<uint32_t>(n_bindings);
++    out->replaced_count = replaced_count;
++    out->removed_count = 0;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++int32_t llama_model::unbind_expert_slices(
++        const llama_expert_slice_ref * refs, size_t n_refs,
++        uint64_t expected_generation, llama_expert_bind_result * out) {
++    if (out == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = llama_expert_bind_result{};
++    if (refs == nullptr || n_refs == 0) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_generation != 0 && expected_generation != pimpl->expert_binding_generation) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_STALE_GENERATION;
++    }
++    std::set<std::pair<std::string, int32_t>> seen;
++    std::vector<std::pair<std::string, int32_t>> keys;
++    keys.reserve(n_refs);
++    for (size_t i = 0; i < n_refs; ++i) {
++        const llama_expert_slice_ref & request = refs[i];
++        if (request.tensor_name == nullptr || request.expert < 0) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++        }
++        const std::pair<std::string, int32_t> key(request.tensor_name, request.expert);
++        if (!seen.insert(key).second) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_DUPLICATE;
++        }
++        const bool found = std::any_of(pimpl->expert_bindings.begin(), pimpl->expert_bindings.end(),
++                [&](const std::unique_ptr<llama_expert_bound_slice_state> & candidate) {
++                    return candidate->tensor_name == key.first && candidate->expert == key.second;
++                });
++        if (!found) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_NOT_BOUND;
++        }
++        keys.push_back(key);
++    }
++    uint64_t released_bytes = 0;
++    for (const auto & key : keys) {
++        auto it = std::find_if(pimpl->expert_bindings.begin(), pimpl->expert_bindings.end(),
++                [&](const std::unique_ptr<llama_expert_bound_slice_state> & candidate) {
++                    return candidate->tensor_name == key.first && candidate->expert == key.second;
++                });
++        if (it == pimpl->expert_bindings.end()) {
++            continue;
++        }
++        released_bytes += (*it)->bytes;
++        {
++            auto table_it = pimpl->expert_tables.find((*it)->tensor);
++            if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
++                (*it)->expert >= 0 &&
++                static_cast<size_t>((*it)->expert) < table_it->second->slots.size()) {
++                table_it->second->slots[static_cast<size_t>((*it)->expert)].data = nullptr;
++                table_it->second->slots[static_cast<size_t>((*it)->expert)].consume_counter = nullptr;
++            }
++        }
++        pimpl->expert_bindings.erase(it);
++    }
++    pimpl->expert_binding_generation += 1;
++    out->binding_generation = pimpl->expert_binding_generation;
++    out->released_bytes = released_bytes;
++    out->removed_count = static_cast<uint32_t>(keys.size());
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++int32_t llama_model::unbind_all_experts(
++        uint64_t expected_generation, llama_expert_bind_result * out) {
++    if (out == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = llama_expert_bind_result{};
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_generation != 0 && expected_generation != pimpl->expert_binding_generation) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_STALE_GENERATION;
++    }
++    if (pimpl->expert_bindings.empty()) {
++        out->binding_generation = pimpl->expert_binding_generation;
++        return llama_expert_error::LLAMA_EXPERT_OK;
++    }
++    uint64_t released_bytes = 0;
++    for (auto & binding : pimpl->expert_bindings) {
++        released_bytes += binding->bytes;
++        auto table_it = pimpl->expert_tables.find(binding->tensor);
++        if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
++            binding->expert >= 0 &&
++            static_cast<size_t>(binding->expert) < table_it->second->slots.size()) {
++            table_it->second->slots[static_cast<size_t>(binding->expert)].data = nullptr;
++            table_it->second->slots[static_cast<size_t>(binding->expert)].consume_counter = nullptr;
++        }
++    }
++    const uint32_t removed = static_cast<uint32_t>(pimpl->expert_bindings.size());
++    pimpl->expert_bindings.clear();
++    pimpl->expert_binding_generation += 1;
++    out->binding_generation = pimpl->expert_binding_generation;
++    out->released_bytes = released_bytes;
++    out->removed_count = removed;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++uint32_t llama_model_expert_contract_version(void) {
++    return 1;
++}
++
++#define LLAMA_EXPERT_FFI_TRY(expr) \
++    try { \
++        return (expr); \
++    } catch (const std::bad_alloc &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (const std::length_error &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (...) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT; \
++    }
++
++int32_t llama_model_expert_info(
++        const llama_model * model, struct llama_model_expert_info * out) {
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_info(out))
++}
++
++int32_t llama_model_expert_tensor_count(const struct llama_model * model) {
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_tensor_count())
++}
++
++int32_t llama_model_expert_tensor_desc(
++        const struct llama_model * model, int32_t index,
++        struct llama_model_tensor_expert_desc * out) {
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_tensor_desc(index, out))
++}
++
++int32_t llama_model_expert_binding_count(const struct llama_model * model) {
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_binding_count())
++}
++
++int32_t llama_model_expert_binding_info(
++        const struct llama_model * model, int32_t index,
++        struct llama_expert_binding_info * out) {
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_binding_info(index, out))
++}
++
++int32_t llama_model_expert_binding_query(
++        const struct llama_model * model, const char * tensor_name,
++        int32_t expert, struct llama_expert_binding_info * out) {
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_binding_query(tensor_name, expert, out))
++}
++
++#undef LLAMA_EXPERT_FFI_TRY
++
++int32_t llama_model_effective_gpu_layers(const llama_model * model) {
++    if (model == nullptr) {
++        return -1;
++    }
++    int32_t count = 0;
++    const int32_t n_layer_all = static_cast<int32_t>(model->hparams.n_layer_all);
++    for (int32_t il = 0; il < n_layer_all; ++il) {
++        const ggml_backend_dev_t dev = model->dev_layer(il);
++        if (dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++            ++count;
++        }
++    }
++    const ggml_backend_dev_t out = model->dev_output();
++    if (out != nullptr && ggml_backend_dev_type(out) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++        ++count;
++    }
++    return count;
++}
++
++int32_t llama_model_layer_device_type(const llama_model * model, int32_t il) {
++    if (model == nullptr || il < 0 || il >= static_cast<int32_t>(model->hparams.n_layer_all)) {
++        return -1;
++    }
++    const ggml_backend_dev_t dev = model->dev_layer(il);
++    return dev == nullptr ? -1 : static_cast<int32_t>(ggml_backend_dev_type(dev));
++}
++
++int32_t llama_model_output_device_type(const llama_model * model) {
++    if (model == nullptr) {
++        return -1;
++    }
++    const ggml_backend_dev_t dev = model->dev_output();
++    return dev == nullptr ? -1 : static_cast<int32_t>(ggml_backend_dev_type(dev));
++}
++
+ int32_t llama_model_dflash_selector_top_k(const llama_model * model) {
+     return model->hparams.dflash_selector_top_k;
+ }
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 984b2cf..90453fc 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -9,6 +9,7 @@
+ 
+ #include <map>
+ #include <memory>
++#include <shared_mutex>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -738,6 +739,46 @@ struct llama_model {
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+ 
++    // release resident pages from this model's file-backed mappings
++    int32_t release_pages();
++
++    // process-local identity and execution-quiescence gate
++    uint64_t instance_id() const;
++    uint64_t next_context_id() const;
++    void context_opened() const;
++    void context_closed() const;
++    void execution_started() const;
++    void execution_finished() const;
++    uint64_t active_contexts() const;
++    uint64_t inflight_contexts() const;
++    std::shared_mutex & execution_gate() const;
++
++    int32_t tensor_mapping_count() const;
++    int32_t tensor_mapping_info(int32_t index, llama_tensor_mapping * out) const;
++    int32_t sample_tensor_pages(const char * name, uint64_t expected_generation,
++            uint64_t max_pages, llama_page_sample_result * out) const;
++    int32_t sample_mapping_pages(uint64_t mapping_id, uint64_t expected_generation,
++            uint64_t page_start, uint64_t page_end, uint64_t max_pages,
++            llama_page_sample_result * out) const;
++    int32_t release_tensor_pages(const int32_t * indices, size_t n_indices,
++            llama_model_page_release_result * out);
++    int32_t prefetch_tensor_pages(const int32_t * indices, size_t n_indices,
++            uint64_t * out_requested_bytes);
++
++    // Static MoE expert placement/binding (host routed-expert slabs).
++    int32_t expert_info(struct llama_model_expert_info * out) const;
++    int32_t expert_tensor_count() const;
++    int32_t expert_tensor_desc(int32_t index, llama_model_tensor_expert_desc * out) const;
++    int32_t expert_binding_count() const;
++    int32_t expert_binding_info(int32_t index, llama_expert_binding_info * out) const;
++    int32_t expert_binding_query(const char * tensor_name, int32_t expert,
++            llama_expert_binding_info * out) const;
++    int32_t bind_expert_slices(const llama_expert_slice_binding * bindings, size_t n_bindings,
++            uint64_t expected_generation, llama_expert_bind_result * out);
++    int32_t unbind_expert_slices(const llama_expert_slice_ref * refs, size_t n_refs,
++            uint64_t expected_generation, llama_expert_bind_result * out);
++    int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
++
+     // total number of parameters in the model
+     uint64_t n_elements() const;
+ 

@@ -151,7 +151,8 @@ pub mod split_mode {
 ///
 /// `LLAMA_LOAD_MODE_DIRECT_IO` (4) is deliberately unbound: no
 /// `forge-core` API selects it. `MMAP_NO_PREFETCH` (5) is supplied by
-/// the documented native patch in `patches/llama-model-residency.patch`.
+/// the documented ordered native patch series in `patches/` (manifest at
+/// `patches/native-manifest.json`).
 pub mod load_mode {
     pub const AUTO: i32 = -1;
     pub const NONE: i32 = 0;
@@ -573,6 +574,66 @@ pub struct llama_context_expert_lifecycle_state {
     pub last_window_id: u64,
 }
 
+/// `struct llama_paged_kv_block` (`llama.h`): externally owned host KV block.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_paged_kv_block {
+    pub id: u64,
+    pub generation: u64,
+    pub k: *mut c_void,
+    pub v: *mut c_void,
+    pub k_bytes: usize,
+    pub v_bytes: usize,
+    pub immutable: u32,
+    pub reserved: u32,
+}
+
+/// `struct llama_paged_kv_state` (`llama.h`): paged-KV context facts.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_paged_kv_state {
+    pub contract_version: u32,
+    pub block_tokens: u32,
+    pub n_layer: u32,
+    pub n_head: u32,
+    pub n_head_kv: u32,
+    pub head_dim_k: u32,
+    pub head_dim_v: u32,
+    pub type_k: u32,
+    pub type_v: u32,
+    pub registered_blocks: u32,
+    pub active_sequences: u32,
+    pub native_attention_paged: u32,
+    pub total_block_reads: u64,
+    pub total_token_writes: u64,
+    pub last_table_generation: u64,
+    pub reserved: u64,
+}
+
+/// `struct llama_paged_kv_sequence_info` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_paged_kv_sequence_info {
+    pub generation: u64,
+    pub reserved: u64,
+    pub committed_tokens: u32,
+    pub capacity_tokens: u32,
+    pub n_blocks: u32,
+    pub reserved2: u32,
+}
+
+/// `llama_paged_kv_status` (`llama.h`) values.
+pub mod paged_kv_status {
+    pub const OK: i32 = 0;
+    pub const INVALID_ARGUMENT: i32 = -1;
+    pub const BUSY: i32 = -2;
+    pub const UNSUPPORTED: i32 = -3;
+    pub const STALE_GENERATION: i32 = -4;
+    pub const MISSING_BLOCK: i32 = -5;
+    pub const ALLOCATION_FAILED: i32 = -6;
+    pub const INVALID_STATE: i32 = -7;
+}
+
 /// `struct llama_model_params` (`llama.h`). Construct via
 /// [`llama_model_default_params`], never by hand.
 #[repr(C)]
@@ -762,6 +823,7 @@ pub struct llama_context_params {
     pub samplers: *mut c_void,
     pub n_samplers: usize,
     pub ctx_other: *mut llama_context,
+    pub paged_kv: bool,
 }
 
 /// `struct llama_token_data` (`llama.h`): one sampling candidate.
@@ -1217,6 +1279,41 @@ unsafe extern "C" {
         expected_generation: u64,
         out: *mut llama_expert_bind_result,
     ) -> c_int;
+    pub fn llama_paged_kv_contract_version() -> u32;
+    pub fn llama_context_paged_kv_configure(ctx: *mut llama_context, block_tokens: u32) -> i32;
+    pub fn llama_context_paged_kv_register_blocks(
+        ctx: *mut llama_context,
+        blocks: *const llama_paged_kv_block,
+        n_blocks: usize,
+    ) -> i32;
+    pub fn llama_context_paged_kv_unregister_block(
+        ctx: *mut llama_context,
+        block_id: u64,
+        expected_generation: u64,
+    ) -> i32;
+    pub fn llama_context_paged_kv_set_sequence(
+        ctx: *mut llama_context,
+        seq_id: c_int,
+        block_ids: *const u64,
+        n_blocks: usize,
+        token_count: u32,
+        generation: u64,
+        expected_generation: u64,
+    ) -> i32;
+    pub fn llama_context_paged_kv_remove_sequence(
+        ctx: *mut llama_context,
+        seq_id: c_int,
+        expected_generation: u64,
+    ) -> i32;
+    pub fn llama_context_paged_kv_state(
+        ctx: *const llama_context,
+        out: *mut llama_paged_kv_state,
+    ) -> i32;
+    pub fn llama_context_paged_kv_sequence_info(
+        ctx: *const llama_context,
+        seq_id: c_int,
+        out: *mut llama_paged_kv_sequence_info,
+    ) -> i32;
     pub fn llama_model_n_params(model: *const llama_model) -> u64;
     // Device/offload capability facts (`llama.h`). All four take no
     // arguments and cannot fail: `max_devices` returns a constant
@@ -1663,7 +1760,7 @@ mod layout_tests {
 
     #[test]
     fn llama_context_params_layout() {
-        assert_eq!(size_of::<llama_context_params>(), 160);
+        assert_eq!(size_of::<llama_context_params>(), 168);
         assert_eq!(offset_of!(llama_context_params, n_ctx), 0);
         assert_eq!(offset_of!(llama_context_params, n_batch), 4);
         assert_eq!(offset_of!(llama_context_params, n_ubatch), 8);
@@ -1701,6 +1798,38 @@ mod layout_tests {
         assert_eq!(offset_of!(llama_context_params, samplers), 136);
         assert_eq!(offset_of!(llama_context_params, n_samplers), 144);
         assert_eq!(offset_of!(llama_context_params, ctx_other), 152);
+        assert_eq!(offset_of!(llama_context_params, paged_kv), 160);
+    }
+
+    #[test]
+    fn llama_paged_kv_layout() {
+        assert_eq!(size_of::<llama_paged_kv_block>(), 56);
+        assert_eq!(offset_of!(llama_paged_kv_block, id), 0);
+        assert_eq!(offset_of!(llama_paged_kv_block, generation), 8);
+        assert_eq!(offset_of!(llama_paged_kv_block, k), 16);
+        assert_eq!(offset_of!(llama_paged_kv_block, v), 24);
+        assert_eq!(offset_of!(llama_paged_kv_block, k_bytes), 32);
+        assert_eq!(offset_of!(llama_paged_kv_block, v_bytes), 40);
+        assert_eq!(offset_of!(llama_paged_kv_block, immutable), 48);
+        assert_eq!(offset_of!(llama_paged_kv_block, reserved), 52);
+        assert_eq!(size_of::<llama_paged_kv_state>(), 80);
+        assert_eq!(offset_of!(llama_paged_kv_state, total_block_reads), 48);
+        assert_eq!(offset_of!(llama_paged_kv_state, total_token_writes), 56);
+        assert_eq!(offset_of!(llama_paged_kv_state, last_table_generation), 64);
+        assert_eq!(offset_of!(llama_paged_kv_state, reserved), 72);
+        assert_eq!(size_of::<llama_paged_kv_sequence_info>(), 32);
+        assert_eq!(offset_of!(llama_paged_kv_sequence_info, generation), 0);
+        assert_eq!(offset_of!(llama_paged_kv_sequence_info, reserved), 8);
+        assert_eq!(
+            offset_of!(llama_paged_kv_sequence_info, committed_tokens),
+            16
+        );
+        assert_eq!(
+            offset_of!(llama_paged_kv_sequence_info, capacity_tokens),
+            20
+        );
+        assert_eq!(offset_of!(llama_paged_kv_sequence_info, n_blocks), 24);
+        assert_eq!(offset_of!(llama_paged_kv_sequence_info, reserved2), 28);
     }
 
     #[test]

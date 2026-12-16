@@ -1,0 +1,1688 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index fcd4dfb..ba536a7 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1,6 +1,7 @@
+ #include "llama-context.h"
+ 
+ #include "ggml.h"
++#include "ggml-cpu.h"
+ #include "llama-arch.h"
+ #include "llama-graph.h"
+ #include "llama-impl.h"
+@@ -13,10 +14,17 @@
+ #include "llama-sampler.h"
+ #include "llama.h"
+ 
++#include <algorithm>
+ #include <cinttypes>
++#include <cerrno>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <iterator>
+ #include <cstring>
+ #include <limits>
++#include <mutex>
++#include <new>
+ #include <stdexcept>
+ #include <string>
+ #include <unordered_map>
+@@ -477,11 +485,19 @@ llama_context::llama_context(
+             sampling.token_ids_full_vocab[i] = i;
+         }
+     }
++
++    // Register only after construction succeeded, so a throwing constructor
++    // cannot leave an unmatched context count.
++    context_id = model.next_context_id();
++    model.context_opened();
+ }
+ 
+ llama_context::~llama_context() {
+     // wait for any pending asynchronous copies into the output buffers before they are freed
+     synchronize();
++    cancel_active_expert_windows(llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED);
++    expert_observer_installed = false;
++    model.context_closed();
+ 
+     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
+     if (!model.hparams.no_alloc && !opt_ctx) {
+@@ -796,6 +812,22 @@ void llama_context::synchronize() {
+ 
+     n_queued_tokens = 0;
+     t_compute_start_us = 0;
++
++    if (graph_phase == LLAMA_CONTEXT_GRAPH_EXECUTING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING) {
++        graph_phase = LLAMA_CONTEXT_GRAPH_IDLE;
++    }
++
++    if (!active_expert_windows.empty()) {
++        cancel_active_expert_windows(llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED);
++    }
++
++    // The scheduler is now quiescent. Keep this after backend synchronization:
++    // an exclusive page release must not observe the gate free earlier.
++    if (execution_lock.owns_lock()) {
++        model.execution_finished();
++        execution_lock.unlock();
++    }
+ }
+ 
+ const llama_model & llama_context::get_model() const {
+@@ -810,6 +842,472 @@ ggml_backend_sched_t llama_context::get_sched() const {
+     return sched.get();
+ }
+ 
++int32_t llama_context::set_node_dispatch_observer(
++        llama_node_dispatch_callback callback,
++        void * user_data) {
++    if (backend_cpu == nullptr) {
++        return ENOTSUP;
++    }
++    auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_cpu));
++    auto * set_observer_fn = (decltype(ggml_backend_cpu_set_node_dispatch_observer) *)
++        ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_node_dispatch_observer");
++    if (set_observer_fn == nullptr) {
++        return ENOTSUP;
++    }
++    set_observer_fn(backend_cpu, callback, user_data);
++    return 0;
++}
++
++uint64_t llama_context::get_context_id() const {
++    return context_id;
++}
++
++uint64_t llama_context::get_execution_generation() const {
++    return execution_generation;
++}
++
++bool llama_context::has_inflight_execution() const {
++    return execution_lock.owns_lock();
++}
++
++static bool llama_expert_parse_layer_node(
++        const ggml_tensor * node, const char * prefix, int32_t * out_layer) {
++    if (node == nullptr || prefix == nullptr || out_layer == nullptr) {
++        return false;
++    }
++    const size_t prefix_len = std::strlen(prefix);
++    if (std::strncmp(node->name, prefix, prefix_len) != 0) {
++        return false;
++    }
++    const char * text = node->name + prefix_len;
++    if (*text == '\0') {
++        return false;
++    }
++    char * end = nullptr;
++    const long value = std::strtol(text, &end, 10);
++    if (end == text || *end != '\0' || value < 0 || value > INT32_MAX) {
++        return false;
++    }
++    *out_layer = static_cast<int32_t>(value);
++    return true;
++}
++
++static bool llama_context_expert_eval_bridge(
++        struct ggml_tensor * tensor, bool ask, void * user_data) {
++    auto * ctx = static_cast<llama_context *>(user_data);
++    return ctx != nullptr && ctx->expert_eval_callback(tensor, ask);
++}
++
++namespace {
++struct llama_expert_callback_scope {
++    bool & flag;
++    explicit llama_expert_callback_scope(bool & flag) : flag(flag) {
++        flag = true;
++    }
++    ~llama_expert_callback_scope() {
++        flag = false;
++    }
++    llama_expert_callback_scope(const llama_expert_callback_scope &) = delete;
++    llama_expert_callback_scope & operator=(const llama_expert_callback_scope &) = delete;
++};
++
++constexpr int64_t LLAMA_EXPERT_BOUNDARY_MAX_SELECTIONS = 1 << 20;
++} // namespace
++
++void llama_context::install_eval_callback() {
++    if (!sched) {
++        return;
++    }
++    if (expert_observer_installed) {
++        ggml_backend_sched_set_eval_callback(sched.get(),
++                llama_context_expert_eval_bridge, this);
++    } else {
++        ggml_backend_sched_set_eval_callback(sched.get(),
++                cparams.cb_eval, cparams.cb_eval_user_data);
++    }
++}
++
++int32_t llama_context::set_expert_demand_observer(
++        const llama_expert_demand_observer * observer) {
++    if (execution_lock.owns_lock() || !active_expert_windows.empty()) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++    }
++    if (observer == nullptr ||
++        observer->on_demand == nullptr || observer->on_release == nullptr) {
++        if (observer != nullptr) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++        }
++        expert_observer = {};
++        expert_observer_installed = false;
++        install_eval_callback();
++        return llama_expert_error::LLAMA_EXPERT_OK;
++    }
++    expert_observer = *observer;
++    expert_observer.reserved = 0;
++    expert_observer_installed = true;
++    install_eval_callback();
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++bool llama_context::expert_eval_callback(ggml_tensor * node, bool ask) {
++    try {
++        int32_t demand_layer = -1;
++        int32_t release_layer = -1;
++        const bool demand_node = llama_expert_parse_layer_node(
++                node, "ffn_moe_topk-", &demand_layer);
++        const bool release_node = llama_expert_parse_layer_node(
++                node, "ffn_moe_out-", &release_layer);
++
++        bool user_need = false;
++        if (cparams.cb_eval != nullptr) {
++            try {
++                user_need = cparams.cb_eval(node, ask, cparams.cb_eval_user_data);
++            } catch (const std::bad_alloc &) {
++                expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++                return false;
++            } catch (...) {
++                expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++                return false;
++            }
++            if (!ask && !user_need) {
++                return false;
++            }
++        }
++        if (ask) {
++            return user_need || demand_node || release_node;
++        }
++        if (demand_node) {
++            if (!handle_expert_demand_node(node, demand_layer)) {
++                return false;
++            }
++        } else if (release_node) {
++            if (!handle_expert_release_node(release_layer)) {
++                return false;
++            }
++        }
++        return true;
++    } catch (const std::bad_alloc &) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    } catch (...) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ABORTED;
++        return false;
++    }
++}
++
++bool llama_context::handle_expert_demand_node(ggml_tensor * node, int32_t layer) {
++    if (!expert_observer_installed || expert_observer.on_demand == nullptr ||
++        node == nullptr || layer < 0) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++        return false;
++    }
++    const int64_t n_expert = model.hparams.n_expert;
++    if (n_expert <= 1 || node->type != GGML_TYPE_I32 ||
++        node->ne[0] <= 0 || node->ne[1] <= 0 || node->ne[2] != 1 || node->ne[3] != 1 ||
++        node->data == nullptr) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
++        return false;
++    }
++    const int64_t n_used = node->ne[0];
++    const int64_t n_tokens = node->ne[1];
++    if (n_used > (INT32_MAX / 4) || n_tokens > (INT32_MAX / 4) ||
++        n_used > n_expert ||
++        n_used * n_tokens > LLAMA_EXPERT_BOUNDARY_MAX_SELECTIONS ||
++        n_used * n_tokens > INT32_MAX) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++        return false;
++    }
++    const size_t row_stride = node->nb[1];
++    const size_t bytes = static_cast<size_t>(n_used) * sizeof(int32_t);
++    if (node->nb[0] != sizeof(int32_t) || row_stride < bytes ||
++        row_stride > std::numeric_limits<size_t>::max() / static_cast<size_t>(n_tokens)) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
++        return false;
++    }
++    const int32_t n_selected = static_cast<int32_t>(n_used * n_tokens);
++    const int32_t n_expert_used = static_cast<int32_t>(n_used);
++    if (active_expert_windows.size() == active_expert_windows.max_size()) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    }
++    try {
++        active_expert_windows.reserve(active_expert_windows.size() + 1);
++    } catch (const std::bad_alloc &) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    }
++    std::vector<int32_t> selected;
++    std::vector<int32_t> unique;
++    try {
++        selected.resize(static_cast<size_t>(n_selected));
++        for (int64_t token = 0; token < n_tokens; ++token) {
++            const size_t offset = static_cast<size_t>(token) * row_stride;
++            if (offset > ggml_nbytes(node) || bytes > ggml_nbytes(node) - offset) {
++                expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
++                return false;
++            }
++            ggml_backend_tensor_get(node,
++                    selected.data() + static_cast<size_t>(token) * static_cast<size_t>(n_used),
++                    offset, bytes);
++        }
++        unique = selected;
++    } catch (const std::bad_alloc &) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    }
++    bool invalid = false;
++    for (int32_t & id : unique) {
++        if (id < 0 || id >= n_expert) {
++            invalid = true;
++            break;
++        }
++    }
++    if (invalid) {
++        ++expert_demand_windows;
++        ++expert_failed_windows;
++        expert_last_layer = layer;
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_EXPERT_RANGE;
++        expert_last_window_id = 0;
++        return false;
++    }
++    std::sort(unique.begin(), unique.end());
++    unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
++    if (unique.empty()) {
++        ++expert_demand_windows;
++        ++expert_failed_windows;
++        expert_last_layer = layer;
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++        expert_last_window_id = 0;
++        return false;
++    }
++    for (const auto & active : active_expert_windows) {
++        if (active.layer == layer) {
++            ++expert_demand_windows;
++            ++expert_failed_windows;
++            expert_last_layer = layer;
++            expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++            expert_last_window_id = 0;
++            return false;
++        }
++    }
++
++    uint64_t window_id = 0;
++    int32_t rc = 0;
++    const uint64_t generation = execution_generation;
++    ++expert_demand_windows;
++    {
++        llama_expert_callback_scope callback_scope(expert_in_callback);
++        try {
++            rc = expert_observer.on_demand(
++                    expert_observer.user_data,
++                    layer,
++                    selected.data(),
++                    n_selected,
++                    n_expert_used,
++                    unique.data(),
++                    static_cast<int32_t>(unique.size()),
++                    static_cast<int32_t>(n_tokens),
++                    generation,
++                    &window_id);
++        } catch (const std::bad_alloc &) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (...) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++        }
++    }
++    expert_last_layer = layer;
++    expert_last_window_id = window_id;
++    if (rc != 0) {
++        ++expert_failed_windows;
++        expert_last_status = rc;
++        return false;
++    }
++    for (const auto & active : active_expert_windows) {
++        if (active.layer == layer || active.window_id == window_id) {
++            {
++                llama_expert_callback_scope callback_scope(expert_in_callback);
++                try {
++                    (void) expert_observer.on_release(
++                            expert_observer.user_data, layer, window_id,
++                            llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED,
++                            generation);
++                } catch (...) {
++                    // Best-effort rollback of the duplicate window; the decode
++                    // still aborts below.
++                }
++            }
++            ++expert_cancelled_windows;
++            expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++            return false;
++        }
++    }
++    active_expert_windows.push_back({layer, window_id, generation});
++    expert_last_status = 0;
++    return true;
++}
++
++bool llama_context::handle_expert_release_node(int32_t layer) {
++    auto it = std::find_if(active_expert_windows.begin(), active_expert_windows.end(),
++            [&](const active_expert_window & window) { return window.layer == layer; });
++    if (it == active_expert_windows.end()) {
++        expert_last_layer = layer;
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_NOT_BOUND;
++        return false;
++    }
++    const active_expert_window window = *it;
++    active_expert_windows.erase(it);
++    int32_t rc = 0;
++    if (expert_observer_installed && expert_observer.on_release != nullptr) {
++        llama_expert_callback_scope callback_scope(expert_in_callback);
++        try {
++            rc = expert_observer.on_release(
++                    expert_observer.user_data,
++                    window.layer,
++                    window.window_id,
++                    llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_COMPLETED,
++                    window.generation);
++        } catch (const std::bad_alloc &) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (...) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++        }
++    }
++    expert_last_layer = window.layer;
++    expert_last_window_id = window.window_id;
++    if (rc != 0) {
++        ++expert_failed_windows;
++        expert_last_status = rc;
++        return false;
++    }
++    ++expert_completed_windows;
++    expert_last_status = 0;
++    return true;
++}
++
++void llama_context::cancel_active_expert_windows(uint32_t outcome) {
++    if (active_expert_windows.empty()) {
++        return;
++    }
++    const auto windows = std::move(active_expert_windows);
++    active_expert_windows.clear();
++    for (const auto & window : windows) {
++        int32_t rc = 0;
++        if (expert_observer_installed && expert_observer.on_release != nullptr) {
++            llama_expert_callback_scope callback_scope(expert_in_callback);
++            try {
++                rc = expert_observer.on_release(
++                        expert_observer.user_data,
++                        window.layer,
++                        window.window_id,
++                        outcome,
++                        window.generation);
++            } catch (const std::bad_alloc &) {
++                rc = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++            } catch (...) {
++                rc = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++            }
++        }
++        expert_last_layer = window.layer;
++        expert_last_window_id = window.window_id;
++        if (rc != 0) {
++            ++expert_failed_windows;
++            expert_last_status = rc;
++        } else if (outcome == llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED) {
++            ++expert_cancelled_windows;
++        } else {
++            ++expert_completed_windows;
++        }
++    }
++}
++
++int32_t llama_context::expert_lifecycle_state(
++        struct llama_context_expert_lifecycle_state * out) const {
++    if (out == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    *out = {};
++    out->observer_installed = expert_observer_installed ? 1u : 0u;
++    out->active_windows = static_cast<uint32_t>(active_expert_windows.size());
++    out->context_id = context_id;
++    out->execution_generation = execution_generation;
++    out->demand_windows = expert_demand_windows;
++    out->completed_windows = expert_completed_windows;
++    out->failed_windows = expert_failed_windows;
++    out->cancelled_windows = expert_cancelled_windows;
++    out->aborted_executions = expert_aborted_executions;
++    out->last_layer = expert_last_layer;
++    out->last_status = expert_last_status;
++    out->last_window_id = expert_last_window_id;
++    return llama_expert_error::LLAMA_EXPERT_OK;
++}
++
++int32_t llama_context::mutate_expert_bindings(
++        bool bind, const llama_expert_slice_binding * bindings, size_t n_bindings,
++        const llama_expert_slice_ref * refs, size_t n_refs,
++        bool unbind_all, uint64_t expected_generation, llama_expert_bind_result * out) {
++    llama_model & mutable_model = const_cast<llama_model &>(model);
++    auto apply = [&]() -> int32_t {
++        try {
++            if (bind) {
++                return mutable_model.bind_expert_slices(bindings, n_bindings,
++                        expected_generation, out);
++            }
++            if (unbind_all) {
++                return mutable_model.unbind_all_experts(expected_generation, out);
++            }
++            return mutable_model.unbind_expert_slices(refs, n_refs,
++                    expected_generation, out);
++        } catch (const std::bad_alloc &) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (const std::length_error &) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (...) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++        }
++    };
++    if (execution_lock.owns_lock()) {
++        if (!expert_in_callback) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++        }
++        // A callback-scoped binding runs between synchronized graph nodes on
++        // this context while the model's shared execution gate is held. It is
++        // only safe when no other context exists that could concurrently run
++        // MUL_MAT_ID against the model-level expert slot table.
++        if (model.active_contexts() != 1 || model.inflight_contexts() != 1) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++        }
++        return apply();
++    }
++    if (model.inflight_contexts() != 0) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++    }
++    std::unique_lock<std::shared_mutex> gate(model.execution_gate(), std::try_to_lock);
++    if (!gate.owns_lock()) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++    }
++    return apply();
++}
++
++int32_t llama_context::bind_expert_slices(
++        const llama_expert_slice_binding * bindings, size_t n_bindings,
++        uint64_t expected_generation, llama_expert_bind_result * out) {
++    return mutate_expert_bindings(true, bindings, n_bindings,
++            nullptr, 0, false, expected_generation, out);
++}
++
++int32_t llama_context::unbind_expert_slices(
++        const llama_expert_slice_ref * refs, size_t n_refs,
++        uint64_t expected_generation, llama_expert_bind_result * out) {
++    return mutate_expert_bindings(false, nullptr, 0,
++            refs, n_refs, false, expected_generation, out);
++}
++
++int32_t llama_context::unbind_all_experts(
++        uint64_t expected_generation, llama_expert_bind_result * out) {
++    return mutate_expert_bindings(false, nullptr, 0,
++            nullptr, 0, true, expected_generation, out);
++}
++
+ uint32_t llama_context::n_ctx() const {
+     return cparams.n_ctx;
+ }
+@@ -1413,32 +1911,46 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         }
+ 
+         n_reused++;
++        // A reused graph still references the current staged sources.
++        staged_graph_invalidated = false;
++        graph_phase = LLAMA_CONTEXT_GRAPH_PREPARED;
+     } else {
+         gf_res_prev_active = nullptr;
+         res->reset();
+ 
+         ggml_backend_sched_reset(sched.get());
+-        ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
++        install_eval_callback();
+ 
+         //const auto t_start_us = ggml_time_us();
+ 
++        graph_phase = LLAMA_CONTEXT_GRAPH_BUILDING;
++        const int64_t t_build_us = ggml_time_us();
+         gf = model.build_graph(gparams);
++        apply_staged_layers(gf);
+ 
+         //LLAMA_LOG_INFO("graph build time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+ 
+         if (!gf) {
+             LLAMA_LOG_ERROR("%s: failed to initialize graph\n", __func__);
++            graph_phase = LLAMA_CONTEXT_GRAPH_FAILED;
+             ret = GGML_STATUS_FAILED;
+             return nullptr;
+         }
+ 
+         if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
+             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
++            graph_phase = LLAMA_CONTEXT_GRAPH_FAILED;
+             ret = GGML_STATUS_ALLOC_FAILED;
+             return nullptr;
+         }
+ 
+         gf_res_prev_active = res;
++        staged_graph_invalidated = false;
++        ++graph_rebuild_count;
++        const int64_t build_us = ggml_time_us() - t_build_us;
++        last_graph_build_ns = static_cast<uint64_t>(build_us > 0 ? build_us : 0) * 1000ull;
++        graph_build_ns += last_graph_build_ns;
++        graph_phase = LLAMA_CONTEXT_GRAPH_PREPARED;
+     }
+ 
+     // set the input data for the input tensors
+@@ -1453,6 +1965,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+ 
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
++        cancel_active_expert_windows(llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED);
++        ++expert_aborted_executions;
++        gf_res_prev_active = nullptr;
++        if (sched) {
++            ggml_backend_sched_reset(sched.get());
++            ++scheduler_reset_count;
++        }
++        staged_graph_invalidated = true;
++        graph_phase = LLAMA_CONTEXT_GRAPH_IDLE;
+         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+         ret = status;
+         return nullptr;
+@@ -2585,9 +3106,26 @@ ggml_status llama_context::graph_compute(
+         set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
+     }
+ 
++    if (!execution_lock.owns_lock()) {
++        // Blocking here is intentional: a page release holds the exclusive
++        // side only for the duration of madvise, while inference keeps the
++        // shared side from submission until synchronize().
++        execution_lock = std::shared_lock<std::shared_mutex>(model.execution_gate());
++        ++execution_generation;
++        model.execution_started();
++    }
++
++    graph_phase = LLAMA_CONTEXT_GRAPH_EXECUTING;
+     auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
+     if (status != GGML_STATUS_SUCCESS) {
++        graph_phase = LLAMA_CONTEXT_GRAPH_FAILED;
+         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
++        if (execution_lock.owns_lock()) {
++            model.execution_finished();
++            execution_lock.unlock();
++        }
++    } else {
++        graph_phase = LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING;
+     }
+ 
+     // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
+@@ -3433,6 +3971,632 @@ void llama_context::perf_reset() {
+     n_reused    = 0;
+ }
+ 
++
++static bool staged_layer_name_matches(const std::string & name, int32_t layer) {
++    char prefix[32];
++    std::snprintf(prefix, sizeof(prefix), "blk.%d.", layer);
++    return name.rfind(prefix, 0) == 0;
++}
++
++int32_t llama_context::stage_layer_into(
++        std::vector<llama_staged_layer> & target, int32_t layer, bool pending) {
++    if (layer < 0 || static_cast<uint32_t>(layer) >= model.hparams.n_layer_all) {
++        ++staged_staging_failures;
++        return LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT;
++    }
++    for (const auto & staged : target) {
++        if (staged.layer == layer) {
++            return LLAMA_CONTEXT_STAGING_OK;
++        }
++    }
++    if (pending) {
++        for (auto it = standby_staged_layers.begin(); it != standby_staged_layers.end(); ++it) {
++            if (it->layer != layer) {
++                continue;
++            }
++            llama_staged_layer promoted = std::move(*it);
++            standby_staged_layers.erase(it);
++            staged_standby_bytes =
++                    staged_standby_bytes > promoted.device_bytes
++                    ? staged_standby_bytes - promoted.device_bytes
++                    : 0;
++            promoted.promoted_from_standby = true;
++            promoted.graph_substitutions = 0;
++            target.push_back(std::move(promoted));
++            ++staged_standby_hits;
++            return LLAMA_CONTEXT_STAGING_OK;
++        }
++    }
++
++    if (!pending) {
++        if (has_inflight_execution() || gf_res_prev_active != nullptr ||
++            !staged_graph_invalidated ||
++            graph_phase == LLAMA_CONTEXT_GRAPH_BUILDING ||
++            graph_phase == LLAMA_CONTEXT_GRAPH_EXECUTING ||
++            graph_phase == LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING ||
++            graph_phase == LLAMA_CONTEXT_GRAPH_INVALIDATING) {
++            LLAMA_LOG_ERROR("%s: cannot stage layer %d while a graph may reference staged sources\n", __func__, layer);
++            ++staged_staging_failures;
++            return LLAMA_CONTEXT_STAGING_BUSY;
++        }
++    }
++
++    ggml_backend_buffer_type_t cuda_buft = nullptr;
++    for (const auto & backend : backends) {
++        const ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
++        if (dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) {
++            cuda_buft = ggml_backend_get_default_buffer_type(backend.get());
++            break;
++        }
++    }
++    if (cuda_buft == nullptr) {
++        LLAMA_LOG_ERROR("%s: no CUDA backend available for layer staging\n", __func__);
++        ++staged_staging_failures;
++        return LLAMA_CONTEXT_STAGING_NO_CUDA;
++    }
++
++    std::vector<const ggml_tensor *> sources;
++    for (const auto & [name, tensor] : model.tensors_by_name) {
++        if (tensor != nullptr && staged_layer_name_matches(name, layer)) {
++            sources.push_back(tensor);
++        }
++    }
++    if (sources.empty()) {
++        LLAMA_LOG_ERROR("%s: no tensors found for layer %d\n", __func__, layer);
++        ++staged_staging_failures;
++        return LLAMA_CONTEXT_STAGING_INVALID_STATE;
++    }
++
++    const size_t alignment = ggml_backend_buft_get_alignment(cuda_buft);
++    size_t total = 0;
++    for (const ggml_tensor * source : sources) {
++        const size_t alloc = ggml_backend_buft_get_alloc_size(cuda_buft, source);
++        total = (total + alignment - 1) / alignment * alignment;
++        total += alloc;
++    }
++    if (total == 0) {
++        ++staged_staging_failures;
++        return LLAMA_CONTEXT_STAGING_INVALID_STATE;
++    }
++
++    // Best-fit reuse from the bounded pool. The buffer is taken only after the
++    // caller established that no graph/scheduler mapping references it.
++    ggml_backend_buffer_ptr buffer;
++    bool reused = false;
++    size_t best_slot = staged_pool.size();
++    size_t best_capacity = 0;
++    for (size_t i = 0; i < staged_pool.size(); ++i) {
++        const size_t capacity = staged_pool[i].capacity;
++        if (capacity >= total && (best_slot == staged_pool.size() || capacity < best_capacity)) {
++            best_slot = i;
++            best_capacity = capacity;
++        }
++    }
++    if (best_slot < staged_pool.size()) {
++        buffer = std::move(staged_pool[best_slot].buf);
++        staged_pool_bytes -= staged_pool[best_slot].capacity;
++        staged_pool.erase(staged_pool.begin() + static_cast<std::ptrdiff_t>(best_slot));
++        reused = true;
++    } else {
++        buffer.reset(ggml_backend_buft_alloc_buffer(cuda_buft, total));
++        if (buffer == nullptr) {
++            ++staged_staging_failures;
++            return LLAMA_CONTEXT_STAGING_ALLOC_FAILED;
++        }
++    }
++
++    const size_t ctx_size = ggml_tensor_overhead() * sources.size() + 4096;
++    ggml_init_params params = {
++        /*.mem_size   =*/ ctx_size,
++        /*.mem_buffer =*/ nullptr,
++        /*.no_alloc   =*/ true,
++    };
++    ggml_context * raw_ctx = ggml_init(params);
++    if (raw_ctx == nullptr) {
++        ++staged_staging_failures;
++        return LLAMA_CONTEXT_STAGING_ALLOC_FAILED;
++    }
++    llama_staged_layer staged;
++    staged.layer = layer;
++    staged.ctx.reset(raw_ctx);
++    staged.buf = std::move(buffer);
++    ggml_backend_buffer_set_usage(staged.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    char * base = static_cast<char *>(ggml_backend_buffer_get_base(staged.buf.get()));
++    size_t offset = 0;
++    for (const ggml_tensor * source : sources) {
++        ggml_tensor * copy = ggml_new_tensor(
++                staged.ctx.get(), source->type, ggml_n_dims(source), source->ne);
++        if (copy == nullptr) {
++            ++staged_staging_failures;
++            return LLAMA_CONTEXT_STAGING_ALLOC_FAILED;
++        }
++        ggml_set_name(copy, source->name);
++        offset = (offset + alignment - 1) / alignment * alignment;
++        if (ggml_backend_tensor_alloc(staged.buf.get(), copy, base + offset) != GGML_STATUS_SUCCESS) {
++            ++staged_staging_failures;
++            return LLAMA_CONTEXT_STAGING_ALLOC_FAILED;
++        }
++        offset += ggml_backend_buft_get_alloc_size(cuda_buft, copy);
++        staged.tensors.push_back(copy);
++        staged.by_name.emplace(source->name, copy);
++    }
++    staged.device_bytes = total;
++    staged.promoted_from_standby = false;
++    target.push_back(std::move(staged));
++    if (reused) {
++        ++staged_reuse_count;
++    } else {
++        ++staged_allocation_count;
++    }
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::stage_layer_cuda(int32_t layer) {
++    return stage_layer_into(staged_layers, layer, false);
++}
++
++int32_t llama_context::stage_layer_pending_cuda(int32_t layer) {
++    return stage_layer_into(pending_staged_layers, layer, true);
++}
++
++void llama_context::recycle_staged_layer(llama_staged_layer & staged) {
++    const size_t capacity = staged.device_bytes;
++    if (staged.buf != nullptr && staged_pool_limit_bytes > 0 &&
++        capacity <= staged_pool_limit_bytes &&
++        staged_pool_bytes + capacity <= staged_pool_limit_bytes) {
++        staged_pool.push_back({std::move(staged.buf), capacity});
++        staged_pool_bytes += capacity;
++    }
++    // The metadata context is destroyed with the layer; the CUDA buffer is
++    // either owned by the pool or freed here.
++}
++
++void llama_context::retire_staged_layer(llama_staged_layer & staged) {
++    const size_t capacity = staged.device_bytes;
++    if (staged.buf != nullptr && staged_standby_limit_bytes > 0 &&
++        capacity <= staged_standby_limit_bytes &&
++        staged_standby_bytes + capacity <= staged_standby_limit_bytes) {
++        staged.promoted_from_standby = false;
++        standby_staged_layers.push_back(std::move(staged));
++        staged_standby_bytes += capacity;
++        return;
++    }
++    recycle_staged_layer(staged);
++}
++
++void llama_context::trim_staged_standby() {
++    while (staged_standby_bytes > staged_standby_limit_bytes &&
++           !standby_staged_layers.empty()) {
++        llama_staged_layer staged = std::move(standby_staged_layers.back());
++        standby_staged_layers.pop_back();
++        staged_standby_bytes =
++                staged_standby_bytes > staged.device_bytes
++                ? staged_standby_bytes - staged.device_bytes
++                : 0;
++        recycle_staged_layer(staged);
++    }
++}
++
++void llama_context::trim_staged_pool() {
++    while (staged_pool_bytes > staged_pool_limit_bytes && !staged_pool.empty()) {
++        const size_t capacity = staged_pool.back().capacity;
++        staged_pool.pop_back();
++        staged_pool_bytes = staged_pool_bytes > capacity ? staged_pool_bytes - capacity : 0;
++    }
++}
++
++int32_t llama_context::set_staging_pool_limit(uint64_t bytes) {
++    staged_pool_limit_bytes = bytes;
++    trim_staged_pool();
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::set_staging_standby_limit(uint64_t bytes) {
++    staged_standby_limit_bytes = bytes;
++    trim_staged_standby();
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::standby_layer_count() const {
++    return static_cast<int32_t>(standby_staged_layers.size());
++}
++
++int32_t llama_context::standby_layer_at(int32_t index, llama_staged_layer_info * out) const {
++    if (out == nullptr || index < 0 ||
++        index >= static_cast<int32_t>(standby_staged_layers.size())) {
++        return -1;
++    }
++    const llama_staged_layer & staged = standby_staged_layers[index];
++    std::memset(out, 0, sizeof(*out));
++    out->layer = staged.layer;
++    out->tensor_count = static_cast<int32_t>(staged.tensors.size());
++    out->device_bytes = staged.device_bytes;
++    out->graph_substitutions = staged.graph_substitutions;
++    out->promoted_from_standby = staged.promoted_from_standby ? 1u : 0u;
++    return 0;
++}
++
++int32_t llama_context::commit_pending_cuda() {
++    if (pending_staged_layers.empty()) {
++        return LLAMA_CONTEXT_STAGING_NOT_STAGED;
++    }
++    if (!staged_graph_invalidated || has_inflight_execution() ||
++        gf_res_prev_active != nullptr ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_BUILDING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_EXECUTING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_INVALIDATING) {
++        return LLAMA_CONTEXT_STAGING_BUSY;
++    }
++    for (auto & staged : staged_layers) {
++        retire_staged_layer(staged);
++    }
++    staged_layers.clear();
++    staged_layers = std::move(pending_staged_layers);
++    pending_staged_layers.clear();
++    staged_graph_invalidated = true;
++    graph_phase = LLAMA_CONTEXT_GRAPH_INVALIDATED;
++    ++staged_commit_count;
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::commit_pending_delta_cuda(
++        const int32_t * remove_layers, size_t n_remove) {
++    if (n_remove > 0 && remove_layers == nullptr) {
++        return LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT;
++    }
++    if (pending_staged_layers.empty() && n_remove == 0) {
++        return LLAMA_CONTEXT_STAGING_NOT_STAGED;
++    }
++    if (!staged_graph_invalidated || has_inflight_execution() ||
++        gf_res_prev_active != nullptr ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_BUILDING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_EXECUTING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_INVALIDATING) {
++        return LLAMA_CONTEXT_STAGING_BUSY;
++    }
++
++    // Validate the complete delta before mutating anything.
++    std::vector<std::pair<size_t, int32_t>> removals;
++    removals.reserve(n_remove);
++    for (size_t i = 0; i < n_remove; ++i) {
++        const int32_t layer = remove_layers[i];
++        bool found = false;
++        for (size_t index = 0; index < staged_layers.size(); ++index) {
++            if (staged_layers[index].layer == layer) {
++                if (found) {
++                    return LLAMA_CONTEXT_STAGING_INVALID_STATE;
++                }
++                found = true;
++                removals.emplace_back(index, layer);
++            }
++        }
++        if (!found) {
++            return LLAMA_CONTEXT_STAGING_NOT_STAGED;
++        }
++    }
++    for (const auto & pending : pending_staged_layers) {
++        for (const auto & active : staged_layers) {
++            if (active.layer != pending.layer) {
++                continue;
++            }
++            bool removed = false;
++            for (const auto & removal : removals) {
++                if (removal.second == pending.layer) {
++                    removed = true;
++                    break;
++                }
++            }
++            if (!removed) {
++                return LLAMA_CONTEXT_STAGING_INVALID_STATE;
++            }
++        }
++    }
++
++    // Remove in descending index order so indices remain stable.
++    std::sort(removals.begin(), removals.end(),
++            [](const auto & a, const auto & b) { return a.first > b.first; });
++    for (const auto & removal : removals) {
++        retire_staged_layer(staged_layers[removal.first]);
++        staged_layers.erase(staged_layers.begin() + static_cast<std::ptrdiff_t>(removal.first));
++        ++staged_release_count;
++    }
++    for (auto & staged : pending_staged_layers) {
++        staged_layers.push_back(std::move(staged));
++    }
++    pending_staged_layers.clear();
++    staged_graph_invalidated = true;
++    graph_phase = LLAMA_CONTEXT_GRAPH_INVALIDATED;
++    ++staged_commit_count;
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::discard_pending_cuda() {
++    for (auto & staged : pending_staged_layers) {
++        recycle_staged_layer(staged);
++    }
++    pending_staged_layers.clear();
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::pending_layer_info(int32_t layer, llama_staged_layer_info * out) const {
++    if (out == nullptr) {
++        return -1;
++    }
++    for (const auto & staged : pending_staged_layers) {
++        if (staged.layer == layer) {
++            std::memset(out, 0, sizeof(*out));
++            out->layer = layer;
++            out->tensor_count = static_cast<int32_t>(staged.tensors.size());
++            out->device_bytes = staged.device_bytes;
++            out->graph_substitutions = staged.graph_substitutions;
++            out->promoted_from_standby = staged.promoted_from_standby ? 1u : 0u;
++            return 0;
++        }
++    }
++    return -1;
++}
++
++int32_t llama_context::pending_tensor_count(int32_t layer) const {
++    for (const auto & staged : pending_staged_layers) {
++        if (staged.layer == layer) {
++            return static_cast<int32_t>(staged.tensors.size());
++        }
++    }
++    return -1;
++}
++
++int32_t llama_context::pending_tensor_info(
++        int32_t layer, int32_t index, llama_staged_tensor_info * out) const {
++    if (out == nullptr || index < 0) {
++        return -1;
++    }
++    for (const auto & staged : pending_staged_layers) {
++        if (staged.layer != layer) {
++            continue;
++        }
++        if (index >= static_cast<int32_t>(staged.tensors.size())) {
++            return -1;
++        }
++        const ggml_tensor * tensor = staged.tensors[index];
++        std::memset(out, 0, sizeof(*out));
++        std::snprintf(out->name, sizeof(out->name), "%s", tensor->name);
++        out->device_ptr = reinterpret_cast<uint64_t>(tensor->data);
++        out->bytes = ggml_nbytes(tensor);
++        out->layer = layer;
++        return 0;
++    }
++    return -1;
++}
++
++int32_t llama_context::staged_layer_bytes(int32_t layer, uint64_t * out) const {
++    if (out == nullptr || layer < 0 ||
++        static_cast<uint32_t>(layer) >= model.hparams.n_layer_all) {
++        return -1;
++    }
++    ggml_backend_buffer_type_t cuda_buft = nullptr;
++    for (const auto & backend : backends) {
++        const ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
++        if (dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) {
++            cuda_buft = ggml_backend_get_default_buffer_type(backend.get());
++            break;
++        }
++    }
++    if (cuda_buft == nullptr) {
++        return -1;
++    }
++    const size_t alignment = ggml_backend_buft_get_alignment(cuda_buft);
++    size_t total = 0;
++    bool found = false;
++    for (const auto & [name, tensor] : model.tensors_by_name) {
++        if (tensor == nullptr || !staged_layer_name_matches(name, layer)) {
++            continue;
++        }
++        found = true;
++        const size_t alloc = ggml_backend_buft_get_alloc_size(cuda_buft, tensor);
++        total = (total + alignment - 1) / alignment * alignment;
++        total += alloc;
++    }
++    if (!found || total == 0) {
++        return -1;
++    }
++    *out = total;
++    return 0;
++}
++
++int32_t llama_context::staged_layer_info(int32_t layer, llama_staged_layer_info * out) const {
++    if (out == nullptr) {
++        return -1;
++    }
++    for (const auto & staged : staged_layers) {
++        if (staged.layer == layer) {
++            std::memset(out, 0, sizeof(*out));
++            out->layer = layer;
++            out->tensor_count = static_cast<int32_t>(staged.tensors.size());
++            out->device_bytes = staged.device_bytes;
++            out->graph_substitutions = staged.graph_substitutions;
++            out->promoted_from_standby = staged.promoted_from_standby ? 1u : 0u;
++            return 0;
++        }
++    }
++    return -1;
++}
++
++int32_t llama_context::staged_tensor_count(int32_t layer) const {
++    for (const auto & staged : staged_layers) {
++        if (staged.layer == layer) {
++            return static_cast<int32_t>(staged.tensors.size());
++        }
++    }
++    return -1;
++}
++
++int32_t llama_context::staged_tensor_info(
++        int32_t layer, int32_t index, llama_staged_tensor_info * out) const {
++    if (out == nullptr || index < 0) {
++        return -1;
++    }
++    for (const auto & staged : staged_layers) {
++        if (staged.layer != layer) {
++            continue;
++        }
++        if (index >= static_cast<int32_t>(staged.tensors.size())) {
++            return -1;
++        }
++        const ggml_tensor * tensor = staged.tensors[index];
++        std::memset(out, 0, sizeof(*out));
++        std::snprintf(out->name, sizeof(out->name), "%s", tensor->name);
++        out->device_ptr = reinterpret_cast<uint64_t>(tensor->data);
++        out->bytes = ggml_nbytes(tensor);
++        out->layer = layer;
++        return 0;
++    }
++    return -1;
++}
++
++int32_t llama_context::invalidate_graph() {
++    if (!sched) {
++        ++staged_invalidation_failures;
++        return LLAMA_CONTEXT_STAGING_INVALID_STATE;
++    }
++    graph_phase = LLAMA_CONTEXT_GRAPH_INVALIDATING;
++    const int64_t t0_us = ggml_time_us();
++    // Narrow quiescence: waits on each scheduler backend and releases the
++    // execution gate. This is not a device-wide synchronization.
++    synchronize();
++    const int64_t elapsed_us = ggml_time_us() - t0_us;
++    last_quiescence_wait_ns = static_cast<uint64_t>(elapsed_us > 0 ? elapsed_us : 0) * 1000ull;
++    quiescence_wait_ns += last_quiescence_wait_ns;
++
++    // Drops the cached reusable graph results. reset() reinitializes their
++    // ggml context, destroying every graph node and substituted source pointer.
++    gf_res_prev_active = nullptr;
++    for (auto & res : gf_res_prev) {
++        if (res) {
++            res->reset();
++        }
++    }
++
++    // Drops scheduler tensor mappings, copies and split state. The next
++    // split_graph rebuilds them for the new graph and staged selection.
++    ggml_backend_sched_reset(sched.get());
++    ++scheduler_reset_count;
++    ++graph_invalidation_count;
++    staged_graph_invalidated = true;
++    graph_phase = LLAMA_CONTEXT_GRAPH_INVALIDATED;
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::evict_layer_cuda(int32_t layer) {
++    if (layer < 0) {
++        return LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT;
++    }
++    if (!staged_graph_invalidated || has_inflight_execution() ||
++        gf_res_prev_active != nullptr ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_BUILDING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_EXECUTING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING ||
++        graph_phase == LLAMA_CONTEXT_GRAPH_INVALIDATING) {
++        return LLAMA_CONTEXT_STAGING_BUSY;
++    }
++    auto it = std::find_if(staged_layers.begin(), staged_layers.end(),
++            [layer](const llama_staged_layer & staged) { return staged.layer == layer; });
++    if (it == staged_layers.end()) {
++        return LLAMA_CONTEXT_STAGING_NOT_STAGED;
++    }
++    // Recycle the CUDA buffer into the bounded pool (or free it). This is only
++    // reached after invalidation established that no graph or scheduler
++    // mapping can reference these tensors.
++    recycle_staged_layer(*it);
++    staged_layers.erase(it);
++    ++staged_release_count;
++    return LLAMA_CONTEXT_STAGING_OK;
++}
++
++int32_t llama_context::staging_state(llama_staging_state * out) const {
++    if (out == nullptr) {
++        return -1;
++    }
++    std::memset(out, 0, sizeof(*out));
++    out->graph_phase = graph_phase;
++    out->graph_invalidated = staged_graph_invalidated ? 1u : 0u;
++    out->resident_layers = static_cast<uint32_t>(staged_layers.size());
++    out->pending_layers = static_cast<uint32_t>(pending_staged_layers.size());
++    for (const auto & staged : staged_layers) {
++        out->resident_bytes += staged.device_bytes;
++    }
++    for (const auto & staged : pending_staged_layers) {
++        out->pending_bytes += staged.device_bytes;
++    }
++    out->pool_bytes = staged_pool_bytes;
++    out->pool_limit_bytes = staged_pool_limit_bytes;
++    out->pool_buffers = static_cast<uint64_t>(staged_pool.size());
++    out->commit_count = staged_commit_count;
++    out->standby_bytes = staged_standby_bytes;
++    out->standby_limit_bytes = staged_standby_limit_bytes;
++    out->standby_layers = static_cast<uint64_t>(standby_staged_layers.size());
++    out->standby_hits = staged_standby_hits;
++    out->allocation_count = staged_allocation_count;
++    out->release_count = staged_release_count;
++    out->reuse_count = staged_reuse_count;
++    out->staging_failures = staged_staging_failures;
++    out->graph_invalidation_count = graph_invalidation_count;
++    out->graph_rebuild_count = graph_rebuild_count;
++    out->scheduler_reset_count = scheduler_reset_count;
++    out->graph_build_ns = graph_build_ns;
++    out->last_graph_build_ns = last_graph_build_ns;
++    out->invalidation_failures = staged_invalidation_failures;
++    out->quiescence_wait_ns = quiescence_wait_ns;
++    out->last_quiescence_wait_ns = last_quiescence_wait_ns;
++    out->eviction_supported = 1;
++    out->allocation_reuse_supported = 1;
++    out->transfer_compute_overlap_supported = 0;
++    return 0;
++}
++
++int32_t llama_context::staged_layer_count() const {
++    return static_cast<int32_t>(staged_layers.size());
++}
++
++int32_t llama_context::staged_layer_at(int32_t index, llama_staged_layer_info * out) const {
++    if (out == nullptr || index < 0 || index >= static_cast<int32_t>(staged_layers.size())) {
++        return -1;
++    }
++    const llama_staged_layer & staged = staged_layers[index];
++    std::memset(out, 0, sizeof(*out));
++    out->layer = staged.layer;
++    out->tensor_count = static_cast<int32_t>(staged.tensors.size());
++    out->device_bytes = staged.device_bytes;
++    out->graph_substitutions = staged.graph_substitutions;
++    return 0;
++}
++
++void llama_context::apply_staged_layers(ggml_cgraph * gf) {
++    if (gf == nullptr || staged_layers.empty()) {
++        return;
++    }
++    for (auto & staged : staged_layers) {
++        for (int32_t i = 0; i < ggml_graph_n_nodes(gf); ++i) {
++            ggml_tensor * node = ggml_graph_node(gf, i);
++            if (node == nullptr) {
++                continue;
++            }
++            for (int32_t s = 0; s < GGML_MAX_SRC; ++s) {
++                ggml_tensor * source = node->src[s];
++                if (source == nullptr) {
++                    continue;
++                }
++                auto it = staged.by_name.find(source->name);
++                if (it != staged.by_name.end()) {
++                    node->src[s] = it->second;
++                    staged.graph_substitutions++;
++                }
++            }
++        }
++    }
++}
++
+ llama_memory_breakdown llama_context::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> ret;
+     for (const auto & [buft, size] : model.memory_breakdown()) {
+@@ -4406,6 +5570,236 @@ void llama_opt_epoch(
+ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * ctx) {
+     return ctx->memory_breakdown();
+ }
++int32_t llama_context_layer_staging_bytes(
++        const struct llama_context * ctx, int32_t layer, uint64_t * out_bytes) {
++    return ctx == nullptr ? -1 : ctx->staged_layer_bytes(layer, out_bytes);
++}
++
++int32_t llama_context_stage_layer_cuda(struct llama_context * ctx, int32_t layer) {
++    return ctx == nullptr ? -1 : ctx->stage_layer_cuda(layer);
++}
++
++int32_t llama_context_staged_layer_info(
++        const struct llama_context * ctx, int32_t layer,
++        struct llama_staged_layer_info * out) {
++    return ctx == nullptr ? -1 : ctx->staged_layer_info(layer, out);
++}
++
++int32_t llama_context_staged_tensor_count(const struct llama_context * ctx, int32_t layer) {
++    return ctx == nullptr ? -1 : ctx->staged_tensor_count(layer);
++}
++
++int32_t llama_context_staged_tensor_info(
++        const struct llama_context * ctx, int32_t layer, int32_t index,
++        struct llama_staged_tensor_info * out) {
++    return ctx == nullptr ? -1 : ctx->staged_tensor_info(layer, index, out);
++}
++
++int32_t llama_context_invalidate_graph(struct llama_context * ctx) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT : ctx->invalidate_graph();
++}
++
++int32_t llama_context_evict_layer_cuda(struct llama_context * ctx, int32_t layer) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT : ctx->evict_layer_cuda(layer);
++}
++
++int32_t llama_context_staging_state(
++        const struct llama_context * ctx,
++        struct llama_staging_state * out) {
++    return ctx == nullptr ? -1 : ctx->staging_state(out);
++}
++
++int32_t llama_context_staged_layer_count(const struct llama_context * ctx) {
++    return ctx == nullptr ? -1 : ctx->staged_layer_count();
++}
++
++int32_t llama_context_staged_layer_at(
++        const struct llama_context * ctx, int32_t index,
++        struct llama_staged_layer_info * out) {
++    return ctx == nullptr ? -1 : ctx->staged_layer_at(index, out);
++}
++
++int32_t llama_context_stage_layer_pending_cuda(struct llama_context * ctx, int32_t layer) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT
++                          : ctx->stage_layer_pending_cuda(layer);
++}
++
++int32_t llama_context_pending_layer_info(
++        const struct llama_context * ctx, int32_t layer,
++        struct llama_staged_layer_info * out) {
++    return ctx == nullptr ? -1 : ctx->pending_layer_info(layer, out);
++}
++
++int32_t llama_context_pending_tensor_count(const struct llama_context * ctx, int32_t layer) {
++    return ctx == nullptr ? -1 : ctx->pending_tensor_count(layer);
++}
++
++int32_t llama_context_pending_tensor_info(
++        const struct llama_context * ctx, int32_t layer, int32_t index,
++        struct llama_staged_tensor_info * out) {
++    return ctx == nullptr ? -1 : ctx->pending_tensor_info(layer, index, out);
++}
++
++int32_t llama_context_commit_pending_cuda(struct llama_context * ctx) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT
++                          : ctx->commit_pending_cuda();
++}
++
++int32_t llama_context_commit_pending_delta_cuda(
++        struct llama_context * ctx,
++        const int32_t * remove_layers, size_t n_remove) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT
++                          : ctx->commit_pending_delta_cuda(remove_layers, n_remove);
++}
++
++int32_t llama_context_discard_pending_cuda(struct llama_context * ctx) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT
++                          : ctx->discard_pending_cuda();
++}
++
++int32_t llama_context_set_staging_standby_limit(struct llama_context * ctx, uint64_t bytes) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT
++                          : ctx->set_staging_standby_limit(bytes);
++}
++
++int32_t llama_context_standby_layer_count(const struct llama_context * ctx) {
++    return ctx == nullptr ? -1 : ctx->standby_layer_count();
++}
++
++int32_t llama_context_standby_layer_at(
++        const struct llama_context * ctx, int32_t index,
++        struct llama_staged_layer_info * out) {
++    return ctx == nullptr ? -1 : ctx->standby_layer_at(index, out);
++}
++
++int32_t llama_context_set_staging_pool_limit(struct llama_context * ctx, uint64_t bytes) {
++    return ctx == nullptr ? LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT
++                          : ctx->set_staging_pool_limit(bytes);
++}
++
++
++int32_t llama_context_memory_breakdown_count(const struct llama_context * ctx) {
++    if (ctx == nullptr) {
++        return -1;
++    }
++    const llama_memory_breakdown breakdown = ctx->memory_breakdown();
++    return static_cast<int32_t>(breakdown.size());
++}
++
++int32_t llama_context_memory_breakdown_entry(
++        const struct llama_context * ctx, int32_t index,
++        struct llama_buffer_memory_info * out) {
++    if (ctx == nullptr || out == nullptr || index < 0) {
++        return -1;
++    }
++    const llama_memory_breakdown breakdown = ctx->memory_breakdown();
++    if (index >= static_cast<int32_t>(breakdown.size())) {
++        return -1;
++    }
++    auto it = breakdown.begin();
++    std::advance(it, index);
++    const ggml_backend_buffer_type_t buft = it->first;
++    const llama_memory_breakdown_data & data = it->second;
++
++    const char * buffer_name = ggml_backend_buft_name(buft);
++    const ggml_backend_dev_t device = ggml_backend_buft_get_device(buft);
++    const char * device_name = device == nullptr ? "" : ggml_backend_dev_name(device);
++    std::snprintf(out->buffer_type, sizeof(out->buffer_type), "%s",
++            buffer_name == nullptr ? "" : buffer_name);
++    std::snprintf(out->device_name, sizeof(out->device_name), "%s",
++            device_name == nullptr ? "" : device_name);
++    out->model_bytes   = data.model;
++    out->context_bytes = data.context;
++    out->compute_bytes = data.compute;
++    return 0;
++}
++
++int32_t llama_context_set_node_dispatch_observer(
++        llama_context * ctx,
++        llama_node_dispatch_callback callback,
++        void * user_data) {
++    if (ctx == nullptr) {
++        return -1;
++    }
++    return ctx->set_node_dispatch_observer(callback, user_data);
++}
++
++int32_t llama_context_lifetime_state(const llama_context * ctx, struct llama_context_lifetime_state * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return -1;
++    }
++    *out = {};
++    out->context_id = ctx->get_context_id();
++    out->execution_generation = ctx->get_execution_generation();
++    out->inflight = ctx->has_inflight_execution() ? 1 : 0;
++    out->synchronized = out->inflight ? 0 : 1;
++    return 0;
++}
++
++#define LLAMA_CONTEXT_EXPERT_FFI_TRY(expr) \
++    try { \
++        return (expr); \
++    } catch (const std::bad_alloc &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (const std::length_error &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (...) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT; \
++    }
++
++int32_t llama_context_set_expert_demand_observer(
++        struct llama_context * ctx,
++        const struct llama_expert_demand_observer * observer) {
++    if (ctx == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->set_expert_demand_observer(observer))
++}
++
++int32_t llama_context_expert_lifecycle_state(
++        const struct llama_context * ctx,
++        struct llama_context_expert_lifecycle_state * out) {
++    if (ctx == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->expert_lifecycle_state(out))
++}
++
++int32_t llama_context_bind_expert_slices(
++        struct llama_context * ctx,
++        const struct llama_expert_slice_binding * bindings,
++        size_t n_bindings,
++        uint64_t expected_generation,
++        struct llama_expert_bind_result * out) {
++    if (ctx == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->bind_expert_slices(bindings, n_bindings, expected_generation, out))
++}
++
++int32_t llama_context_unbind_expert_slices(
++        struct llama_context * ctx,
++        const struct llama_expert_slice_ref * refs,
++        size_t n_refs,
++        uint64_t expected_generation,
++        struct llama_expert_bind_result * out) {
++    if (ctx == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->unbind_expert_slices(refs, n_refs, expected_generation, out))
++}
++
++int32_t llama_context_unbind_all_experts(
++        struct llama_context * ctx,
++        uint64_t expected_generation,
++        struct llama_expert_bind_result * out) {
++    if (ctx == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->unbind_all_experts(expected_generation, out))
++}
++
++#undef LLAMA_CONTEXT_EXPERT_FFI_TRY
+ 
+ llama_context * llama_get_ctx_other(struct llama_context * ctx) {
+     return ctx->get_cparams().ctx_other;
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 77ef92f..6fd22ee 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -13,6 +13,7 @@
+ 
+ #include <array>
+ #include <map>
++#include <shared_mutex>
+ #include <vector>
+ 
+ struct llama_model;
+@@ -40,6 +41,22 @@ struct llama_memory_buffer {
+ 
+ using llama_memory_buffers = std::map<ggml_backend_buffer_type_t, llama_memory_buffer>;
+ 
++struct llama_staged_layer {
++    int32_t layer = -1;
++    ggml_context_ptr ctx;
++    ggml_backend_buffer_ptr buf;
++    std::vector<ggml_tensor *> tensors;
++    std::map<std::string, ggml_tensor *> by_name;
++    size_t device_bytes = 0;
++    uint64_t graph_substitutions = 0;
++    bool promoted_from_standby = false;
++};
++
++struct llama_staged_pool_slot {
++    ggml_backend_buffer_ptr buf;
++    size_t capacity = 0;
++};
++
+ struct llama_context {
+     // init scheduler and compute buffers, reserve worst-case graphs
+     llama_context(
+@@ -69,6 +86,22 @@ struct llama_context {
+     uint32_t n_ubatch()  const;
+     uint32_t n_seq_max() const;
+ 
++    // Native lifetime facts. These do not imply future-reuse safety.
++    int32_t set_node_dispatch_observer(llama_node_dispatch_callback callback, void * user_data);
++    uint64_t get_context_id() const;
++    uint64_t get_execution_generation() const;
++    bool has_inflight_execution() const;
++
++    // Static expert binding and pre-layer actual-expert demand boundary.
++    int32_t set_expert_demand_observer(const llama_expert_demand_observer * observer);
++    int32_t expert_lifecycle_state(struct llama_context_expert_lifecycle_state * out) const;
++    int32_t bind_expert_slices(const llama_expert_slice_binding * bindings, size_t n_bindings,
++            uint64_t expected_generation, llama_expert_bind_result * out);
++    int32_t unbind_expert_slices(const llama_expert_slice_ref * refs, size_t n_refs,
++            uint64_t expected_generation, llama_expert_bind_result * out);
++    int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
++    bool expert_eval_callback(ggml_tensor * node, bool ask);
++
+     uint32_t n_threads()       const;
+     uint32_t n_threads_batch() const;
+ 
+@@ -190,6 +223,33 @@ struct llama_context {
+ 
+     llama_memory_breakdown memory_breakdown() const;
+ 
++    // Independent layer storage for the graph-integration prototype.
++    int32_t stage_layer_cuda(int32_t layer);
++    int32_t staged_layer_bytes(int32_t layer, uint64_t * out) const;
++    int32_t staged_layer_info(int32_t layer, llama_staged_layer_info * out) const;
++    int32_t staged_tensor_count(int32_t layer) const;
++    int32_t staged_tensor_info(int32_t layer, int32_t index, llama_staged_tensor_info * out) const;
++
++    // Explicit graph/scheduler invalidation and dynamic staged-source mutation.
++    int32_t invalidate_graph();
++    int32_t evict_layer_cuda(int32_t layer);
++    int32_t staging_state(llama_staging_state * out) const;
++    int32_t staged_layer_count() const;
++    int32_t staged_layer_at(int32_t index, llama_staged_layer_info * out) const;
++
++    // Pending slot, allocation pool and commit.
++    int32_t stage_layer_pending_cuda(int32_t layer);
++    int32_t pending_layer_info(int32_t layer, llama_staged_layer_info * out) const;
++    int32_t pending_tensor_count(int32_t layer) const;
++    int32_t pending_tensor_info(int32_t layer, int32_t index, llama_staged_tensor_info * out) const;
++    int32_t commit_pending_cuda();
++    int32_t commit_pending_delta_cuda(const int32_t * remove_layers, size_t n_remove);
++    int32_t discard_pending_cuda();
++    int32_t set_staging_pool_limit(uint64_t bytes);
++    int32_t set_staging_standby_limit(uint64_t bytes);
++    int32_t standby_layer_count() const;
++    int32_t standby_layer_at(int32_t index, llama_staged_layer_info * out) const;
++
+     //
+     // training
+     //
+@@ -269,6 +329,14 @@ private:
+     // that differs from the layer it belongs to (usually due to missing backend support)
+     void resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs);
+ 
++    void install_eval_callback();
++    bool handle_expert_demand_node(ggml_tensor * node, int32_t layer);
++    bool handle_expert_release_node(int32_t layer);
++    void cancel_active_expert_windows(uint32_t outcome);
++    int32_t mutate_expert_bindings(bool bind, const llama_expert_slice_binding * bindings,
++            size_t n_bindings, const llama_expert_slice_ref * refs, size_t n_refs,
++            bool unbind_all, uint64_t expected_generation, llama_expert_bind_result * out);
++
+     // TODO: read/write lora adapters and cvec
+     size_t state_write_data(llama_io_write_i & io);
+     size_t state_read_data (llama_io_read_i  & io);
+@@ -352,6 +420,40 @@ private:
+     ggml_backend_t backend_cpu = nullptr;
+     std::vector<ggml_backend_ptr> backends;
+ 
++    std::vector<llama_staged_layer> staged_layers;
++    std::vector<llama_staged_layer> pending_staged_layers;
++    std::vector<llama_staged_layer> standby_staged_layers;
++    uint64_t staged_standby_bytes = 0;
++    uint64_t staged_standby_limit_bytes = 0;
++    uint64_t staged_standby_hits = 0;
++    std::vector<llama_staged_pool_slot> staged_pool;
++    uint64_t staged_pool_bytes = 0;
++    uint64_t staged_pool_limit_bytes = 0;
++    uint64_t staged_commit_count = 0;
++    int32_t stage_layer_into(std::vector<llama_staged_layer> & target, int32_t layer, bool pending);
++    void recycle_staged_layer(llama_staged_layer & staged);
++    void retire_staged_layer(llama_staged_layer & staged);
++    void trim_staged_pool();
++    void trim_staged_standby();
++    void apply_staged_layers(ggml_cgraph * gf);
++
++    // Graph lifecycle and staged-source ownership facts. staged_graph_invalidated
++    // is true only when no cached reusable graph can consume the staged sources.
++    uint32_t graph_phase = LLAMA_CONTEXT_GRAPH_IDLE;
++    bool staged_graph_invalidated = true;
++    uint64_t staged_allocation_count = 0;
++    uint64_t staged_release_count = 0;
++    uint64_t staged_reuse_count = 0;
++    uint64_t staged_staging_failures = 0;
++    uint64_t graph_invalidation_count = 0;
++    uint64_t graph_rebuild_count = 0;
++    uint64_t scheduler_reset_count = 0;
++    uint64_t staged_invalidation_failures = 0;
++    uint64_t quiescence_wait_ns = 0;
++    uint64_t last_quiescence_wait_ns = 0;
++    uint64_t graph_build_ns = 0;
++    uint64_t last_graph_build_ns = 0;
++
+     // training
+     ggml_opt_context_t opt_ctx = nullptr;
+ 
+@@ -385,6 +487,32 @@ private:
+     // env: LLAMA_GRAPH_REUSE_DISABLE
+     bool graph_reuse_disable = false;
+ 
++    // Model-scoped lifetime identity and execution gate. The shared lock is
++    // held from asynchronous graph submission until synchronize() observes
++    // completion; page release takes the exclusive side with try_to_lock.
++    uint64_t context_id = 0;
++    uint64_t execution_generation = 0;
++    std::shared_lock<std::shared_mutex> execution_lock;
++
++    struct active_expert_window {
++        int32_t layer = -1;
++        uint64_t window_id = 0;
++        uint64_t generation = 0;
++    };
++
++    llama_expert_demand_observer expert_observer = {};
++    bool expert_observer_installed = false;
++    bool expert_in_callback = false;
++    std::vector<active_expert_window> active_expert_windows;
++    uint64_t expert_demand_windows = 0;
++    uint64_t expert_completed_windows = 0;
++    uint64_t expert_failed_windows = 0;
++    uint64_t expert_cancelled_windows = 0;
++    uint64_t expert_aborted_executions = 0;
++    int32_t expert_last_layer = -1;
++    int32_t expert_last_status = 0;
++    uint64_t expert_last_window_id = 0;
++
+     // perf
+     mutable int64_t t_start_us  = 0;
+     mutable int64_t t_load_us   = 0;

@@ -1,0 +1,647 @@
+diff --git a/include/llama.h b/include/llama.h
+index 31bbf8b..4d0c6d5 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -210,6 +210,7 @@ extern "C" {
+         LLAMA_LOAD_MODE_MLOCK      =  2, // force system to keep model in RAM rather than swapping or compressing
+         LLAMA_LOAD_MODE_MMAP_MLOCK =  3, // mmap + force system to keep model in RAM rather than swapping or compressing
+         LLAMA_LOAD_MODE_DIRECT_IO  =  4, // use direct I/O if available
++        LLAMA_LOAD_MODE_MMAP_NO_PREFETCH = 5, // mmap without prefaulting the whole file
+     };
+ 
+     LLAMA_API const char * llama_load_mode_name(enum llama_load_mode load_mode);
+@@ -541,6 +542,178 @@ extern "C" {
+ 
+     LLAMA_API void llama_model_free(struct llama_model * model);
+ 
++    // Advise the OS to reclaim resident pages from the model's file-backed mappings.
++    // Linux uses madvise(MADV_DONTNEED); other platforms return ENOTSUP.
++    // Returns 0 on success, a positive errno on failure, or -1 for a NULL model.
++    // EBUSY means a context still has asynchronous compute in flight. The
++    // call does not block waiting for inference. Does not unmap memory or
++    // invalidate tensor pointers; logical model ownership continues until
++    // llama_model_free.
++    LLAMA_API int32_t llama_model_release_pages(struct llama_model * model);
++
++    // Process-local model identity. Stable only for this loaded model
++    // instance; never a pointer and never reused after model destruction.
++    struct llama_model_lifetime_state {
++        uint64_t instance_id;
++        uint64_t active_contexts;
++        uint64_t inflight_contexts;
++        // Non-zero only if a non-blocking exclusive quiescence check
++        // succeeded at the instant of the call.
++        uint32_t quiescent;
++        uint32_t reserved;
++    };
++
++    // Version of the residency/ownership contract implemented by this native
++    // build. Increment only for incompatible semantic changes.
++    LLAMA_API uint32_t llama_model_residency_contract_version(void);
++    LLAMA_API uint64_t llama_model_instance_id(const struct llama_model * model);
++    LLAMA_API int32_t llama_model_lifetime_state(
++            const struct llama_model * model,
++            struct llama_model_lifetime_state * out);
++
++    // Per-context lifetime state. execution_generation increments when a
++    // graph is submitted; the context is synchronized only when no async
++    // graph work remains. These are diagnostic facts, not a promise that a
++    // model weight will never be used by a future token.
++    struct llama_context_lifetime_state {
++        uint64_t context_id;
++        uint64_t execution_generation;
++        uint32_t inflight;
++        uint32_t synchronized;
++    };
++
++    LLAMA_API int32_t llama_context_lifetime_state(
++            const struct llama_context * ctx,
++            struct llama_context_lifetime_state * out);
++
++    // Optional CPU-only node-dispatch observation. The callback is invoked
++    // once per dispatched CPU graph node, before workers enter the kernel.
++    // It is diagnostic: it is not proof of a tensor read, page fault, I/O,
++    // completion, or release safety. Passing a NULL callback removes it.
++    typedef void (*llama_node_dispatch_callback)(
++            struct ggml_tensor * node,
++            int32_t node_index,
++            int32_t node_count,
++            int32_t n_threads,
++            void * user_data);
++
++    LLAMA_API int32_t llama_context_set_node_dispatch_observer(
++            struct llama_context * ctx,
++            llama_node_dispatch_callback callback,
++            void * user_data);
++
++    // Tensor-to-mapping metadata for one model. `name` is owned by the model
++    // and remains valid until llama_model_free. `file_backed` means the tensor
++    // data lies wholly inside one currently mapped fragment. Offsets and page
++    // bounds are relative to that mapping.
++    struct llama_tensor_mapping {
++        const char * name;
++        int32_t      file_backed;
++        int32_t      mapping_index;
++        uint64_t     mapping_size;
++        uint64_t     offset;
++        uint64_t     size;
++        uint64_t     page_size;
++        uint64_t     page_start;
++        uint64_t     page_end;
++        // Stable within this loaded model. The generation changes when a new
++        // model instance/mapping set is created.
++        uint64_t     mapping_id;
++        uint64_t     mapping_generation;
++        // Borrowed for the model lifetime; never a pointer to loader state.
++        const char * file_path;
++        uint64_t     file_size;
++    };
++
++    struct llama_page_sample_result {
++        uint64_t requested_pages;
++        uint64_t sampled_pages;
++        uint64_t resident_pages;
++        uint64_t nonresident_pages;
++        uint64_t unknown_pages;
++        // Pages whose native observation failed (for example mincore()
++        // returned an error for the containing chunk). Distinct from unknown.
++        uint64_t failed_pages;
++        uint64_t page_size;
++        uint64_t max_pages;
++        uint64_t mapping_id;
++        uint64_t mapping_generation;
++        uint64_t mapping_size;
++        uint64_t tensor_offset;
++        uint64_t tensor_size;
++        uint64_t page_start;
++        uint64_t page_end;
++        // Optional caller-provided per-page output. page_states[i] is 1 for
++        // resident, 0 for nonresident, 2 for unknown. page_offsets[i] is the
++        // byte offset within the mapping. Capacity is in pages; the native
++        // call never writes beyond it.
++        uint8_t * page_states;
++        uint64_t * page_offsets;
++        uint64_t state_capacity;
++        uint64_t states_written;
++        uint32_t truncated;
++        uint32_t error;
++    };
++
++    struct llama_model_page_release_result {
++        uint64_t released_bytes;
++        uint64_t skipped_shared_bytes;
++        uint64_t non_file_backed_tensors;
++        uint64_t selected_tensors;
++    };
++
++    LLAMA_API int32_t llama_model_tensor_mapping_count(const struct llama_model * model);
++    LLAMA_API int32_t llama_model_tensor_mapping(
++            const struct llama_model * model, int32_t index,
++            struct llama_tensor_mapping * out);
++
++    // Release pages for selected tensor indices. Pages shared with unselected
++    // file-backed tensors are skipped conservatively. Returns 0, a positive
++    // errno, or -1 for invalid input. EBUSY means asynchronous context work
++    // is still in flight; the call does not block. On non-Linux platforms this
++    // returns ENOTSUP. Does not unmap or invalidate tensor pointers.
++    LLAMA_API int32_t llama_model_release_tensor_pages(
++            struct llama_model * model, const int32_t * indices, size_t n_indices,
++            struct llama_model_page_release_result * out);
++
++    // Best-effort Linux MADV_WILLNEED for selected tensor pages. Returns 0,
++    // a positive errno, or -1 for invalid input. Other platforms return
++    // ENOTSUP. This is a hint, not a synchronous read or residency guarantee.
++    // It may run concurrently with active inference because it never removes
++    // pages, but it serializes against a page-release gate.
++    LLAMA_API int32_t llama_model_prefetch_tensor_pages(
++            struct llama_model * model, const int32_t * indices, size_t n_indices,
++            uint64_t * out_requested_bytes);
++
++    // Sample residency for one named, file-backed tensor. Linux uses mincore;
++    // other platforms return ENOTSUP. The generation must match the live model
++    // instance or the result is rejected. max_pages is clamped to 4096.
++    LLAMA_API int32_t llama_model_sample_tensor_pages(
++            const struct llama_model * model,
++            const char * name,
++            uint64_t expected_generation,
++            uint64_t max_pages,
++            struct llama_page_sample_result * out);
++
++    // Sample a page range within one validated model mapping. mapping_id is
++    // the value returned by llama_model_tensor_mapping(); expected_generation
++    // must match the live model instance. Linux-only, bounded, read-only.
++    LLAMA_API int32_t llama_model_sample_mapping_pages(
++            const struct llama_model * model,
++            uint64_t mapping_id,
++            uint64_t expected_generation,
++            uint64_t page_start,
++            uint64_t page_end,
++            uint64_t max_pages,
++            struct llama_page_sample_result * out);
++
++    // Read-only graph-node helpers for diagnostics/tracing.
++    LLAMA_API const char * llama_tensor_op_name(const struct ggml_tensor * tensor);
++    LLAMA_API int32_t llama_tensor_src_count(const struct ggml_tensor * tensor);
++    LLAMA_API const char * llama_tensor_src_name(const struct ggml_tensor * tensor, int32_t index);
++    // Transient numeric trace identity; not a durable pointer contract.
++    LLAMA_API uint64_t llama_tensor_src_id(const struct ggml_tensor * tensor, int32_t index);
++
+     LLAMA_API struct llama_context * llama_init_from_model(
+                      struct llama_model * model,
+             struct llama_context_params   params);
+@@ -594,6 +767,455 @@ extern "C" {
+     LLAMA_API int32_t llama_model_n_embd_out   (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_layer      (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
++
++    // Read-only effective placement. These report the devices selected after
++    // model load; they do not prove that a device was allocated or is in use.
++    // Returns -1 for a null/invalid model or layer index.
++    // llama_model_effective_gpu_layers counts transformer layers plus the
++    // output layer that were assigned to a non-CPU device.
++    LLAMA_API int32_t llama_model_effective_gpu_layers(const struct llama_model * model);
++    // Returns the ggml_backend_dev_type value for layer `il`, or -1.
++    LLAMA_API int32_t llama_model_layer_device_type(const struct llama_model * model, int32_t il);
++    // Returns the ggml_backend_dev_type value for the output layer, or -1.
++    LLAMA_API int32_t llama_model_output_device_type(const struct llama_model * model);
++
++    // Read-only context memory breakdown. The pinned native implementation
++    // already maintains model/context/compute byte totals per backend buffer
++    // type. This C bridge copies names and sizes; no native pointer or C++
++    // container escapes. Entries are stable for one call sequence but the
++    // ordering is an implementation detail. `model_bytes` is model allocation,
++    // `context_bytes` is KV/context allocation, and `compute_bytes` is the
++    // temporary scheduler/graph allocation. They are disjoint within one
++    // entry and must not be added across buffer types without accounting for
++    // device and buffer-type overlap rules.
++    struct llama_buffer_memory_info {
++        char   buffer_type[128];
++        char   device_name[128];
++        size_t model_bytes;
++        size_t context_bytes;
++        size_t compute_bytes;
++    };
++
++    LLAMA_API int32_t llama_context_memory_breakdown_count(const struct llama_context * ctx);
++    LLAMA_API int32_t llama_context_memory_breakdown_entry(
++            const struct llama_context * ctx, int32_t index,
++            struct llama_buffer_memory_info * out);
++
++    // Model-only breakdown (context/compute fields are zero). Used for
++    // load-only observations before a context exists.
++    LLAMA_API int32_t llama_model_memory_breakdown_count(const struct llama_model * model);
++    LLAMA_API int32_t llama_model_memory_breakdown_entry(
++            const struct llama_model * model, int32_t index,
++            struct llama_buffer_memory_info * out);
++
++    // Read-only tensor-to-buffer ownership. Names and sizes are copied; no
++    // native pointer escapes. buffer_index is a stable index for this model's
++    // first-seen buffer order and identifies tensors sharing one allocation.
++    // layer is parsed from a "blk.N." name prefix, or -1.
++    // tensor_offset is UINT64_MAX when the native buffer base/data is null.
++    struct llama_tensor_storage_info {
++        char     name[160];
++        char     buffer_type[128];
++        char     device_name[128];
++        char     type_name[32];
++        int32_t  layer;
++        int32_t  buffer_index;
++        uint8_t  is_host;
++        uint8_t  file_backed;
++        uint64_t tensor_bytes;
++        uint64_t tensor_offset;
++        uint64_t buffer_bytes;
++    };
++
++    LLAMA_API int32_t llama_model_tensor_storage_count(const struct llama_model * model);
++    LLAMA_API int32_t llama_model_tensor_storage_entry(
++            const struct llama_model * model, int32_t index,
++            struct llama_tensor_storage_info * out);
++
++    // Read-only bounded tensor byte copy. Copies from the tensor's current
++    // backend storage (mapped file, host, or device) into caller memory.
++    // Must be called only while the model/context is quiescent. Returns 0,
++    // or -1 for an invalid name/range or native failure.
++    LLAMA_API int32_t llama_model_tensor_get_bytes(
++            const struct llama_model * model, const char * name,
++            uint64_t offset, void * out, size_t size);
++
++    // Static MoE expert inspection and host-slab binding.
++    //
++    // Routed expert tensors are 3D host weight tensors (ne[2] == n_expert);
++    // each expert slice is one contiguous nb[2]-byte block in the tensor's
++    // original file/CPU layout. Shared expert tensors (dense *_shexp weights)
++    // are reported separately and are never treated as routed demand.
++    //
++    // Binding validates every requested slice before changing any state and
++    // copies the bytes into a model-owned aligned host slab. The CPU MUL_MAT_ID
++    // kernels consume the bound slice instead of the original model mapping.
++    // The original tensor/mapping stays allocated and valid; unbinding (or
++    // failure) restores the original pointer. The slab is bounded by the
++    // selected slices only (not the full tensor). Device/VRAM binding is not
++    // supported by this revision and is rejected explicitly.
++    enum llama_expert_tensor_kind {
++        LLAMA_EXPERT_TENSOR_OTHER  = 0,
++        LLAMA_EXPERT_TENSOR_ROUTED = 1,
++        LLAMA_EXPERT_TENSOR_SHARED = 2,
++    };
++
++    enum llama_expert_binding_placement {
++        LLAMA_EXPERT_PLACEMENT_MODEL_STORAGE    = 0,
++        LLAMA_EXPERT_PLACEMENT_HOST_BOUND_SLAB  = 1,
++    };
++
++    enum llama_expert_error {
++        LLAMA_EXPERT_OK                      =  0,
++        LLAMA_EXPERT_ERR_INVALID_ARGUMENT    = -1,
++        LLAMA_EXPERT_ERR_NOT_MOE             = -2,
++        LLAMA_EXPERT_ERR_UNKNOWN_TENSOR      = -3,
++        LLAMA_EXPERT_ERR_NOT_ROUTED          = -4,
++        LLAMA_EXPERT_ERR_EXPERT_RANGE        = -5,
++        LLAMA_EXPERT_ERR_SIZE_MISMATCH       = -6,
++        LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT  = -7,
++        LLAMA_EXPERT_ERR_BUSY                = -8,
++        LLAMA_EXPERT_ERR_ALLOCATION          = -9,
++        LLAMA_EXPERT_ERR_DUPLICATE           = -10,
++        LLAMA_EXPERT_ERR_NOT_BOUND           = -11,
++        LLAMA_EXPERT_ERR_CALLBACK            = -12,
++        LLAMA_EXPERT_ERR_ABORTED             = -13,
++        LLAMA_EXPERT_ERR_STALE_GENERATION    = -14,
++        LLAMA_EXPERT_ERR_UNSUPPORTED_BACKEND = -15,
++    };
++
++    enum llama_expert_window_outcome {
++        LLAMA_EXPERT_WINDOW_COMPLETED = 0,
++        LLAMA_EXPERT_WINDOW_CANCELLED = 1,
++    };
++
++    struct llama_model_expert_info {
++        int32_t  is_moe;
++        int32_t  n_expert;
++        int32_t  n_expert_used;
++        int32_t  n_layer;
++        int32_t  routed_tensor_count;
++        int32_t  shared_tensor_count;
++        uint64_t binding_generation;
++        uint32_t observer_contract_version;
++        uint32_t reserved;
++    };
++
++    struct llama_model_tensor_expert_desc {
++        char     name[160];
++        int32_t  layer;
++        int32_t  kind;
++        int32_t  tensor_type;
++        int32_t  n_expert;
++        int64_t  ne[4];
++        uint64_t nb[4];
++        uint64_t slice_bytes;
++        uint64_t tensor_bytes;
++        uint32_t host_buffer;
++        uint32_t repacked;
++        uint32_t contiguous;
++        uint32_t bindable;
++    };
++
++    struct llama_expert_slice_binding {
++        const char * tensor_name;
++        int32_t      expert;
++        int32_t      reserved;
++        const void * data;
++        size_t       size;
++    };
++
++    struct llama_expert_slice_ref {
++        const char * tensor_name;
++        int32_t      expert;
++        int32_t      reserved;
++    };
++
++    struct llama_expert_bind_result {
++        uint64_t binding_generation;
++        uint64_t copied_bytes;
++        uint64_t released_bytes;
++        uint32_t bound_count;
++        uint32_t replaced_count;
++        uint32_t removed_count;
++        uint32_t reserved;
++    };
++
++    struct llama_expert_binding_info {
++        char     tensor_name[160];
++        int32_t  layer;
++        int32_t  expert;
++        uint64_t bytes;
++        uint64_t binding_generation;
++        uint64_t consume_count;
++        uint32_t bound;
++        uint32_t effective_placement;
++    };
++
++    LLAMA_API uint32_t llama_model_expert_contract_version(void);
++    LLAMA_API int32_t llama_model_expert_info(
++            const struct llama_model * model,
++            struct llama_model_expert_info * out);
++    LLAMA_API int32_t llama_model_expert_tensor_count(
++            const struct llama_model * model);
++    LLAMA_API int32_t llama_model_expert_tensor_desc(
++            const struct llama_model * model, int32_t index,
++            struct llama_model_tensor_expert_desc * out);
++    LLAMA_API int32_t llama_model_expert_binding_count(
++            const struct llama_model * model);
++    LLAMA_API int32_t llama_model_expert_binding_info(
++            const struct llama_model * model, int32_t index,
++            struct llama_expert_binding_info * out);
++    // Returns 0 when the (tensor, expert) slice is bound; -11 when not bound;
++    // -1 for invalid input.
++    LLAMA_API int32_t llama_model_expert_binding_query(
++            const struct llama_model * model, const char * tensor_name,
++            int32_t expert, struct llama_expert_binding_info * out);
++
++    // Optional pre-layer actual-expert demand observer. `on_demand` is called
++    // after the layer's top-k node has completed (synchronized), before any
++    // MoE expert weight node for that layer executes, with the actual selected
++    // expert ids read from the top-k tensor. `selected_experts` is token-major
++    // [n_tokens][n_expert_used]; `unique_experts` is sorted/deduplicated.
++    // Returning non-zero aborts the decode cleanly. `on_release` is called
++    // after the layer's routed expert output node has completed (outcome
++    // COMPLETED), or when an aborted execution/context teardown cancels an
++    // active window (outcome CANCELLED). The returned window id is passed back
++    // unchanged. Callbacks must not re-enter decode/context mutation; binding
++    // calls are permitted only from inside the demand callback.
++    typedef int32_t (*llama_expert_demand_callback)(
++            void * user_data,
++            int32_t layer,
++            const int32_t * selected_experts,
++            int32_t n_selected,
++            int32_t n_expert_used,
++            const int32_t * unique_experts,
++            int32_t n_unique,
++            int32_t n_tokens,
++            uint64_t execution_generation,
++            uint64_t * out_window_id);
++
++    typedef int32_t (*llama_expert_release_callback)(
++            void * user_data,
++            int32_t layer,
++            uint64_t window_id,
++            uint32_t outcome,
++            uint64_t execution_generation);
++
++    struct llama_expert_demand_observer {
++        llama_expert_demand_callback   on_demand;
++        llama_expert_release_callback  on_release;
++        void * user_data;
++        uint32_t reserved;
++    };
++
++    LLAMA_API int32_t llama_context_set_expert_demand_observer(
++            struct llama_context * ctx,
++            const struct llama_expert_demand_observer * observer);
++
++    struct llama_context_expert_lifecycle_state {
++        uint32_t observer_installed;
++        uint32_t active_windows;
++        uint64_t context_id;
++        uint64_t execution_generation;
++        uint64_t demand_windows;
++        uint64_t completed_windows;
++        uint64_t failed_windows;
++        uint64_t cancelled_windows;
++        uint64_t aborted_executions;
++        int32_t  last_layer;
++        int32_t  last_status;
++        uint64_t last_window_id;
++    };
++
++    LLAMA_API int32_t llama_context_expert_lifecycle_state(
++            const struct llama_context * ctx,
++            struct llama_context_expert_lifecycle_state * out);
++
++    // Binding APIs are context-scoped for lifecycle safety. Outside a demand
++    // callback they require the model to have no in-flight execution; inside
++    // this context's demand callback they require no other in-flight context.
++    // All slices are validated before any state changes; failure leaves all
++    // previous bindings and counters untouched.
++    LLAMA_API int32_t llama_context_bind_expert_slices(
++            struct llama_context * ctx,
++            const struct llama_expert_slice_binding * bindings,
++            size_t n_bindings,
++            uint64_t expected_generation,
++            struct llama_expert_bind_result * out);
++    LLAMA_API int32_t llama_context_unbind_expert_slices(
++            struct llama_context * ctx,
++            const struct llama_expert_slice_ref * refs,
++            size_t n_refs,
++            uint64_t expected_generation,
++            struct llama_expert_bind_result * out);
++    LLAMA_API int32_t llama_context_unbind_all_experts(
++            struct llama_context * ctx,
++            uint64_t expected_generation,
++            struct llama_expert_bind_result * out);
++
++    // Independent CUDA-resident layer storage. stage_layer_cuda allocates all
++    // blk.N weight tensors in a dedicated CUDA buffer (via the context's CUDA
++    // backend) and registers name substitutions applied after each new graph
++    // build, before scheduler allocation. The destination bytes are exposed as
++    // device pointers for a single-writer staging copy; no tensor or buffer
++    // pointer is rebound behind the scheduler. Release happens with the context.
++    struct llama_staged_tensor_info {
++        char     name[160];
++        uint64_t device_ptr;
++        uint64_t bytes;
++        int32_t  layer;
++    };
++    struct llama_staged_layer_info {
++        int32_t  layer;
++        int32_t  tensor_count;
++        uint64_t device_bytes;
++        uint64_t graph_substitutions;
++        uint32_t promoted_from_standby;
++        uint32_t reserved;
++    };
++    LLAMA_API int32_t llama_context_stage_layer_cuda(
++            struct llama_context * ctx, int32_t layer);
++    /* Exact aligned CUDA byte total for all blk.N tensors, without allocating. */
++    LLAMA_API int32_t llama_context_layer_staging_bytes(
++            const struct llama_context * ctx, int32_t layer, uint64_t * out_bytes);
++    LLAMA_API int32_t llama_context_staged_layer_info(
++            const struct llama_context * ctx, int32_t layer,
++            struct llama_staged_layer_info * out);
++    LLAMA_API int32_t llama_context_staged_tensor_count(
++            const struct llama_context * ctx, int32_t layer);
++    LLAMA_API int32_t llama_context_staged_tensor_info(
++            const struct llama_context * ctx, int32_t layer, int32_t index,
++            struct llama_staged_tensor_info * out);
++
++    // Explicit graph lifecycle. The phase is observational and is advanced by
++    // the native execution path; callers must not assume that a phase alone
++    // proves pointer safety. Invalidation is the operation that establishes
++    // that no cached graph can consume the previous staged sources.
++    enum llama_context_graph_phase {
++        LLAMA_CONTEXT_GRAPH_IDLE               = 0,
++        LLAMA_CONTEXT_GRAPH_BUILDING           = 1,
++        LLAMA_CONTEXT_GRAPH_PREPARED           = 2,
++        LLAMA_CONTEXT_GRAPH_EXECUTING          = 3,
++        LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING = 4,
++        LLAMA_CONTEXT_GRAPH_QUIESCING          = 5,
++        LLAMA_CONTEXT_GRAPH_INVALIDATING       = 6,
++        LLAMA_CONTEXT_GRAPH_INVALIDATED        = 7,
++        LLAMA_CONTEXT_GRAPH_REBUILDING         = 8,
++        LLAMA_CONTEXT_GRAPH_FAILED             = 9,
++        LLAMA_CONTEXT_GRAPH_DESTROYING         = 10,
++    };
++
++    // Typed results for staged-source mutation. Positive values are failures;
++    // -1 is an invalid argument. Callers must treat any non-zero value as a
++    // failed operation and must not assume the previous selection changed.
++    enum llama_context_staging_error {
++        LLAMA_CONTEXT_STAGING_OK               = 0,
++        LLAMA_CONTEXT_STAGING_NOT_STAGED       = 1,
++        LLAMA_CONTEXT_STAGING_BUSY             = 2,
++        LLAMA_CONTEXT_STAGING_NO_CUDA          = 3,
++        LLAMA_CONTEXT_STAGING_ALLOC_FAILED     = 4,
++        LLAMA_CONTEXT_STAGING_INVALID_STATE    = 5,
++        LLAMA_CONTEXT_STAGING_INVALID_ARGUMENT = -1,
++    };
++
++    struct llama_staging_state {
++        uint32_t graph_phase;
++        uint32_t graph_invalidated;              // 1 if no cached graph can consume the staged sources
++        uint32_t resident_layers;
++        uint32_t pending_layers;
++        uint64_t resident_bytes;
++        uint64_t pending_bytes;
++        uint64_t pool_bytes;
++        uint64_t pool_limit_bytes;
++        uint64_t pool_buffers;
++        uint64_t commit_count;
++        uint64_t standby_bytes;
++        uint64_t standby_limit_bytes;
++        uint64_t standby_layers;
++        uint64_t standby_hits;
++        uint64_t allocation_count;
++        uint64_t release_count;
++        uint64_t reuse_count;                    // always 0 until capacity reuse is genuinely implemented
++        uint64_t staging_failures;
++        uint64_t graph_invalidation_count;
++        uint64_t graph_rebuild_count;
++        uint64_t scheduler_reset_count;
++        uint64_t graph_build_ns;
++        uint64_t last_graph_build_ns;
++        uint64_t invalidation_failures;
++        uint64_t quiescence_wait_ns;
++        uint64_t last_quiescence_wait_ns;
++        uint32_t eviction_supported;
++        uint32_t allocation_reuse_supported;
++        uint32_t transfer_compute_overlap_supported;
++        uint32_t reserved2;
++    };
++
++    // Quiesce outstanding work, reset the cached graph results (which frees all
++    // graph nodes and substituted source pointers) and reset scheduler
++    // mappings/copies. After success no cached graph can consume the staged
++    // sources and staged layers may be evicted or added before the next graph
++    // build. Idempotent. Returns 0 or -1.
++    LLAMA_API int32_t llama_context_invalidate_graph(struct llama_context * ctx);
++
++    // Release one staged layer after successful invalidation. Returns 0, a
++    // positive llama_context_staging_error, or -1 for invalid input. The layer
++    // buffer is freed only when no graph, scheduler mapping or execution can
++    // reference it. Does not evict implicitly.
++    LLAMA_API int32_t llama_context_evict_layer_cuda(
++            struct llama_context * ctx, int32_t layer);
++
++    // Coarse-grained native lifecycle and counter snapshot.
++    LLAMA_API int32_t llama_context_staging_state(
++            const struct llama_context * ctx,
++            struct llama_staging_state * out);
++    LLAMA_API int32_t llama_context_staged_layer_count(const struct llama_context * ctx);
++    LLAMA_API int32_t llama_context_staged_layer_at(
++            const struct llama_context * ctx, int32_t index,
++            struct llama_staged_layer_info * out);
++
++    // Pending (double-buffered) staging slot. Pending layers are allocated and
++    // filled independently of the active staged selection; they are not
++    // substituted into any graph until commit. Pending staging is allowed while
++    // an active graph executes because pending buffers are not referenced by it.
++    LLAMA_API int32_t llama_context_stage_layer_pending_cuda(
++            struct llama_context * ctx, int32_t layer);
++    LLAMA_API int32_t llama_context_pending_layer_info(
++            const struct llama_context * ctx, int32_t layer,
++            struct llama_staged_layer_info * out);
++    LLAMA_API int32_t llama_context_pending_tensor_count(
++            const struct llama_context * ctx, int32_t layer);
++    LLAMA_API int32_t llama_context_pending_tensor_info(
++            const struct llama_context * ctx, int32_t layer, int32_t index,
++            struct llama_staged_tensor_info * out);
++    // Activate the pending selection. Requires a successfully invalidated graph
++    // and no in-flight execution. The previous active layers are recycled into
++    // the bounded pool (or freed). Returns 0, a positive staging error, or -1.
++    LLAMA_API int32_t llama_context_commit_pending_cuda(struct llama_context * ctx);
++    // Atomic partial-residency commit: remove `remove_layers` from the active
++    // selection (recycling their buffers), keep all other active layers, and
++    // append the pending selection. Requires successful invalidation and no
++    // in-flight execution. All removals are validated before mutation.
++    LLAMA_API int32_t llama_context_commit_pending_delta_cuda(
++            struct llama_context * ctx,
++            const int32_t * remove_layers, size_t n_remove);
++    // Release the pending selection without changing the active selection.
++    LLAMA_API int32_t llama_context_discard_pending_cuda(struct llama_context * ctx);
++    // Bound retained evicted buffers. 0 disables pooling. Reducing the limit
++    // frees excess pooled buffers immediately.
++    LLAMA_API int32_t llama_context_set_staging_pool_limit(
++            struct llama_context * ctx, uint64_t bytes);
++    // Bound recently removed layers retained in VRAM for fast re-activation.
++    // 0 disables standby retention. Reducing the limit moves excess layers to
++    // the buffer pool immediately.
++    LLAMA_API int32_t llama_context_set_staging_standby_limit(
++            struct llama_context * ctx, uint64_t bytes);
++    LLAMA_API int32_t llama_context_standby_layer_count(const struct llama_context * ctx);
++    LLAMA_API int32_t llama_context_standby_layer_at(
++            const struct llama_context * ctx, int32_t index,
++            struct llama_staged_layer_info * out);
++
+     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);

@@ -24,7 +24,6 @@ LLAMA_SHA="${LLAMA_SHA:-7fe450e19305b828c199d602c23a8337aaa1f03b}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 SRC="$FORGE_LLAMA_DIR/src"
 BUILD="${FORGE_CUDA_BUILD_DIR:-$FORGE_LLAMA_DIR/build-cuda}"
-PATCH="$ROOT/patches/llama-model-residency.patch"
 
 MODE=build
 case "${1:-}" in
@@ -49,8 +48,11 @@ actual_sha="$(git -C "$SRC" rev-parse HEAD)"
 if [ "$actual_sha" != "$LLAMA_SHA" ]; then
     fail "native SHA mismatch: got $actual_sha, want $LLAMA_SHA"
 fi
-if ! git -C "$SRC" apply --reverse --check "$PATCH" >/dev/null 2>&1; then
-    fail "required residency/placement patch is not applied; run scripts/setup-native.sh"
+if ! command -v python3 >/dev/null 2>&1; then
+    fail "python3 not found on PATH (required for native patch-series verification)"
+fi
+if ! python3 "$ROOT/scripts/native_patches.py" verify-applied "$SRC" >/dev/null 2>&1; then
+    fail "required native patch series is not applied; run scripts/setup-native.sh"
 fi
 
 echo "setup-native-cuda: pinned source $actual_sha verified"
