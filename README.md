@@ -52,8 +52,11 @@ crates/forge-core    safe API: devices, backends, tensors, runtime, models, cont
   tests/offload.rs     model offload options + capability facts integration test
   tests/context_batch.rs  context/batch extension integration test
   tests/kv_state.rs       KV/state/memory-facts integration test
-scripts/             env.sh, setup-native.sh, make-tiny-gguf.py
-docs/                PIVOT.md, NATIVE.md, LICENSING.md, TOOLCHAIN.md, …
+crates/forge-core/tests/fixtures/gguf/  committed deterministic model + structural fixtures
+scripts/             env.sh, setup-native.sh, setup-native-cuda.sh,
+                     verify.sh, verify-native-pin.sh, check-docs.sh,
+                     check-fixtures.sh, generate-gguf-fixtures.sh, fixture generators
+docs/                README.md index, VERIFICATION.md, NATIVE.md, audits/, roadmap/, …
 ```
 
 Public API at a glance:
@@ -207,22 +210,31 @@ and invalidation assumptions.
 
 ## Docs
 
-- `docs/audits/FORGECORE_ARCHITECTURE_AUDIT.md` — verified current-state
-  architecture, capability and gap audit (2026-12-16).
-- `docs/roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md` — prioritized development
-  milestones with dependencies and acceptance criteria.
-- `docs/INTEGRATION.md` — forgeCORE responsibilities and interfaces with
-  RAMforge and the wider forge ecosystem.
-- `docs/NATIVE.md` — native dependency runbook and pin management.
-- `docs/PIVOT.md` — historical why-pivot/API/FFI design record.
-- `docs/LICENSING.md` — upstream license terms and attribution.
-- `docs/CONVENTIONS.md` — conventions governing the frozen oracles.
+- [`docs/README.md`](docs/README.md) — documentation index, authority classes
+  (current vs historical/planned) and post-milestone update convention.
+- [`docs/VERIFICATION.md`](docs/VERIFICATION.md) — local verification entry
+  point, test categories, deterministic fixtures, native/CUDA checks and CI.
+- [`docs/audits/FORGECORE_ARCHITECTURE_AUDIT.md`](docs/audits/FORGECORE_ARCHITECTURE_AUDIT.md)
+  — verified architecture, capability and gap audit (2026-12-16).
+- [`docs/roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md`](docs/roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md)
+  — prioritized development milestones with dependencies, acceptance criteria
+  and current completion status.
+- [`docs/INTEGRATION.md`](docs/INTEGRATION.md) — forgeCORE responsibilities and
+  interfaces with RAMforge and the wider forge ecosystem.
+- [`docs/NATIVE.md`](docs/NATIVE.md) — native dependency runbook, pin
+  management and committed/ad-hoc fixture generation.
+- `docs/LICENSING.md` — upstream license terms, attribution and committed
+  synthetic fixtures.
 - `docs/GGUF_OWNERSHIP.md` — deliberate forgeCORE/RAMforge GGUF split.
-- `docs/handoff/` — historical pre-pivot notes (frozen evidence records).
+- `docs/PIVOT.md`, `docs/POST_P6_COMPLETENESS_AUDIT.md`,
+  `docs/PHASE_6_ENGINEERING_REPORT.md`, `docs/handoff/` — historical evidence
+  snapshots (frozen; see the documentation index).
+- `docs/archive/forge-core-legacy/` — archived pre-pivot source/tests.
 
 ## Status
 
-**Verified by the 2026-12-16 architecture audit:**
+**Verified 2026-12-16 (FC-0 repository consolidation + FC-1 verification
+baseline):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -235,15 +247,22 @@ and invalidation assumptions.
   observation, scheduler trace and expert-routing observation. Recorded
   CUDA/Vulkan/multi-device validation is documented in
   `docs/PROJECT_STATE.md` and `docs/NATIVE.md`; it requires matching native
-  builds and runtime libraries (and is not reproducible in every environment).
-- Default CPU test run at audited HEAD: **427 passed, 0 failed, 23 ignored**.
-  Fixture-gated tests pass by early return when fixture environment variables
-  are unset and are not executed real-model coverage.
-- Known verification debt at audited HEAD: `cargo fmt --all -- --check` and
-  strict `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  currently fail on pre-existing formatting/lint issues (tracked in roadmap
-  milestone FC-1).
-
-Current limitations and professionalization work (CI, API versioning,
-modularity, backend-neutral staging, missing async/scheduler primitives) are
-recorded in the audit and roadmap linked above.
+  builds and runtime libraries and is not claimed by ordinary CPU CI.
+- Local verification baseline at this revision: `cargo fmt --all -- --check`,
+  strict `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
+  `cargo test --workspace --locked` all pass. Default CPU run result:
+  **421 passed, 0 failed, 36 ignored**; ignored tests are explicit
+  hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
+- Deterministic fixtures execute real validation by default: four committed
+  synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`) and 28
+  structural/malformed GGUF fixtures
+  (`crates/forge-core/tests/fixtures/gguf/structural/`); missing prerequisites
+  are reported explicitly and never pass silently.
+- `scripts/verify.sh` is the single verification entry point; native pin/patch
+  integrity is checked by `scripts/verify-native-pin.sh`; CPU CI workflows are
+  in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`). The
+  workflows were locally validated structurally; the first remote GitHub
+  Actions run has not been observed yet.
+- Current limitations and later roadmap milestones (modularity/ABI hardening,
+  API versioning, backend-neutral staging, async/scheduler primitives) remain
+  recorded in the audit and roadmap; FC-0/FC-1 are marked complete there.

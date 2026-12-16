@@ -1,0 +1,220 @@
+# forgeCORE verification and developer workflow
+
+This guide is the single entry point for local checks, fixture generation,
+native integrity validation and CI expectations.
+
+## Prerequisites
+
+- Linux x86_64 (CI runner: `ubuntu-latest`), Rust stable with `rustfmt` and
+  `clippy` components, C/C++ toolchain, CMake and git for building the pinned
+  native dependency.
+- Native llama.cpp checkout built outside the repository under
+  `$FORGE_LLAMA_DIR` (default `/var/tmp/forge-native`, or the sibling
+  `../native` checkout when present) via:
+
+  ```sh
+  sh scripts/setup-native.sh
+  ```
+
+  The native tree must resolve to the pin declared in
+  `scripts/setup-native.sh` (`v0.5.0`,
+  `7fe450e19305b828c199d602c23a8337aaa1f03b`) with
+  `patches/llama-model-residency.patch` applied.
+- Python 3 is only needed for documentation/fixture checks and regeneration;
+  running the committed fixture tests does not require Python packages.
+- Set `FORGE_LLAMA_DIR` and (if not `build`) `FORGE_LLAMA_BUILD_DIR`; the
+  verification script exports `LD_LIBRARY_PATH` for the native libraries.
+
+## Single entry point
+
+`scripts/verify.sh` prints each command it runs (`==> ...`) and never hides
+checks. Modes:
+
+| Command | What executes |
+|---|---|
+| `sh scripts/verify.sh` | **Full CPU verification:** docs link check, fixture integrity, native pin/patch check, `cargo fmt --all -- --check`, strict Clippy, `cargo test --workspace --locked`, CPU `devices` example |
+| `sh scripts/verify.sh --fast` | Docs/fixture integrity, formatting, `cargo check --workspace --locked` (no Clippy/tests/example) |
+| `sh scripts/verify.sh --lint` | `cargo fmt --all -- --check` and strict Clippy |
+| `sh scripts/verify.sh --docs` | Documentation links plus fixture byte/SHA checks |
+| `sh scripts/verify.sh --fixtures` | Docs/fixture integrity plus full workspace tests (fixtures execute by default) |
+| `sh scripts/verify.sh --native` | Native SHA/tag/untracked/patch integrity check |
+| `sh scripts/verify.sh --cuda` | Optional CUDA hardware checks (requires `FORGE_LLAMA_BUILD_DIR=build-cuda`, CUDA runtime libraries and a physical GPU) |
+
+## Individual commands
+
+```sh
+# Formatting and strict linting
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Deterministic CPU workspace tests (committed fixtures execute by default)
+cargo test --workspace --locked
+
+# Fixture-specific deterministic suites
+cargo test -p forge-core --test gguf_structural_fixtures --locked
+cargo test -p forge-core --test gguf_fixture --locked
+cargo test -p forge-core --test cpu_decode --locked
+cargo test -p forge-core --test tokenizer --locked
+cargo test -p forge-core --test kv_state --locked
+
+# Documentation and fixture integrity
+sh scripts/check-docs.sh
+sh scripts/check-fixtures.sh
+
+# Native pin and applied-patch integrity
+sh scripts/verify-native-pin.sh
+
+# CPU device discovery example
+cargo run --quiet -p forge-core --example devices --locked
+```
+
+## Test categories and honest availability
+
+1. **Deterministic unit/integration tests (no fixture):** always run in the
+   default workspace suite (`forge-core` unit tests, `forge-sys` layout tests,
+   CPU/tensor/quant/sampler/error tests).
+2. **Committed fixture tests (default):** `crates/forge-core/tests/support`
+   resolves each fixture from an optional `FORGE_*` override or the committed
+   file under `crates/forge-core/tests/fixtures/gguf/`. If neither exists the
+   test fails with an actionable message instead of silently passing.
+   Committed fixtures: `tiny-llama.gguf` (`FORGE_TEST_MODEL`),
+   `tiny-tok.gguf` (`FORGE_TEST_MODEL_TOK`), `tiny-bpe.gguf`
+   (`FORGE_TEST_MODEL_BPE`), `tiny-dsv4.gguf` (`FORGE_TEST_MODEL_DSV4`).
+3. **Opt-in external-model tests (`#[ignore]`):** require a local real GGUF
+   that is intentionally not committed:
+   - MoE expert-routing observation: `FORGE_TEST_MODEL=<MoE gguf>`,
+     optionally `FORGE_TEST_EXPERT_COUNT`, `FORGE_TEST_EXPERT_USED`
+     (`expert_routing`).
+   - Disk-backed prefetch observation: `FORGE_PREFETCH_MODEL=<gguf>`
+     (`mapping_prefetch`, `mapping_ranges` large-tensor test).
+   - Repacked Q4_0 anonymous tensors: `FORGE_ANON_MODEL=<gguf>`
+     (`mapping_ranges::repacked_tensors_are_reported_anonymous`).
+   - GPT-NeoX/Pythia: `FORGE_GPTNEOX_MODEL=<gptneox gguf>`
+     (`gptneox_execution`).
+
+   Run them explicitly with `cargo test ... -- --ignored`. If the required
+   environment variable is missing, the test fails with a clear prerequisite
+   message rather than reporting success.
+4. **Hardware-dependent tests (`#[ignore]`):** require a matching native build
+   and physical accelerator; they are ignored in default CPU CI and fail
+   clearly when explicitly run without hardware:
+   - `context_batch::gpu_context_smoke`, `kv_state::gpu_state_smoke`,
+     `ggml_smoke::accelerator_probe_smoke`,
+     `offload::{gpu_offload_smoke, gpu_effective_placement_readback_real_model,
+     short_split_rejected_for_default_selection}`.
+   - CUDA graph-integrated staging: `staged_inference`, `staging_prototype`.
+   - CUDA staging transfer/driver tests in `forge-staging` (also the ignored
+     transfer benchmark).
+5. **Manual research/benchmark experiments (`#[ignore]`):** e.g.
+   `node_dispatch_overhead`, `context::dispatch_range_merge_microbench`,
+   `forge-staging::benchmarks::transfer_benchmark_matrix`. Run explicitly with
+   `-- --ignored --nocapture`.
+
+`cargo test --workspace --locked` reports ignored tests in each summary line
+with their `#[ignore = "..."]` reason in `--list`/test output. A fixture-gated
+test returning `ok` no longer means "prerequisite missing"; unavailable
+prerequisites are either ignored by default or hard failures when explicitly
+requested.
+
+## Deterministic GGUF fixtures
+
+### Committed model fixtures
+
+Location: `crates/forge-core/tests/fixtures/gguf/`:
+`tiny-llama.gguf`, `tiny-tok.gguf`, `tiny-bpe.gguf`, `tiny-dsv4.gguf`, with
+SHA-256 manifest `SHA256SUMS`. They are synthetic, legally redistributable
+MIT-licensed test data (see `docs/LICENSING.md`), generated with fixed seeds
+and padded with trailing zero bytes to a 4096-byte boundary so native page
+sampling sees page-aligned mapping ranges.
+
+Regeneration (requires `numpy` and `gguf` installed outside the repo):
+
+```sh
+sh scripts/generate-gguf-fixtures.sh
+```
+
+The wrapper invokes `scripts/make-tiny-gguf.py` for each fixture, updates
+`SHA256SUMS`, and is deterministic for the pinned script/dependency versions.
+Metadata/layout changes require re-checking contract tests; weights are
+synthetic. Verify committed bytes with:
+
+```sh
+sh scripts/check-fixtures.sh
+```
+
+### Committed structural fixtures
+
+Location: `crates/forge-core/tests/fixtures/gguf/structural/` (28 files).
+Generator: `python3 scripts/make-structural-fixtures.py` — Python standard
+library only, deterministic exact bytes. It covers valid GGUF v2/v3 headers,
+metadata matrix types, zero/empty tensor boundaries, truncated headers/
+metadata/tensor info/payload, invalid offsets/ranges/dtypes/ranks/names,
+malformed metadata (bool, nested arrays, duplicate keys, bad/non-uint32
+alignment, non-UTF8 strings, non-ASCII keys) and unsupported/ragged quant
+geometry. Coverage lives in
+`crates/forge-core/tests/gguf_structural_fixtures.rs`, including a
+deterministic truncation-prefix sweep over `valid-v3.gguf`.
+
+```sh
+python3 scripts/make-structural-fixtures.py          # write fixtures
+python3 scripts/make-structural-fixtures.py --check  # verify exact bytes
+```
+
+`tests/gguf_structural_fixtures.rs` fails if any fixture file in the directory
+is not covered by the test table. Long-running fuzzers are not required for
+normal CI; the deterministic malformed/truncation corpus is the regression
+gate.
+
+## Native pin and patch integrity
+
+`scripts/setup-native.sh` is the single source of truth for the upstream tag
+and commit SHA. `scripts/verify-native-pin.sh` checks:
+
+- native checkout HEAD equals the declared commit SHA;
+- exact tag matches when available;
+- no untracked files exist in the native source tree;
+- the applied `git diff` is byte-identical to
+  `patches/llama-model-residency.patch` (12 files).
+
+If a pin bump occurs, update the scripts/docs together, refresh the patch
+against the new checkout, rebuild the native tree cleanly and rerun the full
+verification suite. Do not edit the pinned upstream checkout or the tracked
+patch to work around a failing check.
+
+## Optional CUDA validation
+
+CUDA is hardware-dependent and never claimed by the ordinary CPU CI job.
+Required on a dedicated machine/runner:
+
+- NVIDIA driver/kernel-module match; `nvidia-smi` works;
+- CUDA toolkit with `nvcc`;
+- CUDA runtime libraries (`libcudart`, `libcublas`) on the loader path;
+- compatible host compiler (see `docs/NATIVE.md`);
+- pinned native source plus CUDA build tree:
+
+  ```sh
+  sh scripts/setup-native.sh
+  sh scripts/setup-native-cuda.sh --check
+  sh scripts/setup-native-cuda.sh
+  FORGE_LLAMA_BUILD_DIR=build-cuda sh scripts/verify.sh --cuda
+  ```
+
+  `verify.sh --cuda` checks the CUDA native build exists, runs `ldd` for
+  missing libraries, verifies the pin/patch, then runs the selected ignored
+  hardware tests. It is not part of `ci.yml`.
+
+## Continuous integration
+
+- `.github/workflows/ci.yml` runs on push to `main` and pull requests:
+  - `docs-and-fixtures`: checkout, `scripts/check-docs.sh`,
+    `scripts/check-fixtures.sh`.
+  - `cpu-verify`: checkout, stable Rust toolchain, cached pinned native CPU
+    build (`scripts/setup-native.sh`), `scripts/verify-native-pin.sh`,
+    `cargo fmt --all -- --check`, strict Clippy, `cargo test --workspace
+    --locked`, CPU `devices` example. The workflow uses immutable commit SHAs
+    for third-party/release actions.
+- `.github/workflows/cuda.yml` is manually triggered (`workflow_dispatch`)
+  only and targets a self-hosted runner labeled `cuda`; it runs the CUDA
+  prerequisite check/build and `scripts/verify.sh --cuda`. It is not triggered
+  by ordinary pushes/PRs and must not be reported as passing unless a real
+  hardware runner executes it.

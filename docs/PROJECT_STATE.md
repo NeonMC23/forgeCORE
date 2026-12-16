@@ -4,7 +4,9 @@
 > with older historical validation snapshots. The verified current state, gaps
 > and roadmap are in the [architecture audit](audits/FORGECORE_ARCHITECTURE_AUDIT.md),
 > [development roadmap](roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md) and
-> [integration assessment](INTEGRATION.md). Statements below such as "No GPU
+> [integration assessment](INTEGRATION.md), and the current verification
+> workflow in [VERIFICATION.md](VERIFICATION.md) (current test counts are in
+> `README.md`). Statements below such as "No GPU
 > hardware was available" or "GPU execution is not validated" describe earlier
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
@@ -143,11 +145,17 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
 - Quantization storage geometry through `forge_core::quant`
   (`block_spec`, `row_bytes`, `tensor_bytes`, `QuantFormat`).
 
-## Validation (2026-10-24)
+## Historical validation snapshot (2026-10-24)
+
+> **Historical snapshot note (2026-12-16):** At the time below, fixtures were
+> generated into `/tmp` and were not committed. The repository now contains
+> committed deterministic fixtures (see `docs/VERIFICATION.md` and
+> `docs/LICENSING.md`) and the current test baseline is recorded in
+> `README.md`; the counts/commands below remain as the dated evidence record.
 
 Native tree: workspace `native/` at the pinned v0.5.0 commit. Fixtures were
 generated with `scripts/make-tiny-gguf.py` into `/tmp` (default, `--tok`,
-`--bpe`, `--dsv4`); no fixture is stored in the repository.
+`--bpe`, `--dsv4`); no fixture was stored in the repository at that time.
 
 ```sh
 export FORGE_LLAMA_DIR="$PWD/../native"
@@ -161,7 +169,8 @@ cargo test --workspace --locked            # 370 tests with all four fixtures
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-The fixtures are not stored in the repository. They were generated with:
+The fixtures were not committed at the time of this snapshot. They were
+generated with:
 
 ```sh
 PYTHONPATH=/tmp/forge-audit-py python3 scripts/make-tiny-gguf.py /tmp/forge-native-models/tiny-llama.gguf

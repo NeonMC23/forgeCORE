@@ -1,5 +1,9 @@
 # ForgeCore ggml pivot — architecture record
 
+> **Historical evidence snapshot (2026-10-01).** See
+> [`docs/README.md`](README.md) for the documentation index and current-state
+> entry points; this record is preserved as written.
+
 **Date:** 2026-10-01
 **Status:** implemented and validated (CPU)
 

@@ -1,0 +1,80 @@
+# forgeCORE documentation index
+
+This index defines which documents are authoritative for the current tree,
+which are historical evidence, and how project-state documentation is updated
+after each milestone.
+
+## Document classes
+
+- **Current** — describes the repository as it exists today. Update in the same
+  change that alters behavior, tooling or validation.
+- **Current reference** — stable design/ownership record for a subsystem.
+- **Planned** — roadmap/planning; explicitly not a claim of implemented state.
+- **Historical snapshot** — dated evidence/report; keep content as written and
+  add a dated note rather than rewriting it to look current.
+
+## Current entry points
+
+| Document | Class | Purpose |
+|---|---|---|
+| [`README.md`](../README.md) | Current | Repository entry point, layout, quickstart and verified status summary |
+| [`docs/VERIFICATION.md`](VERIFICATION.md) | Current | Local verification commands, test categories, fixtures, native/CUDA checks, CI |
+| [`docs/NATIVE.md`](NATIVE.md) | Current reference | Pinned llama.cpp build/patch runbook, backends, fixture generation |
+| [`docs/PROJECT_STATE.md`](PROJECT_STATE.md) | Current reference (with dated historical sections) | Capability inventory, native baseline, validation evidence and limitations |
+| [`docs/INTEGRATION.md`](INTEGRATION.md) | Current reference | forgeCORE/RAMforge/Studio responsibilities and consumed interfaces |
+| [`docs/GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md) | Current reference | Deliberate forgeCORE/RAMforge GGUF reader split and follow-up decision |
+| [`docs/MAPPING_LIFECYCLE.md`](MAPPING_LIFECYCLE.md) | Current reference | Native mapping identity, generation and invalidation guarantees |
+| [`docs/RESIDENCY_VALIDATION.md`](RESIDENCY_VALIDATION.md) | Current reference | Controlled page-residency experiment method and caveats |
+| [`docs/LICENSING.md`](LICENSING.md) | Current reference | Repository/upstream licensing and committed synthetic fixtures |
+| [`docs/TOOLCHAIN.md`](TOOLCHAIN.md) | Current reference | Toolchain/cache location policy |
+| [`docs/CONVENTIONS.md`](CONVENTIONS.md) | Current reference | Numerical conventions for the frozen validation oracles |
+| [`docs/audits/FORGECORE_ARCHITECTURE_AUDIT.md`](audits/FORGECORE_ARCHITECTURE_AUDIT.md) | Historical snapshot/audit (f78b690) | 2026-12-16 baseline audit of architecture, capabilities and gaps |
+| [`docs/roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md`](roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md) | Planned | Reconstructed development roadmap and completion status |
+
+## Historical evidence snapshots (frozen)
+
+Do not rewrite these to describe the current tree; add a dated note or a new
+record instead.
+
+| Document | Snapshot |
+|---|---|
+| [`docs/PIVOT.md`](PIVOT.md) | 2026-10-01 ggml pivot architecture/validation record |
+| [`docs/AUDIT.md`](AUDIT.md) | 2026-09-24 initial pre-pivot repository audit |
+| [`docs/POST_P6_COMPLETENESS_AUDIT.md`](POST_P6_COMPLETENESS_AUDIT.md) | 2026-10-06 v3.1.2 low-level completeness audit |
+| [`docs/PHASE_6_ENGINEERING_REPORT.md`](PHASE_6_ENGINEERING_REPORT.md) | Phase 6 operator/graph/abort-safety report |
+| [`docs/handoff/`](handoff/README.md) | Imported historical RAMforge V3.0.2 handoff package |
+| [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) | Archived pre-pivot source/tests (not compiled) |
+
+## Source hygiene decisions (FC-0, 2026-12-16)
+
+- The five uncompiled pre-pivot files formerly under
+  `crates/forge-core/src/` (`attention.rs`, `kv.rs`, `checkpoint.rs`,
+  `shape.rs`, `ops.rs`) were archived under
+  [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) and
+  removed from the active source tree. The active frozen oracle versions live
+  under `crates/forge-core/src/reference/`.
+- Public `forge_core::reference::checkpoint` and
+  `model::{QWEN25_DIAGNOSTIC_PROMPT, QWEN25_DIAGNOSTIC_PROMPT_IDS}` are
+  retained as public compatibility/validation artifacts. They are not used by
+  the runtime path and are documented here rather than removed without a
+  versioned deprecation decision.
+- Public `residency_experiment` remains a research/validation utility;
+  `Buffer`/`BufferType` remain facts-and-allocation handles until the
+  backend-neutral placement work in roadmap FC-5.
+
+## Update convention after a milestone
+
+1. Run `sh scripts/verify.sh` and record exact commands/results (including
+   skipped/ignored/unavailable categories) in the milestone commit/evidence.
+2. Update `README.md` Status with the verified date, executed test counts and
+   any remaining verification caveats.
+3. Update `docs/PROJECT_STATE.md` for capability changes and add a dated
+   validation section; do not rewrite frozen historical reports.
+4. Update the roadmap status table/acceptance evidence in
+   `docs/roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md`.
+5. Update native pin/patch docs/scripts together if the upstream revision
+   changes; run `sh scripts/verify-native-pin.sh`.
+6. If fixtures change, regenerate/verify them and run
+   `sh scripts/check-fixtures.sh`; update `docs/VERIFICATION.md` if workflow
+   or prerequisites change.
+7. Run `sh scripts/check-docs.sh` to verify relative documentation links.

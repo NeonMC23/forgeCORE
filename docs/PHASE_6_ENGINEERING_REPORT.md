@@ -1,5 +1,9 @@
 # ForgeCore Phase 6 — Engineering report
 
+> **Historical evidence snapshot.** See [`docs/README.md`](README.md) for the
+> documentation index and current-state entry points; this report is preserved
+> as written.
+
 **Date:** 2026-10-06
 **Upstream pin:** llama.cpp `v0.5.0` /
 `7fe450e19305b828c199d602c23a8337aaa1f03b` / ggml `0.25.1`

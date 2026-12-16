@@ -57,8 +57,8 @@ Guardrails for all future milestones:
 
 | ID | Milestone | Class | Priority | Depends on | Current status | Complexity |
 |---|---|---|---|---|---|---|
-| FC-0 | Documentation truth and repository hygiene | MUST | P0 | — | **Needed**; audit found drift/orphans | Low–Medium |
-| FC-1 | Verification and CI baseline | MUST | P0 | FC-0 (docs context) | **Failing/absent**: fmt/clippy red, no CI, fixture skips opaque | Low–Medium |
+| FC-0 | Documentation truth and repository hygiene | MUST | P0 | — | **Complete (2026-12-16)** — orphans archived/removed, docs index/verification guide added, stale claims reconciled | Low–Medium |
+| FC-1 | Verification and CI baseline | MUST | P0 | FC-0 (docs context) | **Complete locally (2026-12-16)** — fmt/clippy/tests green, committed fixtures, native check, CI workflows added; remote Actions run not yet observed | Low–Medium |
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Needed**: 0.1.0, no tags/features/MSRV, string error | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Needed**: context monolith, CUDA leakage, orphan files | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Partial**: pin/patch tracked; ABI check conditional; GPU validation non-reproducible | Medium |
@@ -81,6 +81,13 @@ FC-3 after FC-1.
 
 ### FC-0 — Documentation truth and repository hygiene
 **Class:** MUST · **Priority:** P0 · **Depends on:** none.
+**Status (2026-12-16): COMPLETE.** Evidence: orphan pre-pivot files archived
+under `docs/archive/forge-core-legacy/` and removed from `src/`; docs index
+(`docs/README.md`) and verification guide (`docs/VERIFICATION.md`) added;
+README/PROJECT_STATE/NATIVE/LICENSING/PIVOT/POST_P6 classes reconciled;
+`sh scripts/check-docs.sh` passes 65 relative links in 34 files. Public
+`reference::checkpoint`/`QWEN25_DIAGNOSTIC_*` retained for compatibility and
+documented as non-runtime validation artifacts.
 
 **Objectives**
 - Make the current documentation set internally consistent and clearly
@@ -108,6 +115,15 @@ FC-3 after FC-1.
 
 ### FC-1 — Verification and CI baseline
 **Class:** MUST · **Priority:** P0 · **Depends on:** none (use FC-0 for docs).
+**Status (2026-12-16): COMPLETE locally; first remote CI run pending.**
+Evidence: `cargo fmt --all -- --check`, strict Clippy and `cargo test
+--workspace --locked` pass locally (421 passed, 0 failed, 36 ignored in the
+default CPU run); four synthetic model fixtures and 28 structural/malformed
+GGUF fixtures are committed and execute by default; fixture/external/hardware/
+manual categories are explicit with no silent fixture skip; `scripts/verify.sh`
+is the single entry point; `scripts/verify-native-pin.sh` verifies pin+patch;
+`.github/workflows/ci.yml` and optional `cuda.yml` are implemented and locally
+structurally validated. Remote GitHub Actions execution has not been observed.
 
 **Objectives**
 - Restore the claimed quality gates on current HEAD:
@@ -373,7 +389,7 @@ where needed.
 - **FC-10/FC-11:** improve evidence quality/reproducibility and research
   capability; schedule after foundational hygiene/stability work.
 
-**Recommended next implementation campaign:** execute **FC-0 + FC-1** first
-(docs truth + green CI/fixtures), then **FC-3 + FC-4** (modularity boundary +
-ABI/native hardening), followed by **FC-2** (versioned release/contract) and
-only then consumer-driven **FC-5/FC-6** work.
+**Recommended next implementation campaign:** FC-0 and FC-1 are complete
+locally (pending the first remote GitHub Actions run); proceed with **FC-3 +
+FC-4** (modularity boundary + ABI/native hardening), then **FC-2** (versioned
+release/contract), and only then consumer-driven **FC-5/FC-6** work.
