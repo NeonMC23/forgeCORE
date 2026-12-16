@@ -44,6 +44,7 @@ use std::rc::Rc;
 
 mod dispatch;
 mod expert;
+mod paged_kv;
 mod staging;
 mod trace;
 
@@ -383,6 +384,10 @@ pub struct Context {
     // n_seq_max` on every sequence op, so the unified relaxation of
     // sequence-id validation never applies to it.
     dsv4_memory: bool,
+    architecture: String,
+    kv_type_k: DType,
+    kv_type_v: DType,
+    flash_attn: FlashAttnType,
     n_embd_out: u32,
     n_cls_out: u32,
     // Native parallel-sequence limit (unified seq-id bound) and
@@ -530,7 +535,7 @@ impl Context {
             // throws otherwise), so only an exact match enables the
             // strict bound; anything else keeps the relaxed unified
             // behavior bit-for-bit.
-            let dsv4_memory = {
+            let architecture = {
                 let mut buf = [0u8; 64];
                 let len = forge_sys::llama_model_meta_val_str(
                     model.raw(),
@@ -538,9 +543,10 @@ impl Context {
                     buf.as_mut_ptr() as *mut c_char,
                     buf.len(),
                 );
-                let n = usize::try_from(len).unwrap_or(0);
-                n == b"deepseek4".len() && buf.get(..n) == Some(b"deepseek4".as_slice())
+                let n = usize::try_from(len).unwrap_or(0).min(buf.len());
+                String::from_utf8_lossy(&buf[..n]).into_owned()
             };
+            let dsv4_memory = architecture == "deepseek4";
             let n_vocab = model.vocab_size()?;
             let n_embd_out = model.n_embd_out()?;
             let n_cls_out = model.n_cls_out();
@@ -571,6 +577,10 @@ impl Context {
                 pooling,
                 kv_unified: options.kv_unified,
                 dsv4_memory,
+                architecture,
+                kv_type_k: options.type_k,
+                kv_type_v: options.type_v,
+                flash_attn: options.flash_attn,
                 n_embd_out,
                 n_cls_out,
                 max_parallel_seqs,

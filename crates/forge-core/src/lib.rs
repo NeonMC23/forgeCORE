@@ -39,6 +39,7 @@ pub mod gguf;
 pub mod graph;
 pub mod memory;
 pub mod model;
+pub mod paged_kv;
 pub mod quant;
 pub mod reference;
 pub mod residency;
@@ -83,6 +84,11 @@ pub use memory::{Memory, SeqState, State};
 pub use model::{
     GpuLayers, LayerStagingPlan, Model, ModelLoadMode, ModelOptions, PageReleaseResult, PageSample,
     PageSampleStatus, SplitMode, TensorMappingInfo, TensorStorageInfo,
+};
+pub use paged_kv::{
+    PagedKvBlockId, PagedKvBlockMapping, PagedKvBlockMut, PagedKvBlockRef, PagedKvBlockTable,
+    PagedKvCapabilities, PagedKvCompletion, PagedKvError, PagedKvFormat, PagedKvLayout,
+    PagedKvNativeObservation, PagedKvTransferReport, PAGED_KV_CONTRACT_VERSION,
 };
 pub use quant::{block_spec, row_bytes, tensor_bytes, BlockSpec, QuantFormat};
 pub use residency::{

@@ -12,8 +12,9 @@ use forge_core::{
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind, ExpertDemandHandler,
     ExpertDemandRequest, ExpertLifecycleState, ExpertPlacement, ExpertReleaseRequest, ExpertSlice,
     ExpertSliceId, ExpertTensorInfo, ExpertTensorKind, ExpertWindowOutcome, Model, ModelExpertInfo,
+    PagedKvBlockId, PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat, PagedKvLayout,
     ResidencyError, Result, EXPERT_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
-    RESIDENCY_CONTRACT_VERSION,
+    PAGED_KV_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION,
 };
 use std::path::PathBuf;
 
@@ -240,4 +241,31 @@ fn expert_boundary_public_surface_is_constructible() {
     );
     handler.on_expert_release(&release).unwrap();
     let _: Result<()> = Ok(());
+}
+
+#[test]
+fn paged_kv_public_surface_is_truthful_and_validating() {
+    assert_eq!(PAGED_KV_CONTRACT_VERSION, 1);
+    let capabilities = PagedKvCapabilities::current();
+    assert_eq!(capabilities.contract_version, 1);
+    assert!(!capabilities.native_attention_external_blocks);
+    assert!(capabilities.explicit_host_copy_boundary);
+    assert!(capabilities.host_block_storage);
+    assert!(!capabilities.device_block_storage);
+    assert!(capabilities.supports_format(PagedKvFormat::F32));
+    assert!(capabilities.supports_format(PagedKvFormat::F16));
+    assert!(capabilities.supports_format(PagedKvFormat::BF16));
+
+    let layout = PagedKvLayout::new(PagedKvFormat::F16, 2, 4, 8, 8, 4).unwrap();
+    assert_eq!(layout.row_bytes_k(), 4 * 8 * 2);
+    assert_eq!(layout.block_bytes_v(), 2 * 4 * layout.row_bytes_v());
+    assert!(PagedKvLayout::new(PagedKvFormat::F16, 0, 4, 8, 8, 4).is_err());
+
+    let blocks = [PagedKvBlockId::new(10), PagedKvBlockId::new(11)];
+    let table = PagedKvBlockTable::new(7, 0, 3, 4, 5, &blocks).unwrap();
+    assert_eq!(table.token_count(), 5);
+    assert_eq!(table.mappings().len(), 2);
+    assert_eq!(table.token_slot(4), Some((PagedKvBlockId::new(11), 0)));
+    assert_eq!(table.token_slot(5), None);
+    assert!(PagedKvBlockTable::new(7, 0, 3, 4, 5, &[PagedKvBlockId::new(10)]).is_err());
 }
