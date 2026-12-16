@@ -1,0 +1,196 @@
+# Public API, compatibility, and release policy
+
+Status: **current reference** (FC-2, 2026-12-16).
+
+This document is the consumption contract for `forge-core` (the crate
+RAMforge consumes) and records the role and stability of `forge-sys` and
+`forge-staging`. It does not publish a release; the repository currently has
+no tags and all three crates remain at version `0.1.0`.
+
+## 1. Crate roles and versions
+
+| Crate | Role | Stability surface |
+|---|---|---|
+| `forge-core` | Safe Rust API over the pinned llama.cpp/ggml build | Primary consumption surface for RAMforge; versioned under the policy below |
+| `forge-staging` | Bounded native staging buffers and CUDA transfer primitives | Advanced/backend-specific; consumed through `forge_core::staging` and explicit staging APIs |
+| `forge-sys` | Raw `unsafe extern "C"` declarations, C-layout mirrors, header/ABI probe | Implementation detail of `forge-core`; not a stable direct consumer API |
+
+Workspace package metadata is the single source of truth for version,
+edition (`2021`), license (`MIT`), repository URL, and MSRV; member crates
+inherit these with `.workspace = true`. The three crate versions stay in
+lockstep.
+
+## 2. Supported contract surfaces
+
+### Stable core (`forge-core` 0.1.x)
+
+- **Model lifecycle and metadata:** `Model::{load, load_with_options}`,
+  `ModelOptions` (`#[non_exhaustive]`, additive fields allowed), model
+  metadata getters (`vocab_size`, `n_ctx_train`, `n_embd*`, `n_layer`,
+  `n_head*`, `n_params`, `description`, `size_bytes`), apparent device
+  placement readback (`effective_gpu_layers`, `layer_device_type`,
+  `output_device_type`), `memory_breakdown`, `tensor_storage`,
+  `layer_staging_plan`, and bounded `read_tensor_bytes` (quiescent model).
+- **Context execution:** `Context::open`, `ContextOptions`
+  (`#[non_exhaustive]`, additive options allowed), `decode`, `logits`,
+  `embeddings`, `embeddings_seq`, `synchronize`, `set_n_threads`,
+  `set_causal_attn`, dimension/effective-configuration getters, and
+  state/sequence state size/export/import APIs.
+- **Batch and memory surgery:** `BatchBuilder`, `Batch`, `SeqId`, `TokenId`,
+  `Context::memory`, and `Memory` sequence operations.
+- **Tokenizer and sampler:** `Tokenizer`, `EncodeOptions`, `DecodeOptions`,
+  `SpecialTokens`, `SampleConfig`, `SamplerChain`.
+- **Device/backend/tensor facts:** backend/device enumeration and capability
+  queries, `Backend`, `Tensor`, `Graph`, `runtime::{add, ..., concat}`,
+  `DType`, and `BufferType`/`Buffer` facts and owned allocations. Buffers are
+  facts/allocation handles, not placement-policy objects.
+- **Residency contract version 1 (Linux):** `Model::{instance_id,
+  lifetime_state, residency_contract_version, release_mapping_pages,
+  tensor_mappings, release_tensor_pages, prefetch_tensor_pages,
+  sample_tensor_pages}`, `Context::lifetime_state`, `PageSample`,
+  `PageReleaseResult`, and `ResidencyError`. Unsupported platforms and stale
+  model/mapping generations return explicit errors. These APIs describe a
+  between-operation quiescence boundary and never authorize intra-decode
+  eviction.
+- **GGUF/quant geometry:** `forge_core::gguf::inspect*`,
+  `QuantFormat`, `block_spec`, `row_bytes`, `tensor_bytes`, and `DType`
+  geometry facts with documented format coverage/limitations.
+
+### Advanced / experimental (additive, API may evolve with release notes)
+
+- **Observation and diagnostics:** `ContextOptions::{trace, routing}`,
+  `NodeDispatchOptions`, trace/routing events and summaries, and
+  `Context::set_dispatch_observer`. These are bounded, CPU/pin-specific
+  diagnostics and do not prove reads, page faults, future reuse, or eviction
+  safety.
+- **CUDA staging lifecycle:** `forge_core::staging` and the CUDA-specific
+  `Context` staging methods (`stage_layer_cuda`, `staged_*`,
+  `invalidate_graph`, `evict_layer_cuda`, `staging_state`, pending/standby/
+  pool controls). Requires the matching native build; no generic backend
+  staging abstraction is claimed yet.
+- **Expert boundary (contract version 1):**
+  `Model::{expert_info, expert_tensors}`,
+  `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts,
+  expert_bindings, set_expert_demand_handler, clear_expert_demand_handler,
+  expert_boundary_events, take_expert_boundary_events,
+  clear_expert_boundary_events, expert_boundary_summary,
+  expert_lifecycle_state}`, `ExpertDemandHandler`, and the `expert` module
+  types. Static placement is CPU host-slab only; shared expert tensors are
+  classified but not bindable; GPU/repacked binding rejects explicitly. There
+  is no GPU/VRAM expert residency, device transfer, asynchronous overlap, or
+  within-layer prefetch benefit claim. Handler callbacks run synchronously on
+  the decode thread and must not re-enter decode/context mutation. A binding
+  call from inside a demand callback is permitted only when the context is the
+  sole active and in-flight context; otherwise it returns `Busy`.
+- **Research/validation utilities:** `reference` (frozen scalar oracles, never
+  executed on the inference path), `residency_experiment`, and
+  `set_log_quiet`. Their behavior is documented but they are not runtime
+  policy surfaces.
+
+### Internal / not for direct consumption
+
+- `forge-sys` raw bindings and generated `native_abi` layout constants.
+- Private context/observation/debug state (`TraceState`, `DispatchState`,
+  `ExpertObserverState`, raw FFI helpers) and `pub(crate)` implementation
+  helpers.
+- Native C API symbols in the tracked patch other than through `forge-core`.
+  RAMforge/Studio must not link `forge-sys` or call llama.cpp/ggml directly.
+
+## 3. Semver and compatibility policy
+
+- **Pre-1.0 (`0.1.x`):** additive APIs, bug fixes, and non-breaking behavior
+  corrections may ship in patch releases only when existing compiled callers
+  keep working; breaking API/semantic changes bump the minor version
+  (`0.2.0`). `#[non_exhaustive]` option/event/error-like structs may gain
+  fields without a breaking version bump; exhaustive public enums may not.
+- **1.0+:** standard semantic versioning. Removing/renaming a public item,
+  changing a documented invariant, changing a native contract version, or
+  making an optional feature mandatory requires a major version.
+- **Contract versions:** `RESIDENCY_CONTRACT_VERSION = 1` and
+  `EXPERT_CONTRACT_VERSION = 1` are checked against native
+  (`llama_model_residency_contract_version`, `llama_model_expert_contract_version`).
+  Increment these only for incompatible native semantic changes.
+- **Error compatibility:** `Error` remains a string-backed type with stable
+  domain prefixes (`invalid: `, `unsupported: `, `model error: `,
+  `context error: `, `decode error: `, `logits error: `, `batch error: `,
+  `staging error: `, `memory error: `, `state error: `, `gguf error: `,
+  `tokenizer error: `, `sample error: `, `embeddings error: `, `backend error: `).
+  `ResidencyError` is an explicit enum. Callers may match prefixes/typed
+  errors; changing an existing prefix is breaking.
+- **Deprecation:** public compatibility items are removed only after a
+  documented deprecation/migration window; no compatibility API is removed in
+  this campaign.
+
+## 4. MSRV policy
+
+- The workspace MSRV is **Rust 1.88** (`rust-version` in workspace metadata),
+  based on the language/library features currently used (for example
+  `slice::as_chunks`, `is_multiple_of`, `offset_of!`, inline `c""` literals,
+  and `OnceLock`). CI has an MSRV check in addition to the latest stable
+  toolchain.
+- MSRV increases are treated as a minor-version change under `0.1.x` and are
+  recorded in `CHANGELOG.md` and CI; stable-toolchain support is always kept
+  current.
+
+## 5. Feature and optional-dependency policy
+
+- There are no optional Cargo features in `0.1.0`; all crates build their
+  documented CPU surface by default. Native selection is via
+  `FORGE_LLAMA_DIR`/`FORGE_LLAMA_BUILD_DIR` at build/test time, not a feature
+  flag.
+- CUDA staging is compiled by the native build configuration, not by enabling
+  a Rust feature; its public APIs return explicit unsupported errors when the
+  native CUDA staging support is absent.
+- Adding a feature flag (for example optional CUDA C++ build or optional
+  reference oracles) must preserve the default build and be additive; removing
+  a feature requires a breaking change.
+
+## 6. Release and dependency policy
+
+- **No release/tag has been created yet.** When releasing:
+  1. confirm `cargo fmt --all -- --check`, strict Clippy, workspace tests,
+     `scripts/verify.sh`, native pin/patch verification, docs/fixture checks,
+     and MSRV check pass;
+  2. update `CHANGELOG.md` and crate versions consistently;
+  3. create an annotated semver tag on `main` only after the native pin and
+     patch are verified byte-identical.
+- **Dependency direction is fixed:** `Studio → RAMforge → forge-core →
+  forge-staging/forge-sys → pinned llama.cpp/ggml`. No RAMforge/Studio
+  dependency may enter forgeCORE. `forge-core` depends only on local workspace
+  crates, `libc` (Unix), and transitively the native linkage; `forge-staging`
+  uses `cc` only at build time.
+- **Native dependency:** `scripts/setup-native.sh` pin
+  (`v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`) and
+  `patches/llama-model-residency.patch` are the single source of truth.
+  Bumping the pin requires updating the setup script, refreshing the patch,
+  re-running the header/ABI probe and full validation, and documenting the
+  change; changing the pin without that evidence is not permitted.
+- **Consumer pinning:** RAMforge should pin a published forgeCORE tag/commit
+  and rely on the public surface above. A local sibling `[patch]` override is
+  only a development bridge and must be removed when the consumer switches to
+  a published revision; forgeCORE does not depend on any consumer checkout.
+- **Publishing:** crates are not published by this campaign. `cargo package`
+  verification and registry metadata are release-time steps once the native
+  build/link model and release artifacts are finalized.
+
+## 7. Platform and concurrency contract
+
+- ForgeCore handles (`Model`, `Context`, `Backend`, `Buffer`, `Tensor`,
+  `Graph`, `Memory`) are single-thread/process-confined (`!Send + !Sync`).
+  Callbacks run synchronously on the executing thread. No thread-safety or
+  concurrent same-context cancellation guarantee is claimed; native FFI is
+  not to be called concurrently on the same context.
+- `Context` destruction releases native callbacks/observers before freeing the
+  native context. Model-scoped static expert bindings remain owned by the
+  native model and stay valid across context destruction until explicit unbind
+  or model unload; slabs are freed with the model.
+- The native execution gate permits one synchronous `synchronize` boundary;
+  it is not a promise of async scheduling or safe intra-decode release.
+
+## 8. Downstream contract tests
+
+`crates/forge-core/tests/public_api_contract.rs` exercises the public root
+re-exports, option/error contracts, contract-version constants, model/context
+lifetime basics, buffer facts, and expert-boundary type surface using the
+committed deterministic fixtures. It runs in the default CPU test suite and
+must remain green when notification/version changes are made.

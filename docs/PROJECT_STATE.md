@@ -40,6 +40,34 @@ indices, runs greedy decode, and prints native per-layer placement. A 1.5B model
 split 15 layers to Intel UHD and 14 to the RTX 3050 produced correct greedy
 tokens. No native source or protected patch was modified.
 
+## Foundation consolidation (2026-12-16, FC-2/FC-3/FC-4)
+
+- **FC-2 API/compatibility:** workspace metadata is inherited uniformly
+  (`version 0.1.0`, edition 2021, MIT, MSRV 1.88, repository URL);
+  [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md) classifies stable, advanced and
+  internal surfaces and defines semver/error/feature/MSRV/release/dependency
+  policies; `CHANGELOG.md` records unreleased changes; the deterministic
+  `public_api_contract` test checks manifest consistency, error-domain
+  prefixes, contract versions, root exports, model/context/batch/buffer basics
+  and expert-boundary types. No tag/release was published.
+- **FC-3 context modularization:** `context.rs` now owns lifecycle/ownership,
+  options, open/decode/logits/state and memory borrows; internal modules own
+  `context/trace.rs` (trace/routing observation), `context/dispatch.rs` (node
+  dispatch/mincore sampling), `context/staging.rs` (CUDA staging extension),
+  and `context/expert.rs` (expert boundary). Public `forge_core::context` paths
+  are preserved via re-exports; the detached `ContextOptions` rustdoc comment
+  was repaired. No generic backend architecture was added.
+- **FC-4 native ABI hardening:** `forge-sys/build.rs` unconditionally requires
+  pinned headers, verifies all bound `llama_*`/`ggml_*` declarations, compiles
+  a C probe against those headers and emits compile-time assertions for every
+  mirrored `#[repr(C)]` layout and bound enum constant. Native host-expert FFI
+  entry points/callbacks catch C++ exceptions; bind batches pre-allocate slot
+  tables; tensor descriptor bounds are checked; callback selection/stride
+  limits and busy/single-context rules are enforced and covered by regression
+  tests. CI includes an MSRV 1.88 job; local docs/MD links, fixtures and
+  native pin/patch checks pass. CUDA hardware validation remains unavailable
+  in this environment and is not claimed.
+
 ## Device capability snapshots (2026-12-01)
 
 `DeviceInfo` now carries the backend device id and the native capability block
@@ -156,8 +184,10 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   host-slab binding is rejected explicitly; shared tensors are classified but
   not bindable; native slab bytes are separate from RAMforge budgets. See
   [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md). Deterministic tests:
-  `expert_boundary` (7) and `expert_boundary_cancel` (1); full CPU verification
-  result at this milestone: **430 passed, 0 failed, 36 ignored**.
+  `expert_boundary` (8), `expert_boundary_cancel` (1),
+  `expert_boundary_ffi_safety` (1), and `public_api_contract` (4); full CPU
+  verification result at this consolidation milestone: **436 passed, 0 failed,
+  36 ignored**.
 
 ## Historical validation snapshot (2026-10-24)
 

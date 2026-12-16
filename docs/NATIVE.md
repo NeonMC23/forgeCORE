@@ -111,8 +111,18 @@ The patch adds several narrow capabilities:
   lifecycle counters. A scheduler callback returning false now aborts graph
   compute rather than silently continuing later splits. The `ggml_tensor`
   trailing padding field was replaced by an optional `expert_data` pointer
-  (same struct size); `llama_model_params` layout is unchanged. See
-  [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md).
+  (same struct size); `llama_model_params` layout is unchanged. Expert FFI
+  entry points and scheduler callbacks translate C++ allocation/other
+  exceptions into explicit errors/clean aborts rather than unwinding across C;
+  bind batches pre-allocate all slot tables before committing, and
+  callback-scoped binding is only allowed when the context is the sole active
+  and in-flight context. See [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md).
+- Build-time ABI verification: `forge-sys/build.rs` requires the pinned
+  headers unconditionally, checks every bound `llama_*`/`ggml_*` declaration
+  against those headers, compiles a small C probe against the actual headers,
+  and generates compile-time Rust assertions for every mirrored `#[repr(C)]`
+  struct size/field offset and bound enum constant. Any header/patch/ABI drift
+  fails `cargo check`/tests before linking.
 
 It does not change `llama_model_params` layout or the default `AUTO`/`MMAP`
 behavior. The upstream checkout HEAD remains the pinned SHA; the patch is
@@ -127,8 +137,11 @@ The pin is `LLAMA_TAG`/`LLAMA_SHA` at the top of
 2. Refresh the patch against the new checkout and keep it minimal.
 3. `rm -rf "$FORGE_LLAMA_DIR/src" "$FORGE_LLAMA_DIR/build"` and re-run
    the script.
-4. Re-run the full validation suite; if the C API changed, update
-   `forge-sys` and the layout tests, then this doc and `docs/PIVOT.md`.
+4. Re-run `forge-sys` build (unconditional header/symbol check + C ABI probe),
+   `sh scripts/verify-native-pin.sh` (applied diff must be byte-identical to
+   the tracked patch and apply cleanly to the pinned checkout), the full
+   validation suite and MSRV check; if the C API changed, update `forge-sys`
+   bindings/layout metadata and this doc and `docs/PIVOT.md`.
 
 ## Backend selection
 

@@ -61,6 +61,7 @@ read-only at RAMforge `6f7d46d`):
 | Tensor/graph/runtime ops | `Backend`, `Tensor`, `Graph`, `runtime::{add,...,concat}`, `DType`, `BufferType`/`Buffer` (facts) | Stable core for documented subset; `Buffer` placement is not yet wired |
 | Residency/lifetime facts | `Model::{instance_id,lifetime_state,residency_contract_version,release_mapping_pages,tensor_mappings,release_tensor_pages,prefetch_tensor_pages,sample_tensor_pages}`, `Context::lifetime_state`, `ResidencyError`, `PageSample`/`PageReleaseResult` | Stable core Linux contract version 1; platform-unsupported explicit |
 | Observation/diagnostics | `ContextTraceOptions`/`TraceEvent`, `NodeDispatchOptions`/events/summary, `ExpertRoutingOptions`/observations | Experimental/advanced; diagnostics-only, CPU/pin-specific |
+| Expert boundary (R11.3) | `Model::{expert_info, expert_tensors}`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, expert_boundary_events, expert_lifecycle_state}`, `ExpertDemandHandler` and `expert` types | Advanced contract version 1, CPU host-slab static placement and actual-demand windows; no GPU/VRAM/async/prefetch claim |
 | CUDA staging lifecycle | `Context::{stage_layer_cuda, staged_layer_info, invalidate_graph, evict_layer_cuda, staging_state, stage_layer_pending_cuda, commit_pending_cuda, commit_pending_delta_cuda, discard_pending_cuda, set_staging_pool_limit, set_staging_standby_limit, ...}` and `forge_core::staging` (`Engine`, `StagingBuffer`, direct fd reads, batch H2D) | Experimental/backend-specific; CUDA-driver-specific, requires native patch and recorded GPU validation |
 | GGUF inspection / quant geometry | `forge_core::gguf` (`inspect*`), `QuantFormat`, `block_spec`, `row_bytes`, `tensor_bytes` | Stable strict contract; RAMforge has separate richer parser |
 
@@ -87,19 +88,22 @@ read-only at RAMforge `6f7d46d`):
 
 ## 5. Dependency pin and compatibility state
 
-- RAMforge pins `forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "631cbae" }`.
-- forgeCORE audited HEAD is `f78b690`. The range `631cbae..f78b690` has four
-  commits: device-capability documentation, diagnostic examples, validation
-  status notes and README ecosystem text; **no Rust API change**. RAMforge is
-  therefore API-compatible with HEAD at present.
-- forgeCORE has no tags/releases and all crates are `0.1.0`; raw git revision
-  pinning is the current integration mechanism. This is workable but exposes
-  RAMforge to unreviewed API drift; versioned tags plus a small compatibility
-  test would be a safer future contract.
-- `RESIDENCY_CONTRACT_VERSION` (currently 1) is the only explicit native
-  contract version; it is checked with a `debug_assert_eq!` in
-  `Model::residency_contract_version`. No general API/backend capability
-  negotiation exists yet.
+- RAMforge's published workspace baseline pins
+  `forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "631cbae" }`;
+  its current local R11.3 integration uses a development `[patch]` to the
+  sibling forgeCORE checkout until a new forgeCORE revision is published.
+- forgeCORE has no tags/releases and all crates are `0.1.0`. **FC-2** establishes
+  the consumption contract in [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md):
+  workspace metadata/MSRV (`1.88`), stable/advanced/internal surface classes,
+  semver/error/feature/release policy, and the deterministic
+  `public_api_contract` test. A first release tag remains a deliberate
+  release-time action, not implied by local validation.
+- RAMforge should consume a published forgeCORE tag/commit through the safe
+  `forge-core` surface and remove its local sibling patch once that revision is
+  pushed; forgeCORE itself depends on no consumer repository.
+- Explicit contract versions are `RESIDENCY_CONTRACT_VERSION = 1` and
+  `EXPERT_CONTRACT_VERSION = 1`; both are checked against native readbacks.
+  No general API/backend capability negotiation exists yet.
 
 ## 6. Required interface discipline for future work
 

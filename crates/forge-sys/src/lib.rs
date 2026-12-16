@@ -8,6 +8,13 @@
 //! Bindings target upstream llama.cpp `v0.5.0`
 //! (commit `7fe450e19305b828c199d602c23a8337aaa1f03b`); only the minimum
 //! surface `forge-core` needs is bound (see `docs/PIVOT.md`).
+//!
+//! This crate is an implementation detail of `forge-core` and is not a stable
+//! direct consumer API. `build.rs` requires the pinned patched headers,
+//! verifies every bound symbol declaration, and compiles a C ABI probe against
+//! those headers; generated constants and compile-time assertions reject any
+//! `#[repr(C)]` layout or enum-constant drift at build time (see
+//! `docs/API_COMPATIBILITY.md`).
 
 #![allow(non_camel_case_types)]
 

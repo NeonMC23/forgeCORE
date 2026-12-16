@@ -14,6 +14,18 @@
 //! The pre-pivot scalar kernels survive frozen under [`mod@reference`] as
 //! validation oracles — they cross-check ggml numerics in tests and are
 //! never on an execution path.
+//!
+//! # Stability and compatibility
+//!
+//! `forge-core` is the primary safe consumption surface for RAMforge. The
+//! stable core covers model/context/batch/tokenizer/sampler/device/tensor
+//! primitives, buffers as facts/allocations, and the versioned residency
+//! contract; observation, CUDA staging, research helpers and the CPU
+//! host-slab expert boundary are advanced surfaces with explicit limits.
+//! See [`docs/API_COMPATIBILITY.md`](https://github.com/NeonMC23/forgeCORE/blob/main/docs/API_COMPATIBILITY.md)
+//! and `docs/EXPERT_BOUNDARY.md` in the repository for the full policy,
+//! MSRV (`1.88`), error-domain prefixes and release rules. Raw FFI lives only
+//! in the internal `forge-sys` crate, never in this public API.
 
 pub mod backend;
 pub mod batch;

@@ -56,7 +56,8 @@ crates/forge-core/tests/fixtures/gguf/  committed deterministic model + structur
 scripts/             env.sh, setup-native.sh, setup-native-cuda.sh,
                      verify.sh, verify-native-pin.sh, check-docs.sh,
                      check-fixtures.sh, generate-gguf-fixtures.sh, fixture generators
-docs/                README.md index, VERIFICATION.md, NATIVE.md, audits/, roadmap/, …
+docs/                README.md index, VERIFICATION.md, NATIVE.md, API_COMPATIBILITY.md, EXPERT_BOUNDARY.md, audits/, roadmap/, …
+CHANGELOG.md         release notes and compatibility-relevant changes
 ```
 
 Public API at a glance:
@@ -233,25 +234,36 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-16 (FC-0 repository consolidation + FC-1 verification
-baseline):**
+**Verified 2026-12-16 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
   KV/state primitives, device/backend discovery and capability facts,
   tensor/views/eager F32 ops/graphs/CPU plans, payload-lazy GGUF structural
-  inspection, checked quantization geometry, and Linux residency contract
-  primitives.
+  inspection, checked quantization geometry, Linux residency contract
+  primitives, and the CPU host-slab expert boundary/static MoE placement
+  contract (contract version 1).
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
   observation, scheduler trace and expert-routing observation. Recorded
   CUDA/Vulkan/multi-device validation is documented in
   `docs/PROJECT_STATE.md` and `docs/NATIVE.md`; it requires matching native
   builds and runtime libraries and is not claimed by ordinary CPU CI.
+- Foundation consolidation: `docs/API_COMPATIBILITY.md` defines the public /
+  advanced / internal surface, semver, error, feature, release and MSRV
+  (`1.88`) policies plus `CHANGELOG.md`; `Context` is split into focused
+  internal modules (`context/{trace,dispatch,staging,expert}.rs`) with stable
+  public paths; `forge-sys` now requires the patched headers unconditionally,
+  verifies every bound symbol declaration, compiles a C ABI probe against the
+  pinned headers and enforces generated compile-time layout/constant
+  assertions. Host expert FFI/callback exception and allocation paths are
+  hardened.
 - Local verification baseline at this revision: `cargo fmt --all -- --check`,
-  strict `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
-  `cargo test --workspace --locked` all pass. Default CPU run result:
-  **430 passed, 0 failed, 36 ignored**; ignored tests are explicit
+  strict `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
+  --workspace --no-deps --locked`, native pin/patch verification and
+  `sh scripts/verify.sh` all pass. Default CPU test result:
+  **436 passed, 0 failed, 36 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
 - Deterministic fixtures execute real validation by default: four committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`) and 28
@@ -260,9 +272,9 @@ baseline):**
   are reported explicitly and never pass silently.
 - `scripts/verify.sh` is the single verification entry point; native pin/patch
   integrity is checked by `scripts/verify-native-pin.sh`; CPU CI workflows are
-  in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`). The
-  workflows were locally validated structurally; the first remote GitHub
-  Actions run has not been observed yet.
-- Current limitations and later roadmap milestones (modularity/ABI hardening,
-  API versioning, backend-neutral staging, async/scheduler primitives) remain
-  recorded in the audit and roadmap; FC-0/FC-1 are marked complete there.
+  in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`) and now
+  include an MSRV job. The workflows were locally validated structurally; the
+  first remote GitHub Actions run has not been observed yet.
+- Remaining deferred work is recorded honestly in the roadmap: no GPU/VRAM
+  expert tier, no generic backend-neutral staging abstraction yet (FC-5), no
+  async/multi-backend scheduler (FC-7+), and no release tag/published crates.

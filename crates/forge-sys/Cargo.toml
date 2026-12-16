@@ -1,12 +1,15 @@
 [package]
 name = "forge-sys"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Raw FFI bindings and header-derived ABI checks for pinned llama.cpp/ggml"
 
 [lib]
 name = "forge_sys"
 path = "src/lib.rs"
 
 [build-dependencies]
-# none: build.rs only shells out to the prebuilt native tree
+# none: build.rs shells out to the prebuilt native tree and the C ABI probe

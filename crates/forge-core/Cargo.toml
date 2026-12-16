@@ -1,8 +1,11 @@
 [package]
 name = "forge-core"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Safe Rust abstraction over pinned llama.cpp/ggml execution, residency, and expert boundaries"
 
 [dependencies]
 forge-staging = { path = "../forge-staging" }

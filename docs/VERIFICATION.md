@@ -50,6 +50,12 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # Deterministic CPU workspace tests (committed fixtures execute by default)
 cargo test --workspace --locked
 
+# MSRV check (CI runs this with Rust 1.88.0)
+cargo check --workspace --locked --all-targets
+
+# Documentation build with warnings denied
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
 # Fixture-specific deterministic suites
 cargo test -p forge-core --test gguf_structural_fixtures --locked
 cargo test -p forge-core --test gguf_fixture --locked
@@ -58,6 +64,8 @@ cargo test -p forge-core --test tokenizer --locked
 cargo test -p forge-core --test kv_state --locked
 cargo test -p forge-core --test expert_boundary --locked
 cargo test -p forge-core --test expert_boundary_cancel --locked
+cargo test -p forge-core --test expert_boundary_ffi_safety --locked
+cargo test -p forge-core --test public_api_contract --locked
 
 # Documentation and fixture integrity
 sh scripts/check-docs.sh

@@ -63,8 +63,11 @@ binding is rejected explicitly (`unsupported`) rather than silently ignored.
   incremented when a kernel actually consumes that bound expert slice.
 - Binding is model-scoped and requires quiescence: the exclusive execution
   gate is taken when idle, or an in-demand-callback bind is allowed only while
-  this context is the sole in-flight context. Busy/stale generation requests
-  fail without partial changes.
+  this context is the sole active **and** in-flight context (no other context
+  can concurrently read the model-level slot table). Busy/stale generation
+  requests fail without partial changes. All slot tables and binding storage
+  are pre-allocated before commit, and C++ exceptions are translated at every
+  expert FFI entry point/callback boundary rather than crossing C.
 - `binding_generation` increments on every successful bind/unbind operation;
   callers can pass `expected_generation` to reject stale handles (0 means
   "accept current generation").
@@ -141,9 +144,13 @@ sh scripts/verify.sh
 logit equivalence, bound-byte consumption (corrupted slab changes output),
 atomic validation rejection, generation invalidation, unbind restoration,
 combined routing+demand observations, order, failure abort/retry, handler
-panic containment, release failure and lifecycle counters.
+panic containment, release failure, binding persistence across context
+teardown/model unload, and lifecycle counters.
 `tests/expert_boundary_cancel.rs` forces a post-demand user-cancel abort and
 verifies the native `Cancelled` release, zero active windows, and clean retry.
+`tests/expert_boundary_ffi_safety.rs` tests raw-FFI null/out-of-range query
+rejection, callback-scoped binding exclusivity across multiple contexts,
+observer-removal busy rejection, and bound-slice consumption/lifecycle facts.
 
 Real DeepSeek-Coder-V2-Lite validation is performed through the RAMforge
 bridge and recorded under RAMforge's

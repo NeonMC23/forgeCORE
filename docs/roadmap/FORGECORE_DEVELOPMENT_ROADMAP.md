@@ -59,9 +59,9 @@ Guardrails for all future milestones:
 |---|---|---|---|---|---|---|
 | FC-0 | Documentation truth and repository hygiene | MUST | P0 | — | **Complete (2026-12-16)** — orphans archived/removed, docs index/verification guide added, stale claims reconciled | Low–Medium |
 | FC-1 | Verification and CI baseline | MUST | P0 | FC-0 (docs context) | **Complete locally (2026-12-16)** — fmt/clippy/tests green, committed fixtures, native check, CI workflows added; remote Actions run not yet observed | Low–Medium |
-| FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Needed**: 0.1.0, no tags/features/MSRV, string error | Medium |
-| FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Needed**: context monolith, CUDA leakage, orphan files | Medium–High |
-| FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Partial**: pin/patch tracked; ABI check conditional; GPU validation non-reproducible | Medium |
+| FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Implemented locally (2026-12-16):** metadata/MSRV 1.88, API_COMPATIBILITY/CHANGELOG policy, contract test; tag/release and publishing deliberately deferred | Medium |
+| FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Context modularization complete (2026-12-16):** context/{trace,dispatch,staging,expert}.rs; backend-neutral staging abstraction remains FC-5; orphan files removed in FC-0 | Medium–High |
+| FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Implemented locally (2026-12-16):** unconditional header/symbol checks, C ABI probe + compile-time layout assertions, expert FFI hardening, MSRV CI; CUDA hardware validation still environment-dependent/non-reproducible | Medium |
 | FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Partial (R11.3, 2026-12-16):** CPU routed-expert static host-slab binding + actual-demand boundary added (`EXPERT_BOUNDARY.md`); Buffer facts-only, CUDA-specific staging, generic explicit bufts/overrides still open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
 | FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Missing** | High |

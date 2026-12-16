@@ -26,6 +26,8 @@ after each milestone.
 | [`docs/MAPPING_LIFECYCLE.md`](MAPPING_LIFECYCLE.md) | Current reference | Native mapping identity, generation and invalidation guarantees |
 | [`docs/RESIDENCY_VALIDATION.md`](RESIDENCY_VALIDATION.md) | Current reference | Controlled page-residency experiment method and caveats |
 | [`docs/EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md) | Current reference | Static routed-expert host-slab binding and pre-layer actual-demand boundary |
+| [`docs/API_COMPATIBILITY.md`](API_COMPATIBILITY.md) | Current reference | Public/advanced/internal surface classification, semver/MSRV/feature/release policy and contracts |
+| [`CHANGELOG.md`](../CHANGELOG.md) | Current | Unreleased changes and release notes |
 | [`docs/LICENSING.md`](LICENSING.md) | Current reference | Repository/upstream licensing and committed synthetic fixtures |
 | [`docs/TOOLCHAIN.md`](TOOLCHAIN.md) | Current reference | Toolchain/cache location policy |
 | [`docs/CONVENTIONS.md`](CONVENTIONS.md) | Current reference | Numerical conventions for the frozen validation oracles |
