@@ -1,39 +1,37 @@
-//! Provider-neutral paged KV descriptors and explicit native copy bridge.
+//! Provider-neutral paged KV descriptors and native external execution.
 //!
-//! ## Capability boundary (R11.6)
+//! ## Capability boundary (R11.7)
 //!
-//! The pinned llama.cpp context owns a contiguous internal KV cache and has no
-//! C API or extension point that lets a caller bind externally allocated KV
-//! blocks into attention execution. Consequently this module does **not**
-//! implement native PagedAttention and never claims that native attention
-//! reads an external block table. The pinned native extension needed for that
-//! is documented in `docs/PAGED_KV.md` and requires a native graph/kernel
-//! change (external cache storage plus block-table attention), which is out of
-//! scope for this no-native-modification milestone.
+//! The patched pinned llama.cpp/ggml backend supports opt-in external paged-KV
+//! execution on CPU for validated standard-attention models. Native attention
+//! reads and writes caller-registered host blocks directly through a bound
+//! per-sequence block table; a paged context creates only metadata KV cells and
+//! no internal contiguous K/V buffer. There is no hidden contiguous-cache copy
+//! or repack during paged decode, and unsupported configurations fail
+//! explicitly rather than falling back.
 //!
-//! What is implemented is the strongest honest boundary supported by the
-//! pinned public C API:
+//! The safe API provides:
 //!
-//! * validated paged layout/block-table descriptors matching an external
+//! * provider-neutral paged layout/block-table descriptors matching an external
 //!   manager's host block ownership model, including stable block ids,
 //!   generation validation, immutable shared-prefix blocks, and logical token
 //!   positions;
-//! * an explicit synchronous copy/repack bridge (`Context::export_paged_kv`
-//!   and `Context::import_paged_kv`) between native sequence state and
-//!   caller-owned host paged blocks, with native sequence state captured and
-//!   restored through the public `llama_state_seq_get_data`/
-//!   `llama_state_seq_set_data` C API;
-//! * truthful native observation (`Context::observe_paged_kv`) that reports
-//!   native sequence bounds while explicitly reporting zero retained external
-//!   blocks and no native paged-attention consumption.
+//! * native external execution (`ContextOptions::paged_kv` plus
+//!   `Context::{paged_kv_configure, paged_kv_register_blocks,
+//!   paged_kv_unregister_block, paged_kv_set_sequence,
+//!   paged_kv_remove_sequence, paged_kv_sequence_info, paged_kv_copy_block,
+//!   paged_kv_execution_state}`) with aligned host buffers, per-sequence block
+//!   tables, completion/busy gating, explicit COW requirements and native
+//!   access counters;
+//! * the preserved R11.6 explicit synchronous copy/repack bridge
+//!   (`Context::export_paged_kv` / `Context::import_paged_kv`) and observation
+//!   (`Context::observe_paged_kv`) for migration/checkpoint scenarios.
 //!
-//! The copy bridge supports the standard single-attention `llama_kv_cache`
-//! serialization layout with homogeneous separate K/V layers in F32/F16/BF16
-//! and contiguous token positions beginning at zero. It rejects hybrid,
-//! recurrent, SWA-dual-cache, DSV4, MLA and multi-position-cache layouts with
-//! an explicit error rather than guessing. See `docs/PAGED_KV.md` for the
-//! complete contract, lifetime guarantees and the required future native
-//! extension.
+//! Initial validated native scope is CPU `llama`/`qwen2` standard-attention
+//! models with homogeneous geometry and F32/F16/BF16 equal K/V layout formats;
+//! quantized KV, SWA/MLA/PLE/MROPE/Alibi/soft-cap/hybrid/recurrent memory,
+//! device KV and GPU/CUDA paged execution are explicit non-claims. See
+//! `docs/PAGED_KV.md` and `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`.
 
 use crate::batch::SeqId;
 use crate::dtype::DType;
@@ -172,6 +170,11 @@ pub enum PagedKvError {
     Allocation(String),
     /// Native sequence-state import/export call failed.
     Native(String),
+    /// Native paged-KV control call returned an error status.
+    NativeStatus {
+        operation: &'static str,
+        status: i32,
+    },
 }
 
 impl fmt::Display for PagedKvError {
@@ -226,6 +229,9 @@ impl fmt::Display for PagedKvError {
             ),
             Self::Allocation(message) => write!(formatter, "paged KV allocation failed: {message}"),
             Self::Native(message) => write!(formatter, "native paged KV failure: {message}"),
+            Self::NativeStatus { operation, status } => {
+                write!(formatter, "native paged KV {operation} failed with status {status}")
+            }
         }
     }
 }
@@ -590,12 +596,158 @@ pub struct PagedKvBlockRef<'a> {
     pub v: &'a [u8],
 }
 
+/// Aligned owned byte buffer for one host paged-KV block side (K or V).
+///
+/// Backed by 8-byte-aligned storage so the native CPU kernel can read/write
+/// `F32`/`F16`/`BF16` elements directly without alignment concerns. Its heap
+/// allocation address stays stable when the containing struct is moved, which
+/// is required while the block is registered with a native context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PagedKvHostBytes {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl PagedKvHostBytes {
+    /// Allocate a zero-initialized aligned buffer of `len` bytes.
+    pub fn zeroed(len: usize) -> Result<Self, PagedKvError> {
+        let word_count = len
+            .checked_add(7)
+            .ok_or_else(|| PagedKvError::Allocation("host block size overflow".to_string()))?
+            / 8;
+        let words = vec![0u64; word_count];
+        Ok(Self { words, len })
+    }
+
+    /// Copy bytes into a new aligned buffer.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PagedKvError> {
+        let mut out = Self::zeroed(bytes.len())?;
+        out.as_mut_slice().copy_from_slice(bytes);
+        Ok(out)
+    }
+
+    /// Immutable byte view (exact requested length).
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: `words` owns at least `len` initialized bytes and stays
+        // live for the returned borrow; u8 has no invalid bit patterns.
+        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.len) }
+    }
+
+    /// Mutable byte view (exact requested length; never resizes).
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: same as `as_slice`, with an exclusive borrow of self.
+        unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u8>(), self.len) }
+    }
+
+    /// Byte length.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when the buffer has zero bytes.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// One externally supplied host block for native paged-KV execution.
+///
+/// The block buffers are moved into the ForgeCore context registry on
+/// registration and remain at a stable aligned address until explicitly
+/// unregistered. The native CPU attention kernel reads and writes these
+/// buffers directly (no contiguous-cache copy or repack).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PagedKvExecutionBlock {
+    pub id: PagedKvBlockId,
+    pub generation: u64,
+    pub immutable: bool,
+    pub k: PagedKvHostBytes,
+    pub v: PagedKvHostBytes,
+}
+
+impl PagedKvExecutionBlock {
+    /// Allocate zeroed mutable block buffers matching `layout`.
+    pub fn zeroed(
+        id: PagedKvBlockId,
+        generation: u64,
+        immutable: bool,
+        layout: &PagedKvLayout,
+    ) -> Result<Self, PagedKvError> {
+        Ok(Self {
+            id,
+            generation,
+            immutable,
+            k: PagedKvHostBytes::zeroed(layout.block_bytes_k())?,
+            v: PagedKvHostBytes::zeroed(layout.block_bytes_v())?,
+        })
+    }
+
+    /// Validate metadata and exact buffer sizes against `layout`.
+    pub fn validate(&self, layout: &PagedKvLayout) -> Result<(), PagedKvError> {
+        if self.id.get() == 0 {
+            return Err(PagedKvError::InvalidTable(
+                "paged KV block id 0 is reserved".to_string(),
+            ));
+        }
+        if self.k.len() != layout.block_bytes_k() {
+            return Err(PagedKvError::BlockSize {
+                block: self.id,
+                side: "K",
+                expected: layout.block_bytes_k(),
+                actual: self.k.len(),
+            });
+        }
+        if self.v.len() != layout.block_bytes_v() {
+            return Err(PagedKvError::BlockSize {
+                block: self.id,
+                side: "V",
+                expected: layout.block_bytes_v(),
+                actual: self.v.len(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Live native paged-KV context facts and access counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PagedKvExecutionState {
+    pub contract_version: u32,
+    pub block_tokens: u32,
+    pub n_layer: u32,
+    pub n_head: u32,
+    pub n_head_kv: u32,
+    pub head_dim_k: u32,
+    pub head_dim_v: u32,
+    pub format_k: PagedKvFormat,
+    pub format_v: PagedKvFormat,
+    pub registered_blocks: u32,
+    pub active_sequences: u32,
+    pub native_attention_paged: bool,
+    /// Number of native paged K/V cell-head row reads issued by attention.
+    pub total_block_reads: u64,
+    /// Number of token K/V elements stored into external blocks, summed over
+    /// layers (one per token per layer).
+    pub total_token_writes: u64,
+    pub last_table_generation: u64,
+}
+
+/// One sequence's paged block-table facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PagedKvSequenceInfo {
+    pub generation: u64,
+    pub committed_tokens: u32,
+    pub capacity_tokens: u32,
+    pub n_blocks: u32,
+}
+
 /// Engine-level paged-KV capability declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PagedKvCapabilities {
     pub contract_version: u32,
-    /// Always false at this pin: native attention reads only the internal
-    /// contiguous KV cache, never caller-owned paged blocks.
+    /// True when the patched native CPU backend supports opt-in external
+    /// paged-KV execution. The default contiguous path and the R11.6 copy
+    /// bridge remain available separately.
     pub native_attention_external_blocks: bool,
     /// True: explicit synchronous native sequence-state copy/repack boundary.
     pub explicit_host_copy_boundary: bool,
@@ -609,7 +761,7 @@ impl PagedKvCapabilities {
     /// Capabilities of the pinned native backend in this release.
     pub const CURRENT: Self = Self {
         contract_version: PAGED_KV_CONTRACT_VERSION,
-        native_attention_external_blocks: false,
+        native_attention_external_blocks: true,
         explicit_host_copy_boundary: true,
         host_block_storage: true,
         device_block_storage: false,
@@ -1153,7 +1305,7 @@ mod tests {
             Some(PagedKvFormat::F16)
         );
         assert_eq!(PagedKvFormat::from_dtype(DType::Q8_0), None);
-        assert!(!PagedKvCapabilities::current().native_attention_external_blocks);
+        assert!(PagedKvCapabilities::current().native_attention_external_blocks);
         assert!(PagedKvCapabilities::current().explicit_host_copy_boundary);
         assert!(!PagedKvCapabilities::current().device_block_storage);
         assert!(PagedKvCapabilities::current().supports_format(PagedKvFormat::BF16));

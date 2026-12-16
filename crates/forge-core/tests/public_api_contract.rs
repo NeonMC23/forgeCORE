@@ -248,7 +248,7 @@ fn paged_kv_public_surface_is_truthful_and_validating() {
     assert_eq!(PAGED_KV_CONTRACT_VERSION, 1);
     let capabilities = PagedKvCapabilities::current();
     assert_eq!(capabilities.contract_version, 1);
-    assert!(!capabilities.native_attention_external_blocks);
+    assert!(capabilities.native_attention_external_blocks);
     assert!(capabilities.explicit_host_copy_boundary);
     assert!(capabilities.host_block_storage);
     assert!(!capabilities.device_block_storage);

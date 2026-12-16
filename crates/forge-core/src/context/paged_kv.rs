@@ -4,15 +4,17 @@
 //! host copy/repack bridge, not native PagedAttention.
 
 use super::Context;
+use crate::batch::SeqId;
 use crate::paged_kv::{
     parse_standard_sequence_state, validate_empty_standard_sequence_state, ByteWriter,
-    PagedKvBlockMut, PagedKvBlockRef, PagedKvBlockTable, PagedKvCapabilities, PagedKvCompletion,
-    PagedKvError, PagedKvFormat, PagedKvLayout, PagedKvNativeObservation, PagedKvTransferReport,
+    PagedKvBlockId, PagedKvBlockMut, PagedKvBlockRef, PagedKvBlockTable, PagedKvCapabilities,
+    PagedKvCompletion, PagedKvError, PagedKvExecutionBlock, PagedKvExecutionState, PagedKvFormat,
+    PagedKvLayout, PagedKvNativeObservation, PagedKvSequenceInfo, PagedKvTransferReport,
     ParsedNativeV, STATE_SEQ_MAGIC,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_int, c_void};
 
 fn model_meta_has_key(context: &Context, key: &str) -> Result<bool, PagedKvError> {
     let key = CString::new(key).map_err(|_| {
@@ -46,6 +48,13 @@ fn model_kv_head_count(context: &Context) -> Result<u32, PagedKvError> {
     u32::try_from(value).map_err(|_| {
         PagedKvError::Unsupported(format!("model reports invalid KV head count {value}"))
     })
+}
+
+fn model_head_count(context: &Context) -> Result<u32, PagedKvError> {
+    // SAFETY: model_raw is live for the context; pure getter.
+    let value = unsafe { forge_sys::llama_model_n_head(context.model_raw) };
+    u32::try_from(value)
+        .map_err(|_| PagedKvError::Unsupported(format!("model reports invalid head count {value}")))
 }
 
 fn sequence_state_capacity(
@@ -88,10 +97,11 @@ fn sequence_state_capacity(
 impl Context {
     /// Capabilities of the pinned native paged-KV boundary.
     ///
-    /// This is a truthful engine-level declaration: native attention consumes
-    /// only the internal contiguous KV cache; the explicit host copy boundary
-    /// is available when the per-context preconditions in `docs/PAGED_KV.md`
-    /// are met.
+    /// This is a truthful engine-level declaration: the patched native backend
+    /// supports opt-in CPU attention over external paged blocks (R11.7), and
+    /// the explicit host copy/repack bridge remains available separately. A
+    /// given context uses external attention only when opened with
+    /// `ContextOptions::paged_kv = true` and configured with blocks/tables.
     pub fn paged_kv_capabilities(&self) -> PagedKvCapabilities {
         PagedKvCapabilities::current()
     }
@@ -752,5 +762,489 @@ impl Context {
             native_attention_paged: false,
             retained_external_blocks: 0,
         })
+    }
+}
+
+/// Rust-side ownership record for externally supplied host blocks registered
+/// with a native paged-KV context. The native context stores raw pointers into
+/// the aligned `PagedKvHostBytes` allocations; moving these records never moves
+/// the heap allocations.
+pub(crate) struct PagedKvExecution {
+    pub(crate) layout: PagedKvLayout,
+    pub(crate) blocks: BTreeMap<u64, PagedKvExecutionBlock>,
+}
+
+fn paged_status_error(operation: &'static str, status: i32) -> PagedKvError {
+    match status {
+        forge_sys::paged_kv_status::BUSY => PagedKvError::Inflight,
+        forge_sys::paged_kv_status::UNSUPPORTED => PagedKvError::Unsupported(format!(
+            "native {operation} is not supported by this context"
+        )),
+        forge_sys::paged_kv_status::ALLOCATION_FAILED => {
+            PagedKvError::Allocation(format!("native {operation} allocation failed"))
+        }
+        other => PagedKvError::NativeStatus {
+            operation,
+            status: other,
+        },
+    }
+}
+
+fn paged_format_from_ggml(value: u32) -> Result<PagedKvFormat, PagedKvError> {
+    let id = i32::try_from(value).map_err(|_| {
+        PagedKvError::Unsupported(format!("native paged KV reported unknown type id {value}"))
+    })?;
+    PagedKvFormat::from_ggml_type(id).ok_or_else(|| {
+        PagedKvError::Unsupported(format!("native paged KV type id {id} is not supported"))
+    })
+}
+
+impl Context {
+    /// True when this context was opened with [`ContextOptions::paged_kv`](crate::ContextOptions::paged_kv).
+    pub fn paged_kv_enabled(&self) -> bool {
+        self.paged_kv_enabled
+    }
+
+    fn paged_kv_require_enabled(&self) -> Result<(), PagedKvError> {
+        if self.paged_kv_enabled {
+            Ok(())
+        } else {
+            Err(PagedKvError::Unsupported(
+                "context was not opened with paged_kv = true".to_string(),
+            ))
+        }
+    }
+
+    fn paged_kv_require_synchronized(&self) -> Result<(), PagedKvError> {
+        let lifetime = self
+            .lifetime_state()
+            .map_err(|error| PagedKvError::Native(error.to_string()))?;
+        if lifetime.inflight || !lifetime.synchronized {
+            return Err(PagedKvError::Inflight);
+        }
+        Ok(())
+    }
+
+    fn paged_kv_state_raw(&self) -> Result<forge_sys::llama_paged_kv_state, PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        let mut raw = forge_sys::llama_paged_kv_state::default();
+        // SAFETY: raw is a live context; out points to writable storage.
+        let status = unsafe { forge_sys::llama_context_paged_kv_state(self.raw, &mut raw) };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(paged_status_error("state query", status));
+        }
+        Ok(raw)
+    }
+
+    fn paged_kv_map_state(
+        raw: &forge_sys::llama_paged_kv_state,
+    ) -> Result<PagedKvExecutionState, PagedKvError> {
+        Ok(PagedKvExecutionState {
+            contract_version: raw.contract_version,
+            block_tokens: raw.block_tokens,
+            n_layer: raw.n_layer,
+            n_head: raw.n_head,
+            n_head_kv: raw.n_head_kv,
+            head_dim_k: raw.head_dim_k,
+            head_dim_v: raw.head_dim_v,
+            format_k: paged_format_from_ggml(raw.type_k)?,
+            format_v: paged_format_from_ggml(raw.type_v)?,
+            registered_blocks: raw.registered_blocks,
+            active_sequences: raw.active_sequences,
+            native_attention_paged: raw.native_attention_paged != 0,
+            total_block_reads: raw.total_block_reads,
+            total_token_writes: raw.total_token_writes,
+            last_table_generation: raw.last_table_generation,
+        })
+    }
+
+    /// Configure native paged-KV execution once with a validated host layout.
+    ///
+    /// The context must have been opened with `paged_kv = true`. The layout
+    /// geometry and formats must match the native model/context; no internal
+    /// contiguous KV buffers are allocated after this succeeds.
+    pub fn paged_kv_configure(
+        &mut self,
+        layout: &PagedKvLayout,
+    ) -> Result<PagedKvExecutionState, PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        self.paged_kv_require_synchronized()?;
+        // Re-configuring with an already-active identical layout is harmless.
+        if let Some(existing) = self.paged_kv_state.as_deref() {
+            let existing_layout = existing.layout;
+            if existing_layout.block_tokens() != layout.block_tokens()
+                || existing_layout.format() != layout.format()
+                || existing_layout.n_layer() != layout.n_layer()
+                || existing_layout.n_kv_head() != layout.n_kv_head()
+                || existing_layout.head_dim_k() != layout.head_dim_k()
+                || existing_layout.head_dim_v() != layout.head_dim_v()
+            {
+                return Err(PagedKvError::InvalidLayout(
+                    "paged KV layout does not match the already configured layout".to_string(),
+                ));
+            }
+            return self.paged_kv_execution_state();
+        }
+        // SAFETY: raw is a live context; pure config call validated by native.
+        let status =
+            unsafe { forge_sys::llama_context_paged_kv_configure(self.raw, layout.block_tokens()) };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(paged_status_error("configure", status));
+        }
+        let raw = self.paged_kv_state_raw()?;
+        let state = Self::paged_kv_map_state(&raw)?;
+        let model_layers = model_layer_count(self)?;
+        let model_kv_heads = model_kv_head_count(self)?;
+        let model_heads = model_head_count(self)?;
+        if state.contract_version != crate::paged_kv::PAGED_KV_CONTRACT_VERSION {
+            return Err(PagedKvError::Unsupported(format!(
+                "native paged KV contract version {} is not supported",
+                state.contract_version
+            )));
+        }
+        if !state.native_attention_paged {
+            return Err(PagedKvError::Unsupported(
+                "native context did not enable paged attention".to_string(),
+            ));
+        }
+        if state.block_tokens != layout.block_tokens()
+            || state.n_layer != layout.n_layer()
+            || state.n_head != model_heads
+            || state.n_head_kv != layout.n_kv_head()
+            || state.n_layer != model_layers
+            || state.n_head_kv != model_kv_heads
+            || state.head_dim_k != layout.head_dim_k()
+            || state.head_dim_v != layout.head_dim_v()
+        {
+            return Err(PagedKvError::InvalidLayout(format!(
+                "layout geometry mismatch: layout (layer {}, kv_head {}, head_dim {} x {}, block_tokens {}) vs native (layer {}, head {}, kv_head {}, head_dim {} x {}, block_tokens {})",
+                layout.n_layer(),
+                layout.n_kv_head(),
+                layout.head_dim_k(),
+                layout.head_dim_v(),
+                layout.block_tokens(),
+                state.n_layer,
+                state.n_head,
+                state.n_head_kv,
+                state.head_dim_k,
+                state.head_dim_v,
+                state.block_tokens,
+            )));
+        }
+        if state.format_k != layout.format() || state.format_v != layout.format() {
+            return Err(PagedKvError::InvalidLayout(format!(
+                "layout format {} does not match native KV formats {} / {}",
+                layout.format().name(),
+                state.format_k.name(),
+                state.format_v.name()
+            )));
+        }
+        self.paged_kv_state = Some(Box::new(PagedKvExecution {
+            layout: *layout,
+            blocks: BTreeMap::new(),
+        }));
+        Ok(state)
+    }
+
+    /// Query live paged-KV execution facts and native access counters.
+    pub fn paged_kv_execution_state(&self) -> Result<PagedKvExecutionState, PagedKvError> {
+        let raw = self.paged_kv_state_raw()?;
+        Self::paged_kv_map_state(&raw)
+    }
+
+    fn paged_kv_execution_ref(&self) -> Result<&PagedKvExecution, PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        self.paged_kv_state
+            .as_deref()
+            .ok_or_else(|| PagedKvError::Unsupported("paged KV is not configured".to_string()))
+    }
+
+    /// Register externally supplied host blocks for direct native paged-KV
+    /// attention access.
+    ///
+    /// Blocks are moved into the context's aligned host registry; their
+    /// backing allocations stay stable until unregistered. Duplicate ids and
+    /// wrong-sized buffers are rejected before any native call.
+    pub fn paged_kv_register_blocks(
+        &mut self,
+        blocks: Vec<PagedKvExecutionBlock>,
+    ) -> Result<(), PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        self.paged_kv_require_synchronized()?;
+        let layout = self.paged_kv_execution_ref()?.layout;
+        let mut seen = BTreeSet::new();
+        for block in &blocks {
+            block.validate(&layout)?;
+            if self
+                .paged_kv_state
+                .as_deref()
+                .is_some_and(|state| state.blocks.contains_key(&block.id.get()))
+            {
+                return Err(PagedKvError::InvalidTable(format!(
+                    "block {} is already registered",
+                    block.id
+                )));
+            }
+            if !seen.insert(block.id.get()) {
+                return Err(PagedKvError::DuplicateBlock(block.id));
+            }
+        }
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let mut native_blocks = Vec::with_capacity(blocks.len());
+        for block in &blocks {
+            // SAFETY: blocks are uniquely owned by the mutable input vector;
+            // native stores these pointers only for the registered lifetime.
+            let k_ptr = block.k.as_slice().as_ptr() as *mut c_void;
+            let v_ptr = block.v.as_slice().as_ptr() as *mut c_void;
+            native_blocks.push(forge_sys::llama_paged_kv_block {
+                id: block.id.get(),
+                generation: block.generation,
+                k: k_ptr,
+                v: v_ptr,
+                k_bytes: layout.block_bytes_k(),
+                v_bytes: layout.block_bytes_v(),
+                immutable: u32::from(block.immutable),
+                reserved: 0,
+            });
+        }
+        // SAFETY: raw is a live context; descriptors point at stable heap
+        // allocations in `blocks`, which stays alive through the call.
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_register_blocks(
+                self.raw,
+                native_blocks.as_ptr(),
+                native_blocks.len(),
+            )
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(paged_status_error("register_blocks", status));
+        }
+        let state = self.paged_kv_state.as_deref_mut().expect("configured");
+        for block in blocks {
+            state.blocks.insert(block.id.get(), block);
+        }
+        Ok(())
+    }
+
+    /// Unregister one external host block after execution completion.
+    ///
+    /// Rejects with [`PagedKvError::Inflight`] while native work is pending and
+    /// with [`PagedKvError::NativeStatus`] (BUSY) while a sequence table still
+    /// references the block. On success the owned host allocation is dropped.
+    pub fn paged_kv_unregister_block(
+        &mut self,
+        block_id: PagedKvBlockId,
+        expected_generation: u64,
+    ) -> Result<(), PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        self.paged_kv_require_synchronized()?;
+        let Some(state) = self.paged_kv_state.as_deref() else {
+            return Err(PagedKvError::Unsupported(
+                "paged KV is not configured".to_string(),
+            ));
+        };
+        let Some(block) = state.blocks.get(&block_id.get()) else {
+            return Err(PagedKvError::MissingBlock(block_id));
+        };
+        if block.generation != expected_generation {
+            return Err(PagedKvError::StaleGeneration {
+                expected: expected_generation,
+                actual: block.generation,
+            });
+        }
+        // SAFETY: raw is live; native validates busy/reference state.
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_unregister_block(
+                self.raw,
+                block_id.get(),
+                expected_generation,
+            )
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(paged_status_error("unregister_block", status));
+        }
+        self.paged_kv_state
+            .as_deref_mut()
+            .expect("configured")
+            .blocks
+            .remove(&block_id.get());
+        Ok(())
+    }
+
+    /// Bind or replace one sequence's logical-to-physical block table.
+    ///
+    /// `committed_tokens` must match the sequence's committed native cell
+    /// range (`0` for a fresh sequence; after truncation use the new committed
+    /// count). `expected_generation` must equal the current table generation
+    /// (`0` when the sequence has no table yet).
+    pub fn paged_kv_set_sequence(
+        &mut self,
+        sequence: SeqId,
+        generation: u64,
+        expected_generation: u64,
+        block_ids: &[PagedKvBlockId],
+        committed_tokens: u32,
+    ) -> Result<PagedKvSequenceInfo, PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        self.paged_kv_require_synchronized()?;
+        let state = self
+            .paged_kv_state
+            .as_deref()
+            .ok_or_else(|| PagedKvError::Unsupported("paged KV is not configured".to_string()))?;
+        let limit = if self.kv_unified {
+            self.max_parallel_seqs
+        } else {
+            self.n_seq_max
+        };
+        if sequence >= limit {
+            return Err(PagedKvError::SequenceOutOfRange { sequence, limit });
+        }
+        if generation == 0 {
+            return Err(PagedKvError::InvalidTable(
+                "table generation must be non-zero".to_string(),
+            ));
+        }
+        let block_tokens = state.layout.block_tokens();
+        let capacity = (block_ids.len() as u64)
+            .checked_mul(block_tokens as u64)
+            .ok_or_else(|| PagedKvError::InvalidTable("table capacity overflow".to_string()))?;
+        if capacity > u32::MAX as u64 {
+            return Err(PagedKvError::InvalidTable(
+                "table capacity exceeds u32".to_string(),
+            ));
+        }
+        if committed_tokens as u64 > capacity {
+            return Err(PagedKvError::InvalidTable(format!(
+                "committed_tokens {committed_tokens} exceed table capacity {capacity}"
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        for block_id in block_ids {
+            if !state.blocks.contains_key(&block_id.get()) {
+                return Err(PagedKvError::MissingBlock(*block_id));
+            }
+            if !seen.insert(block_id.get()) {
+                return Err(PagedKvError::DuplicateBlock(*block_id));
+            }
+        }
+        let seq_id = c_int::try_from(sequence)
+            .map_err(|_| PagedKvError::SequenceOutOfRange { sequence, limit })?;
+        let ids: Vec<u64> = block_ids.iter().map(|id| id.get()).collect();
+        // SAFETY: raw is live; ids slice lives through the call; native
+        // validates stale generation and committed range.
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_set_sequence(
+                self.raw,
+                seq_id,
+                ids.as_ptr(),
+                ids.len(),
+                committed_tokens,
+                generation,
+                expected_generation,
+            )
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            if status == forge_sys::paged_kv_status::STALE_GENERATION {
+                let actual = self
+                    .paged_kv_sequence_info(sequence)
+                    .map(|info| info.generation)
+                    .unwrap_or(0);
+                return Err(PagedKvError::StaleGeneration {
+                    expected: expected_generation,
+                    actual,
+                });
+            }
+            return Err(paged_status_error("set_sequence", status));
+        }
+        self.paged_kv_sequence_info(sequence)
+    }
+
+    /// Remove one sequence's paged block table after execution completion.
+    pub fn paged_kv_remove_sequence(
+        &mut self,
+        sequence: SeqId,
+        expected_generation: u64,
+    ) -> Result<(), PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        self.paged_kv_require_synchronized()?;
+        let limit = if self.kv_unified {
+            self.max_parallel_seqs
+        } else {
+            self.n_seq_max
+        };
+        if sequence >= limit {
+            return Err(PagedKvError::SequenceOutOfRange { sequence, limit });
+        }
+        let seq_id = c_int::try_from(sequence)
+            .map_err(|_| PagedKvError::SequenceOutOfRange { sequence, limit })?;
+        // SAFETY: raw is live; native validates generation/refs.
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_remove_sequence(self.raw, seq_id, expected_generation)
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            if status == forge_sys::paged_kv_status::STALE_GENERATION {
+                let actual = self
+                    .paged_kv_sequence_info(sequence)
+                    .map(|info| info.generation)
+                    .unwrap_or(0);
+                return Err(PagedKvError::StaleGeneration {
+                    expected: expected_generation,
+                    actual,
+                });
+            }
+            return Err(paged_status_error("remove_sequence", status));
+        }
+        Ok(())
+    }
+
+    /// Query one sequence's live paged block-table facts.
+    pub fn paged_kv_sequence_info(
+        &self,
+        sequence: SeqId,
+    ) -> Result<PagedKvSequenceInfo, PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        let limit = if self.kv_unified {
+            self.max_parallel_seqs
+        } else {
+            self.n_seq_max
+        };
+        if sequence >= limit {
+            return Err(PagedKvError::SequenceOutOfRange { sequence, limit });
+        }
+        let seq_id = c_int::try_from(sequence)
+            .map_err(|_| PagedKvError::SequenceOutOfRange { sequence, limit })?;
+        let mut raw = forge_sys::llama_paged_kv_sequence_info::default();
+        // SAFETY: raw is live; out points to writable storage.
+        let status =
+            unsafe { forge_sys::llama_context_paged_kv_sequence_info(self.raw, seq_id, &mut raw) };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(paged_status_error("sequence_info", status));
+        }
+        Ok(PagedKvSequenceInfo {
+            generation: raw.generation,
+            committed_tokens: raw.committed_tokens,
+            capacity_tokens: raw.capacity_tokens,
+            n_blocks: raw.n_blocks,
+        })
+    }
+
+    /// Copy one registered block's metadata and bytes out of the native host
+    /// registry (for inspection or to build a COW replacement block).
+    pub fn paged_kv_copy_block(
+        &self,
+        block_id: PagedKvBlockId,
+    ) -> Result<PagedKvExecutionBlock, PagedKvError> {
+        self.paged_kv_require_enabled()?;
+        let state = self
+            .paged_kv_state
+            .as_deref()
+            .ok_or_else(|| PagedKvError::Unsupported("paged KV is not configured".to_string()))?;
+        state
+            .blocks
+            .get(&block_id.get())
+            .cloned()
+            .ok_or(PagedKvError::MissingBlock(block_id))
     }
 }

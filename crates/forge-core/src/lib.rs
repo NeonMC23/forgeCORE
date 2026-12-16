@@ -87,8 +87,10 @@ pub use model::{
 };
 pub use paged_kv::{
     PagedKvBlockId, PagedKvBlockMapping, PagedKvBlockMut, PagedKvBlockRef, PagedKvBlockTable,
-    PagedKvCapabilities, PagedKvCompletion, PagedKvError, PagedKvFormat, PagedKvLayout,
-    PagedKvNativeObservation, PagedKvTransferReport, PAGED_KV_CONTRACT_VERSION,
+    PagedKvCapabilities, PagedKvCompletion, PagedKvError, PagedKvExecutionBlock,
+    PagedKvExecutionState, PagedKvFormat, PagedKvHostBytes, PagedKvLayout,
+    PagedKvNativeObservation, PagedKvSequenceInfo, PagedKvTransferReport,
+    PAGED_KV_CONTRACT_VERSION,
 };
 pub use quant::{block_spec, row_bytes, tensor_bytes, BlockSpec, QuantFormat};
 pub use residency::{

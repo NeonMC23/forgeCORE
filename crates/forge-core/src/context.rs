@@ -259,6 +259,13 @@ pub struct ContextOptions {
     /// Opt-in read-only expert-routing observation. CPU model execution only;
     /// see [`ExpertRoutingOptions`].
     pub routing: Option<ExpertRoutingOptions>,
+    /// Opt-in R11.7 native external paged-KV execution mode.
+    ///
+    /// When true the native context creates a metadata-only KV cache and
+    /// requires externally supplied paged host blocks plus per-sequence block
+    /// tables before decode. The default false preserves the ordinary
+    /// contiguous native KV cache and all R11.6 copy-bridge APIs.
+    pub paged_kv: bool,
 }
 
 impl Default for ContextOptions {
@@ -285,6 +292,7 @@ impl Default for ContextOptions {
             type_v: DType::F16,
             trace: None,
             routing: None,
+            paged_kv: false,
         }
     }
 }
@@ -401,6 +409,8 @@ pub struct Context {
     model_mappings: BTreeMap<String, TensorMappingInfo>,
     dispatch: Option<Box<DispatchState>>,
     expert_observer: Option<Box<ExpertObserverState>>,
+    paged_kv_enabled: bool,
+    paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
 }
 
 impl Drop for Context {
@@ -496,6 +506,7 @@ impl Context {
             params.offload_kqv = options.offload_kqv;
             params.op_offload = options.op_offload;
             params.kv_unified = options.kv_unified;
+            params.paged_kv = options.paged_kv;
             params.type_k = options.type_k.ggml_type();
             params.type_v = options.type_v.ggml_type();
             params.cb_eval = trace_state.as_ref().map(|_| {
@@ -595,6 +606,8 @@ impl Context {
                     .collect(),
                 dispatch: None,
                 expert_observer: None,
+                paged_kv_enabled: options.paged_kv,
+                paged_kv_state: None,
             })
         }
     }
@@ -1172,6 +1185,7 @@ mod tests {
         assert_eq!(options.flash_attn, FlashAttnType::Auto);
         assert_eq!(options.type_k, DType::F16);
         assert_eq!(options.type_v, DType::F16);
+        assert!(!options.paged_kv);
     }
 
     #[test]

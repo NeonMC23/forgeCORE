@@ -608,7 +608,7 @@ fn paged_kv_bridge_requires_explicit_flash_attention_and_rejects_bad_sequence() 
     ));
     let capabilities = context.paged_kv_capabilities();
     assert_eq!(capabilities.contract_version, PAGED_KV_CONTRACT_VERSION);
-    assert!(!capabilities.native_attention_external_blocks);
+    assert!(capabilities.native_attention_external_blocks);
     assert!(capabilities.explicit_host_copy_boundary);
     assert!(!capabilities.device_block_storage);
 }
