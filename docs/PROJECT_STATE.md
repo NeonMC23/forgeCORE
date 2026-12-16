@@ -82,7 +82,7 @@ exists.
 
 ## Native resource-lifetime contract (2026-10-30)
 
-The native pin is unchanged. The tracked residency patch now adds:
+The native pin is unchanged. The tracked native patch series now adds:
 
 - a model-scoped shared/exclusive execution gate: contexts hold a shared lease
   from asynchronous graph submission through `llama_synchronize`/destruction;
@@ -133,8 +133,8 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   plus model-scoped and tensor-scoped Linux page release:
   `Model::release_mapping_pages()`, `Model::tensor_mappings()`, and
   `Model::release_tensor_pages()`. These are supplied by the documented
-  `patches/llama-model-residency.patch`; the default `Auto`/`Mmap` behavior is
-  unchanged. Tensor metadata identifies only exact model-owned mapping
+  ordered native patch series in `patches/` (`patches/native-manifest.json`);
+  the default `Auto`/`Mmap` behavior is unchanged. Tensor metadata identifies only exact model-owned mapping
   fragments; range release skips pages shared with unselected file-backed
   tensors and never unmaps or invalidates pointers. Unsupported platforms
   return `ENOTSUP`. A bounded Linux `MADV_WILLNEED` prefetch hint and a
@@ -189,6 +189,48 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   verification result at this consolidation milestone: **455 passed, 0 failed,
   37 ignored** (including 8 deterministic `paged_kv` integration tests and the
   opt-in `paged_kv_real` test; R11.6 unit tests are in the library unit total).
+
+## R11.7 native external paged-KV execution (2026-12-17)
+
+- **Verdict:** complete for the validated CPU `llama`/`qwen2` scope; native CPU
+  attention consumes external host paged KV blocks directly through a per-
+  sequence block table. R11.6 copy bridge and R11.4 expert boundary preserved;
+  GPU/device KV, quantized KV and general model families remain explicit
+  non-claims.
+- **Native changes:** tracked patch series (`patches/0001..0006` +
+  `patches/native-manifest.json`, `scripts/native_patches.py`,
+  `docs/NATIVE_BACKEND_MAINTENANCE.md`) replaces the monolith. R11.7 adds
+  opt-in `llama_context_params.paged_kv`, metadata-only KV cache with no
+  contiguous K/V allocation, block registry/sequence tables, direct external-
+  block K/V store and paged attention custom CPU ops, busy/stale/COW/generation
+  validation. Arithmetic reuses GGML CPU vector/softmax and flash/tinyBLAS-
+  equivalent accumulation, giving bitwise parity on validated cases.
+- **forgeCORE API:** `ContextOptions::paged_kv`; new `PagedKvHostBytes`,
+  `PagedKvExecutionBlock`, `PagedKvExecutionState`, `PagedKvSequenceInfo`;
+  `Context::{paged_kv_enabled, paged_kv_configure, paged_kv_register_blocks,
+  paged_kv_unregister_block, paged_kv_set_sequence, paged_kv_remove_sequence,
+  paged_kv_sequence_info, paged_kv_copy_block, paged_kv_execution_state}` and
+  `PagedKvError::NativeStatus`; `PagedKvCapabilities` now truthfully reports
+  native external paged attention; R11.6 `export_paged_kv`/`import_paged_kv`/
+  `observe_paged_kv` remain.
+- **Gating/lifecycle:** configure/register/set/remove/unregister reject while
+  native execution is in flight (`Inflight`/`BUSY`); unregister rejects while
+  blocks are referenced; double release/missing blocks reject; shared/immutable
+  block writes fail before mutation (explicit COW); missing table/capacity
+  failures leave the context recoverable after rebinding.
+- **Validation:** `paged_kv_execution` (9 deterministic tests) covers F32/F16/
+  BF16 with flash enabled/disabled, block boundaries/partial blocks, multi-
+  sequence tables, copy_seq shared prefix + COW + immutable prefix/rejection,
+  truncation/table updates/stale generations, failure recovery, block lifecycle,
+  counter/external-byte writes, table-order consumption and unsupported configs;
+  R11.6 `paged_kv` (8 tests) and R11.4 expert tests remain green. Local
+  Qwen2.5-1.5B-Instruct Q4_0 CPU validation (`paged_kv_native_real`) matched
+  contiguous prompt/next logits with max abs diff `0.000000000` for flash-f16,
+  flash-f32, noflash-f16 and noflash-f32. Evidence:
+  `docs/evidence/R11_7_PAGED_KV/{real_qwen25_1_5b_native_paged.json,
+  paged_kv_native_benchmark.json}`. Fresh native build and manifest series
+  verification are documented in `docs/NATIVE_BACKEND_MAINTENANCE.md` and
+  `docs/VERIFICATION.md`.
 
 ## R11.6 native paged-KV boundary (2026-12-16)
 
@@ -275,9 +317,10 @@ Results:
 
 ### Mapping residency evidence (2026-10-25)
 
-The native tree is the pinned v0.5.0 checkout plus the documented
-`patches/llama-model-residency.patch`; `setup-native.sh` applies it
-idempotently and verifies the upstream SHA first. The patch adds
+The native tree is the pinned v0.5.0 checkout plus the documented ordered
+patch series in `patches/` (`patches/native-manifest.json`);
+`setup-native.sh` applies the series idempotently and verifies the upstream
+SHA and manifest hashes first. The series adds
 `MmapNoPrefetch` and `llama_model_release_pages`; `llama_model_params` layout
 and default `Auto`/`Mmap` behavior are unchanged.
 

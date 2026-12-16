@@ -5,6 +5,54 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R11.7 native external paged KV execution (2026-12-17)
+
+### Added
+
+- Native CPU external paged-KV execution in the patched pinned llama.cpp/ggml
+  root: opt-in `llama_context_params.paged_kv`, metadata-only KV cache (no
+  internal contiguous KV buffer allocation), external host block registry,
+  per-sequence logical-to-physical block tables, direct external-block K/V store
+  and paged-attention graph custom ops, completion/busy gating, generation/stale
+  validation, shared-prefix/COW/immutable rejection, truncation and explicit
+  unsupported-model/config errors.
+- forgeCORE safe API: `ContextOptions::paged_kv`;
+  `PagedKvHostBytes`, `PagedKvExecutionBlock`, `PagedKvExecutionState`,
+  `PagedKvSequenceInfo`; `Context::{paged_kv_enabled, paged_kv_configure,
+  paged_kv_register_blocks, paged_kv_unregister_block, paged_kv_set_sequence,
+  paged_kv_remove_sequence, paged_kv_sequence_info, paged_kv_copy_block,
+  paged_kv_execution_state}`; `PagedKvError::NativeStatus`; updated
+  `PagedKvCapabilities` truthful native-flag. Existing R11.6 descriptors/table
+  and `export_paged_kv`/`import_paged_kv`/`observe_paged_kv` copy-bridge APIs
+  are preserved.
+- Native patch series maintenance system: replaced the single monolith with
+  six ordered patches, added `patches/native-manifest.json` (pin, hashes,
+  changed-file hashes), `scripts/native_patches.py` apply/verify commands,
+  clean-checkout series replay verification, and
+  `docs/NATIVE_BACKEND_MAINTENANCE.md`.
+- Deterministic tests `crates/forge-core/tests/paged_kv_execution.rs` (parity
+  F32/F16/BF16 flash/no-flash, block boundaries, multiple sequences, shared
+  prefix/COW, immutable blocks, truncation, stale generations, failure recovery,
+  in-flight/refcount/double-release lifecycle, block-table consumption,
+  unsupported configs), opt-in real validation
+  `crates/forge-core/tests/paged_kv_native_real.rs`, and benchmark
+  `examples/paged_kv_native_bench.rs`.
+- Read-only RAMforge adapter contract
+  `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md` (no RAMforge changes).
+- Machine-readable R11.7 evidence under `docs/evidence/R11_7_PAGED_KV/`.
+
+### Validation
+
+- R11.7 deterministic and R11.6 regression suites pass in the default CPU
+  workspace test run.
+- Local Qwen2.5-1.5B-Instruct Q4_0 CPU validation over `paged_kv_native_real`
+  matched contiguous prompt/next logits with max abs diff `0.000000000` for
+  flash-f16, flash-f32, noflash-f16 and noflash-f32; fresh native build and
+  manifest series verification pass.
+- R11.4 expert-boundary and R11.2/R11.6 residency/copy-bridge tests remain
+  green. GPU/CUDA paged execution, quantized KV and device KV tiers remain
+  explicit non-claims.
+
 ## Unreleased — foundation consolidation (2026-12-16)
 
 ### Added

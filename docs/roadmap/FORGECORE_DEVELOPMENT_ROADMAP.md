@@ -62,7 +62,7 @@ Guardrails for all future milestones:
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Implemented locally (2026-12-16):** metadata/MSRV 1.88, API_COMPATIBILITY/CHANGELOG policy, contract test; tag/release and publishing deliberately deferred | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Context modularization complete (2026-12-16):** context/{trace,dispatch,staging,expert}.rs; backend-neutral staging abstraction remains FC-5; orphan files removed in FC-0 | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Implemented locally (2026-12-16):** unconditional header/symbol checks, C ABI probe + compile-time layout assertions, expert FFI hardening, MSRV CI; CUDA hardware validation still environment-dependent/non-reproducible | Medium |
-| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Partial (R11.3/R11.6, 2026-12-16):** CPU routed-expert static host-slab binding + actual-demand boundary (`EXPERT_BOUNDARY.md`); paged-KV descriptors + explicit native sequence-state copy/repack bridge (`PAGED_KV.md`, native PagedAttention blocked on backend extension); Buffer facts-only, CUDA-specific staging, generic explicit bufts/overrides still open | High |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Partial (R11.3/R11.7, 2026-12-17):** CPU routed-expert static host-slab binding + actual-demand boundary (`EXPERT_BOUNDARY.md`); R11.7 native CPU external paged-KV execution with direct external-block attention, block tables, COW/truncation/lifecycle validation (`PAGED_KV.md`); R11.6 copy bridge retained; Buffer facts-only, CUDA-specific staging, generic explicit bufts/overrides, GPU/device KV and generic staging remain open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
 | FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Missing** | High |
 | FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **CUDA-only experimental** | High |
@@ -257,11 +257,20 @@ consumer design (RAMforge out-of-core/multi-device planning) required.
 **R11.6 paged-KV progress (2026-12-16):** `forge_core::paged_kv` exposes
 validated host block descriptors/table and explicit synchronous native
 sequence-state export/import (`Context::{export_paged_kv, import_paged_kv,
-observe_paged_kv}`). The pinned native attention path still consumes only the
-internal contiguous KV cache; genuine native PagedAttention requires a
-protected native source extension (external block-table cache + attention
-kernel/graph consumption + graph lifetime protocol). See `docs/PAGED_KV.md`.
-This is partial progress toward FC-5, not completion.
+observe_paged_kv}`). This copy/repack bridge remains supported.
+
+**R11.7 native paged-KV progress (2026-12-17):** the pinned llama.cpp/ggml
+tree is extended via a maintained patch series so opt-in CPU native attention
+consumes externally managed host paged blocks directly through per-sequence
+block tables with no internal contiguous KV allocation/copy/repack, preserving
+the default contiguous path and R11.6 bridge. Validated deterministic and real
+Qwen2.5-1.5B F32/F16 flash/no-flash parity is bitwise; multiple sequences,
+shared prefix/COW, immutability, truncation, generations, failure recovery and
+in-flight/refcount release gating are tested. CPU llama/qwen2 scope only; GPU/
+device KV, quantized KV and backend-neutral buffer/generic staging remain open.
+See `docs/PAGED_KV.md`, `docs/NATIVE_BACKEND_MAINTENANCE.md` and
+`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`. This is partial progress
+toward FC-5, not full completion.
 
 **Acceptance criteria**
 - `Buffer`/buffer-type/transfer APIs are usable end-to-end with tests on CPU

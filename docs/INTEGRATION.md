@@ -49,8 +49,9 @@ Studio workflows/plugins.
 ## 3. Interfaces forgeCORE provides to RAMforge
 
 RAMforge's adapter consumes the following safe surfaces (RAMforge baseline
-pinned to forgeCORE `113d30febbec9542a14460d1033fd71aaea13908`; current R11.5
-host paged KV manager is not yet wired to the R11.6 bridge):
+pinned to forgeCORE `113d30febbec9542a14460d1033fd71aaea13908`; the R11.5 host
+paged KV manager is not yet wired to R11.6/R11.7; the read-only R11.7 adapter
+contract is [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)):
 
 | Surface | API / purpose | Stability recommendation |
 |---|---|---|
@@ -63,7 +64,7 @@ host paged KV manager is not yet wired to the R11.6 bridge):
 | Residency/lifetime facts | `Model::{instance_id,lifetime_state,residency_contract_version,release_mapping_pages,tensor_mappings,release_tensor_pages,prefetch_tensor_pages,sample_tensor_pages}`, `Context::lifetime_state`, `ResidencyError`, `PageSample`/`PageReleaseResult` | Stable core Linux contract version 1; platform-unsupported explicit |
 | Observation/diagnostics | `ContextTraceOptions`/`TraceEvent`, `NodeDispatchOptions`/events/summary, `ExpertRoutingOptions`/observations | Experimental/advanced; diagnostics-only, CPU/pin-specific |
 | Expert boundary (R11.3) | `Model::{expert_info, expert_tensors}`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, expert_boundary_events, expert_lifecycle_state}`, `ExpertDemandHandler` and `expert` types | Advanced contract version 1, CPU host-slab static placement and actual-demand windows; no GPU/VRAM/async/prefetch claim |
-| Paged KV boundary (R11.6) | `forge_core::paged_kv` descriptors/table/errors and `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv, observe_paged_kv}` | Advanced contract version 1, explicit host copy/repack bridge only; native attention does not consume external blocks and native PagedAttention is blocked on a native extension (`PAGED_KV.md`) |
+| Paged KV boundary (R11.7, preserving R11.6) | `forge_core::paged_kv` descriptors/table/errors/execution types and `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv, observe_paged_kv, paged_kv_enabled, paged_kv_configure, paged_kv_register_blocks, paged_kv_unregister_block, paged_kv_set_sequence, paged_kv_remove_sequence, paged_kv_sequence_info, paged_kv_copy_block, paged_kv_execution_state}` plus `ContextOptions::paged_kv` | Advanced contract version 1: native CPU attention directly consumes external host blocks through per-sequence block tables (no contiguous KV allocation/copy/repack in paged mode), with F32/F16/BF16, multi-sequence/prefix/COW/truncation/lifecycle validation; R11.6 synchronous copy/repack bridge retained. CPU only, no quantized KV/device KV/GPU claims (`PAGED_KV.md`, `RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`) |
 | CUDA staging lifecycle | `Context::{stage_layer_cuda, staged_layer_info, invalidate_graph, evict_layer_cuda, staging_state, stage_layer_pending_cuda, commit_pending_cuda, commit_pending_delta_cuda, discard_pending_cuda, set_staging_pool_limit, set_staging_standby_limit, ...}` and `forge_core::staging` (`Engine`, `StagingBuffer`, direct fd reads, batch H2D) | Experimental/backend-specific; CUDA-driver-specific, requires native patch and recorded GPU validation |
 | GGUF inspection / quant geometry | `forge_core::gguf` (`inspect*`), `QuantFormat`, `block_spec`, `row_bytes`, `tensor_bytes` | Stable strict contract; RAMforge has separate richer parser |
 
@@ -81,7 +82,7 @@ host paged KV manager is not yet wired to the R11.6 bridge):
   legacy backend and validation; that is runtime-owned historical behavior,
   not a duplicate native abstraction. forgeCORE's frozen `reference/` oracles
   are validation-only.
-- **Advanced residency/staging:** the native residency patch, page release,
+- **Advanced residency/staging:** the native patch series, page release,
   sampling, node-dispatch and CUDA staging primitives live in forgeCORE because
   they require native API access; policy/decision-making remains in RAMforge.
   This is correct by dependency direction, but these APIs are experimental and
@@ -104,8 +105,10 @@ host paged KV manager is not yet wired to the R11.6 bridge):
   verified published Git revisions and avoid permanent local paths.
 - Explicit contract versions are `RESIDENCY_CONTRACT_VERSION = 1`,
   `EXPERT_CONTRACT_VERSION = 1`, and `PAGED_KV_CONTRACT_VERSION = 1` (the last
-  covers the explicit host copy/repack boundary; native PagedAttention remains
-  unimplemented). No general API/backend capability negotiation exists yet.
+  covers both the R11.6 copy/repack boundary and R11.7 native CPU external
+  paged execution; native paged capability is truthfully reported by
+  `PagedKvCapabilities`). No general API/backend capability negotiation exists
+  yet.
 
 ## 6. Required interface discipline for future work
 

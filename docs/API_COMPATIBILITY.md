@@ -82,19 +82,27 @@ lockstep.
   the decode thread and must not re-enter decode/context mutation. A binding
   call from inside a demand callback is permitted only when the context is the
   sole active and in-flight context; otherwise it returns `Busy`.
-- **Paged KV boundary (contract version 1, R11.6):**
+- **Paged KV boundary (contract version 1, R11.7):**
   `forge_core::paged_kv::{PagedKvFormat, PagedKvLayout, PagedKvBlockId,
   PagedKvBlockTable, PagedKvBlockMut, PagedKvBlockRef, PagedKvCapabilities,
-  PagedKvTransferReport, PagedKvNativeObservation, PagedKvError}` and
-  `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv,
-  observe_paged_kv}`. This is an explicit synchronous host copy/repack boundary
-  between native sequence KV state and caller-owned host paged blocks. Native
-  attention does **not** consume external paged blocks; PagedAttention is not
-  implemented and is blocked on a native extension (see `docs/PAGED_KV.md`).
-  Supported format subset: F32/F16/BF16, equal K/V types, standard
-  single-attention `llama_kv_cache`, contiguous positions from zero, explicit
-  `FlashAttnType::Enabled`/`Disabled`, empty destination for import. No device
-  KV tier or quantized KV support.
+  PagedKvTransferReport, PagedKvNativeObservation, PagedKvError,
+  PagedKvHostBytes, PagedKvExecutionBlock, PagedKvExecutionState,
+  PagedKvSequenceInfo}` and `Context::{paged_kv_capabilities,
+  export_paged_kv, import_paged_kv, observe_paged_kv, paged_kv_enabled,
+  paged_kv_configure, paged_kv_register_blocks, paged_kv_unregister_block,
+  paged_kv_set_sequence, paged_kv_remove_sequence, paged_kv_sequence_info,
+  paged_kv_copy_block, paged_kv_execution_state}` plus
+  `ContextOptions::paged_kv` (opt-in, default false). R11.7 native CPU
+  attention consumes externally supplied host paged blocks directly through the
+  bound per-sequence block table (`native_attention_external_blocks = true`),
+  with no contiguous KV allocation/copy during decode. The R11.6 explicit
+  synchronous host copy/repack bridge remains available with its original
+  semantics. Supported validated scope: CPU-only `llama`/`qwen2` standard
+  single-attention homogeneous caches, F32/F16/BF16 host blocks, multiple
+  sequences, shared prefix/COW, truncation and lifecycle validation; quantized
+  KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap models and
+  GPU/CUDA paged execution are explicit unsupported/non-claims. See
+  `docs/PAGED_KV.md` and `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`.
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -173,11 +181,11 @@ lockstep.
   crates, `libc` (Unix), and transitively the native linkage; `forge-staging`
   uses `cc` only at build time.
 - **Native dependency:** `scripts/setup-native.sh` pin
-  (`v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`) and
-  `patches/llama-model-residency.patch` are the single source of truth.
-  Bumping the pin requires updating the setup script, refreshing the patch,
-  re-running the header/ABI probe and full validation, and documenting the
-  change; changing the pin without that evidence is not permitted.
+  (`v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`) plus the tracked
+  ordered series in `patches/` and `patches/native-manifest.json` are the
+  source of truth. Bumping the pin requires updating the setup script/manifest,
+  porting the series, re-running the header/ABI probe and full validation, and
+  documenting the change; see `docs/NATIVE_BACKEND_MAINTENANCE.md`.
 - **Consumer pinning:** RAMforge should pin a published forgeCORE tag/commit
   and rely on the public surface above. A local sibling `[patch]` override is
   only a development bridge and must be removed when the consumer switches to

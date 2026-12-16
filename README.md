@@ -195,28 +195,47 @@ RAMforge measured Qwen four-layer host preparation falling from 276 ms to
 178 ms with direct coalesced reads, and about 7% lower end-to-end latency with
 asynchronous host reads. See `docs/NATIVE.md`.
 
-## Paged KV boundary and explicit copy bridge (R11.6)
+## Paged KV execution and copy bridge (R11.7)
 
-`forge_core::paged_kv` defines a provider-neutral, validated paged KV
-descriptor/block-table boundary (`PagedKvLayout`, `PagedKvFormat`,
-`PagedKvBlockId`, `PagedKvBlockTable`, `PagedKvBlockMut/Ref`, `PagedKvError`)
-and an explicit synchronous native sequence-state copy/repack bridge:
-`Context::export_paged_kv`, `Context::import_paged_kv`,
-`Context::observe_paged_kv`, and `Context::paged_kv_capabilities`.
+`forge_core::paged_kv` provides validated paged KV descriptors/block tables and
+two paths over the pinned llama.cpp/ggml backend:
 
-The pinned native backend still owns a contiguous internal KV cache and has no
-external block-table or paged-attention hook; the bridge copies committed KV
-state to/from caller-owned host paged blocks via the public
-`llama_state_seq_*` APIs. Native attention does **not** consume external paged
-blocks, and native PagedAttention remains a documented future native-extension
-work item. Supported deterministic paths cover standard single-attention
-caches, F32/F16/BF16, explicit flash attention Enabled/Disabled (including the
-transposed-V layout), contiguous positions from zero, truncation/re-append,
-COW/immutable block rejection, stale generation and failure recovery. Real
-Qwen2.5-1.5B validation matched contiguous next-token logits with zero max abs
-diff. See [`docs/PAGED_KV.md`](docs/PAGED_KV.md), the R11.6 section of
-[`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md), and machine-readable evidence
-under [`docs/evidence/R11_6_PAGED_KV/`](docs/evidence/R11_6_PAGED_KV/).
+1. **R11.7 native external paged execution (opt-in `ContextOptions::paged_kv`)**
+   — the native CPU attention graph writes K/V directly into externally
+   supplied host blocks and reads them through a per-sequence logical-to-
+   physical block table. `llama_kv_cache` is metadata-only in this mode (no
+   internal contiguous KV allocation), and there is no contiguous-cache copy or
+   repack during decode. Safe APIs cover configuration (`paged_kv_configure`),
+   block registration/release (`paged_kv_register_blocks`,
+   `paged_kv_unregister_block`), sequence tables (`paged_kv_set_sequence`,
+   `paged_kv_remove_sequence`, `paged_kv_sequence_info`), COW inspection
+   (`paged_kv_copy_block`), and execution counters/state
+   (`paged_kv_execution_state`). Deterministic tests cover F32/F16/BF16 with
+   flash enabled/disabled, multiple block boundaries, multiple sequences,
+   shared prefix/COW, immutable blocks, truncation, generation validation,
+   failure recovery and in-flight/refcount release gating. Local Qwen2.5-1.5B
+   Q4_0 CPU validation matched contiguous prompt/next logits with max abs diff
+   `0.000000000` across flash/no-flash F32/F16.
+2. **R11.6 explicit copy/repack bridge (preserved)** — provider-neutral
+   descriptors and `Context::{export_paged_kv, import_paged_kv,
+   observe_paged_kv, paged_kv_capabilities}` perform synchronous native
+   sequence-state copy/repack between the contiguous cache and caller-owned
+   host paged blocks via `llama_state_seq_*`; it is not used by R11.7 native
+   paged attention during decode.
+
+Supported validated native scope is CPU-only `llama`/`qwen2` standard-
+attention models with homogeneous geometry, F32/F16/BF16 host blocks, and no
+quantized KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap, device KV
+tier or GPU/CUDA paged claim; unsupported configurations fail explicitly.
+Native changes are isolated in the tracked ordered patch series
+(`patches/0001..0006` + `patches/native-manifest.json`) with maintenance
+procedures in [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md).
+See [`docs/PAGED_KV.md`](docs/PAGED_KV.md),
+[`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md),
+[`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md), evidence under
+[`docs/evidence/R11_7_PAGED_KV/`](docs/evidence/R11_7_PAGED_KV/), and the
+preserved R11.6 evidence under
+[`docs/evidence/R11_6_PAGED_KV/`](docs/evidence/R11_6_PAGED_KV/).
 
 ## Controlled residency validation
 
@@ -250,8 +269,12 @@ and invalidation assumptions.
 - `docs/LICENSING.md` — upstream license terms, attribution and committed
   synthetic fixtures.
 - `docs/GGUF_OWNERSHIP.md` — deliberate forgeCORE/RAMforge GGUF split.
-- [`docs/PAGED_KV.md`](docs/PAGED_KV.md) — R11.6 paged-KV boundary, explicit
-  native copy/repack bridge, native backend audit and PagedAttention blocker.
+- [`docs/PAGED_KV.md`](docs/PAGED_KV.md) — R11.7 native external paged-KV
+  execution, R11.6 copy/repack bridge, validation/evidence and non-claims.
+- [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md) —
+  tracked native patch series, manifest, verification and upgrade/porting rules.
+- [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)
+  — read-only RAMforge adapter contract for native paged KV.
 - `docs/PIVOT.md`, `docs/POST_P6_COMPLETENESS_AUDIT.md`,
   `docs/PHASE_6_ENGINEERING_REPORT.md`, `docs/handoff/` — historical evidence
   snapshots (frozen; see the documentation index).
@@ -259,18 +282,19 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-16 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 paged-KV boundary):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
   KV/state primitives, device/backend discovery and capability facts,
   tensor/views/eager F32 ops/graphs/CPU plans, payload-lazy GGUF structural
   inspection, checked quantization geometry, Linux residency contract
-  primitives, and the CPU host-slab expert boundary/static MoE placement
-  contract (contract version 1), and the R11.6 paged-KV descriptor/layout
-  contract with its explicit synchronous native sequence-state copy/repack
-  bridge (host blocks only; native PagedAttention is not implemented and is
-  blocked on a native backend extension).
+  primitives, the CPU host-slab expert boundary/static MoE placement contract
+  (contract version 1), the R11.6 paged-KV descriptor/layout contract with its
+  explicit synchronous native sequence-state copy/repack bridge, and the R11.7
+  native CPU external paged-KV execution path (direct external-block attention
+  through per-sequence block tables; no internal contiguous KV allocation/copy
+  in paged mode; CPU llama/qwen2 F32/F16/BF16 scope).
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
   observation, scheduler trace and expert-routing observation. Recorded
@@ -291,7 +315,7 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **455 passed, 0 failed, 37 ignored**; ignored tests are explicit
+  **465 passed, 0 failed, 38 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` and
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass.
@@ -306,6 +330,6 @@ and invalidation assumptions.
   include an MSRV job. Hosted CPU CI (docs/fixtures, CPU native build/lint/tests,
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
 - Remaining deferred work is recorded honestly in the roadmap: no GPU/VRAM
-  expert tier, no native PagedAttention (blocked on a protected native
-  extension), no generic backend-neutral staging abstraction yet (FC-5), no
-  async/multi-backend scheduler (FC-7+), and no release tag/published crates.
+  expert tier, no GPU/CUDA paged execution or device/quantized KV tier, no
+  generic backend-neutral staging abstraction yet (FC-5), no async/multi-
+  backend scheduler (FC-7+), and no release tag/published crates.

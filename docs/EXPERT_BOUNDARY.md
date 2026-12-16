@@ -2,7 +2,7 @@
 
 Status: **current reference** (R11.3, 2026-12-16). Native revision pin is
 unchanged (`v0.5.0`, `7fe450e19305b828c199d602c23a8337aaa1f03b`); the extension
-lives in the tracked `patches/llama-model-residency.patch`.
+lives in the tracked native patch series (`patches/` + `patches/native-manifest.json`; see `NATIVE_BACKEND_MAINTENANCE.md`).
 
 ## Purpose
 

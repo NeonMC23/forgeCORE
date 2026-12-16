@@ -17,11 +17,12 @@ native integrity validation and CI expectations.
   ```
 
   The native tree must resolve to the pin declared in
-  `scripts/setup-native.sh` (`v0.5.0`,
-  `7fe450e19305b828c199d602c23a8337aaa1f03b`) with
-  `patches/llama-model-residency.patch` applied.
-- Python 3 is only needed for documentation/fixture checks and regeneration;
-  running the committed fixture tests does not require Python packages.
+  `scripts/setup-native.sh` and `patches/native-manifest.json` (`v0.5.0`,
+  `7fe450e19305b828c199d602c23a8337aaa1f03b`) with the manifest-verified
+  patch series applied.
+- Python 3 is needed for documentation/fixture checks, regeneration and native
+  patch-series apply/verify; running committed fixture tests does not require
+  Python packages.
 - Set `FORGE_LLAMA_DIR` and (if not `build`) `FORGE_LLAMA_BUILD_DIR`; the
   verification script exports `LD_LIBRARY_PATH` for the native libraries.
 
@@ -37,7 +38,7 @@ checks. Modes:
 | `sh scripts/verify.sh --lint` | `cargo fmt --all -- --check` and strict Clippy |
 | `sh scripts/verify.sh --docs` | Documentation links plus fixture byte/SHA checks |
 | `sh scripts/verify.sh --fixtures` | Docs/fixture integrity plus full workspace tests (fixtures execute by default) |
-| `sh scripts/verify.sh --native` | Native SHA/tag/untracked/patch integrity check |
+| `sh scripts/verify.sh --native` | Native SHA/tag/untracked/patch-series manifest and clean-replay integrity check |
 | `sh scripts/verify.sh --cuda` | Optional CUDA hardware checks (requires `FORGE_LLAMA_BUILD_DIR=build-cuda`, CUDA runtime libraries and a physical GPU) |
 
 ## Individual commands
@@ -66,14 +67,20 @@ cargo test -p forge-core --test expert_boundary --locked
 cargo test -p forge-core --test expert_boundary_cancel --locked
 cargo test -p forge-core --test expert_boundary_ffi_safety --locked
 cargo test -p forge-core --test paged_kv --locked
+cargo test -p forge-core --test paged_kv_execution --locked
 cargo test -p forge-core --test public_api_contract --locked
 
-# Opt-in real-model paged-KV copy-bridge validation (requires a local standard
-# attention GGUF, e.g. Qwen2.5-1.5B; does not claim native PagedAttention)
+# Opt-in real-model paged-KV validation (requires a local standard-attention
+# GGUF, e.g. Qwen2.5-1.5B). `paged_kv_native_real` validates native external
+# paged execution across flash/no-flash F32/F16; `paged_kv_real` retains the
+# R11.6 explicit copy/repack bridge validation.
+FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
+  cargo test -p forge-core --test paged_kv_native_real --locked -- --ignored --nocapture
 FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
   cargo test -p forge-core --test paged_kv_real --locked -- --ignored --nocapture
 
-# Reproducible JSON microbenchmark of the implemented paged-KV bridge operations
+# Reproducible JSON microbenchmarks: R11.7 native paged execution and R11.6 bridge
+cargo run --quiet -p forge-core --example paged_kv_native_bench --locked
 cargo run --quiet -p forge-core --example paged_kv_bench --locked
 
 # Documentation and fixture integrity
@@ -110,9 +117,11 @@ cargo run --quiet -p forge-core --example devices --locked
      (`mapping_ranges::repacked_tensors_are_reported_anonymous`).
    - GPT-NeoX/Pythia: `FORGE_GPTNEOX_MODEL=<gptneox gguf>`
      (`gptneox_execution`).
-   - Paged-KV copy-bridge real-model parity: `FORGE_PAGED_KV_MODEL=<gguf>`
-     (`paged_kv_real`; explicit host copy/repack bridge only, not native
-     PagedAttention).
+   - Paged-KV real-model parity: `FORGE_PAGED_KV_MODEL=<gguf>` (or
+     `FORGE_PAGED_KV_NATIVE_MODEL` for the native test) for
+     `paged_kv_native_real` (R11.7 native external paged execution across
+     flash/no-flash F32/F16) and `paged_kv_real` (R11.6 explicit copy/repack
+     bridge preservation).
 
    Run them explicitly with `cargo test ... -- --ignored`. If the required
    environment variable is missing, the test fails with a clear prerequisite
@@ -189,19 +198,24 @@ gate.
 
 ## Native pin and patch integrity
 
-`scripts/setup-native.sh` is the single source of truth for the upstream tag
-and commit SHA. `scripts/verify-native-pin.sh` checks:
+`scripts/setup-native.sh` declares the upstream tag/commit and
+`patches/native-manifest.json` is the machine-readable source of truth for
+the ordered patch series, patch hashes and resulting file hashes.
+`scripts/verify-native-pin.sh` calls `scripts/native_patches.py verify-series`
+and checks:
 
-- native checkout HEAD equals the declared commit SHA;
+- native checkout HEAD equals the declared commit SHA and manifest pin;
 - exact tag matches when available;
-- no untracked files exist in the native source tree;
-- the applied `git diff` is byte-identical to
-  `patches/llama-model-residency.patch` (12 files).
+- no unexpected untracked/modified files exist in the native source tree;
+- every series patch hash matches the manifest;
+- the series applies cleanly in order to a fresh pinned checkout materialized
+  from `git archive` and reproduces all 24 changed files byte-for-byte.
 
-If a pin bump occurs, update the scripts/docs together, refresh the patch
-against the new checkout, rebuild the native tree cleanly and rerun the full
-verification suite. Do not edit the pinned upstream checkout or the tracked
-patch to work around a failing check.
+If a pin bump occurs, update the scripts/manifest/docs together, port the
+series per [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md),
+rebuild the native tree cleanly and rerun the full verification suite. Do not
+edit the pinned upstream checkout or the tracked patches to work around a
+failing check.
 
 ## Optional CUDA validation
 
@@ -231,7 +245,8 @@ Required on a dedicated machine/runner:
   - `docs-and-fixtures`: checkout, `scripts/check-docs.sh`,
     `scripts/check-fixtures.sh`.
   - `cpu-verify`: checkout, stable Rust toolchain, cached pinned native CPU
-    build (`scripts/setup-native.sh`), `scripts/verify-native-pin.sh`,
+    build (`scripts/setup-native.sh`; cache key hashes `patches/**`),
+    `scripts/verify-native-pin.sh`,
     `cargo fmt --all -- --check`, strict Clippy, `cargo test --workspace
     --locked`, CPU `devices` example. The workflow uses immutable commit SHAs
     for third-party/release actions.
@@ -240,3 +255,17 @@ Required on a dedicated machine/runner:
   prerequisite check/build and `scripts/verify.sh --cuda`. It is not triggered
   by ordinary pushes/PRs and must not be reported as passing unless a real
   hardware runner executes it.
+
+## R11.7 native paged-KV verification and evidence
+
+- Deterministic parity/lifecycle coverage is in `paged_kv_execution` (9 tests)
+  and R11.6 bridge preservation in `paged_kv` (8 tests); both are in the default
+  workspace suite.
+- Local real Qwen2.5-1.5B-Instruct Q4_0 validation
+  (`paged_kv_native_real`) matched contiguous prompt/next logits with max abs
+  diff `0.0` for flash-f16, flash-f32, noflash-f16 and noflash-f32.
+- Evidence JSON:
+  `docs/evidence/R11_7_PAGED_KV/real_qwen25_1_5b_native_paged.json` and
+  `docs/evidence/R11_7_PAGED_KV/paged_kv_native_benchmark.json`.
+- Native integrity is checked against the manifest/patch series rather than a
+  monolithic patch; see `docs/NATIVE_BACKEND_MAINTENANCE.md`.

@@ -6,7 +6,7 @@ native tree always lives **outside the workspace** under
 
 ```text
 $FORGE_LLAMA_DIR/
-  src/      pinned upstream checkout (tag v0.5.0) + one documented patch
+  src/      pinned upstream checkout (tag v0.5.0) + tracked patch series
   build/    CMake tree; shared libs land in build/bin/
   tools/    ephemeral cmake binary (if the system has none)
   models/   optional local test fixtures (never in the repo)
@@ -43,13 +43,15 @@ cd /home/user/forgeCORE && cargo test --workspace
 
 `setup-native.sh` clones `--depth 1 --branch v0.5.0`, verifies the
 checkout resolves to commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
-(aborting otherwise), applies the documented patch under
-[`patches/llama-model-residency.patch`](../patches/llama-model-residency.patch),
-configures with `BUILD_SHARED_LIBS=ON` and tests/examples/tools off, and
-builds with all cores. Re-running it reuses the checkout, skips an
-already-applied patch, and rebuilds incrementally.
+(aborting otherwise), applies the ordered, hash-verified series listed in
+[`patches/native-manifest.json`](../patches/native-manifest.json) via
+`scripts/native_patches.py`, configures with `BUILD_SHARED_LIBS=ON` and
+tests/examples/tools off, and builds with all cores. Re-running it reuses the
+checkout, verifies/skips an already-applied series, and rebuilds incrementally.
+See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
+series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-The patch adds several narrow capabilities:
+The tracked series adds several narrow capabilities:
 
 - `LLAMA_LOAD_MODE_MMAP_NO_PREFETCH = 5`, which passes `prefetch=false` to the
   existing `init_mappings` path.
@@ -117,6 +119,14 @@ The patch adds several narrow capabilities:
   bind batches pre-allocate all slot tables before committing, and
   callback-scoped binding is only allowed when the context is the sole active
   and in-flight context. See [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md).
+- R11.7 external paged-KV execution (CPU, opt-in `paged_kv`): metadata-only
+  `llama_kv_cache` (no internal contiguous KV buffer allocation), external host
+  block registry and per-sequence block-table C ABI, direct K/V store and paged
+  attention graph custom ops with no contiguous copy/repack, completion/busy
+  lifecycle and generation/COW validation. Supported models are CPU `llama`/
+  `qwen2` standard-attention graphs with F32/F16/BF16 host blocks; unsupported
+  models/configs fail explicitly. See [`PAGED_KV.md`](PAGED_KV.md) and
+  [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md).
 - Build-time ABI verification: `forge-sys/build.rs` requires the pinned
   headers unconditionally, checks every bound `llama_*`/`ggml_*` declaration
   against those headers, compiles a small C probe against the actual headers,
@@ -125,23 +135,27 @@ The patch adds several narrow capabilities:
   fails `cargo check`/tests before linking.
 
 It does not change `llama_model_params` layout or the default `AUTO`/`MMAP`
-behavior. The upstream checkout HEAD remains the pinned SHA; the patch is
-tracked in this repository so the native tree is reproducible.
+behavior. The upstream checkout HEAD remains the pinned SHA; the native
+extensions are tracked as the ordered patch series plus machine-readable
+manifest in this repository so the native tree is reproducible.
 
 ## Pin management
 
 The pin is `LLAMA_TAG`/`LLAMA_SHA` at the top of
-`scripts/setup-native.sh` — the single source of truth. To bump:
+`scripts/setup-native.sh`, mirrored in `patches/native-manifest.json`
+(`upstream.tag`/`commit`). To bump:
 
-1. Edit the tag and expected SHA in that script.
-2. Refresh the patch against the new checkout and keep it minimal.
+1. Edit the tag and expected SHA in `scripts/setup-native.sh` and the manifest.
+2. Port/refresh the ordered series against the new checkout; keep changes
+   minimal and update patch/file hashes in the manifest
+   ([`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)).
 3. `rm -rf "$FORGE_LLAMA_DIR/src" "$FORGE_LLAMA_DIR/build"` and re-run
    the script.
 4. Re-run `forge-sys` build (unconditional header/symbol check + C ABI probe),
-   `sh scripts/verify-native-pin.sh` (applied diff must be byte-identical to
-   the tracked patch and apply cleanly to the pinned checkout), the full
-   validation suite and MSRV check; if the C API changed, update `forge-sys`
-   bindings/layout metadata and this doc and `docs/PIVOT.md`.
+   `sh scripts/verify-native-pin.sh` (clean-checkout series replay must
+   reproduce the active tree), the full validation suite and MSRV check; if the
+   C API changed, update `forge-sys` bindings/layout metadata and this doc and
+   `docs/PIVOT.md`.
 
 ## Backend selection
 
@@ -172,7 +186,7 @@ sh scripts/setup-native-cuda.sh                    # configure + build
 export FORGE_LLAMA_BUILD_DIR=build-cuda
 ```
 
-The script preserves the pin and the residency patch, keeps `GGML_CPU=ON` and
+The script preserves the pin and the manifested patch series, keeps `GGML_CPU=ON` and
 `GGML_CPU_REPACK=ON`, disables NCCL (single-GPU), and verifies that
 `libggml-cuda.so` exports `ggml_backend_cuda_reg`. It refuses to run when
 `nvidia-smi` or `nvcc` is unusable.

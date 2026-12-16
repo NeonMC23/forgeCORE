@@ -7,6 +7,13 @@
 tooling and recorded validation evidence. No source code was changed by this
 audit.
 
+> **Historical snapshot note (2026-12-17):** This audit describes revision
+> `f78b690` with the former single `patches/llama-model-residency.patch`.
+> Current native maintenance uses the ordered series in `patches/` and
+> `patches/native-manifest.json`; current R11.7 paged-KV state is documented in
+> [`PAGED_KV.md`](../PAGED_KV.md) and
+> [`NATIVE_BACKEND_MAINTENANCE.md`](../NATIVE_BACKEND_MAINTENANCE.md).
+
 ---
 
 ## 1. Executive verdict

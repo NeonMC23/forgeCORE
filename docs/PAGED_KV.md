@@ -1,268 +1,259 @@
-# Paged KV boundary and explicit native copy bridge (R11.6)
+# Paged KV execution and copy bridge
 
-Status: **current reference** (R11.6, 2026-12-16). Native pin and protected
-patch are unchanged (`v0.5.0`, `7fe450e19305b828c199d602c23a8337aaa1f03b`;
-`patches/llama-model-residency.patch`). No llama.cpp/ggml source modification
-was made for this milestone.
+Status: **current reference** (R11.7, 2026-12-17). Supersedes the R11.6
+capability blocker while preserving the R11.6 public copy-bridge APIs. Native
+pin remains `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; native
+changes are isolated in the tracked patch series and manifest
+([`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md),
+[`patches/native-manifest.json`](../patches/native-manifest.json)).
 
 ## 1. Executive verdict
 
-**PARTIALLY COMPLETE — native PagedAttention is NOT implemented.**
+**COMPLETE for the validated R11.7 CPU scope:** native CPU attention in the
+patched llama.cpp/ggml backend consumes externally managed host paged KV blocks
+directly through a bound per-sequence block table, with no hidden contiguous
+KV allocation, copy or repack during decode. The default contiguous path is
+unchanged when paged mode is not requested. R11.6's explicit copy/repack bridge
+remains available separately for migration/checkpoint scenarios.
 
-The pinned native backend cannot consume externally managed paged KV blocks
-during attention execution without a native source/graph/kernel change. forgeCORE
-therefore does **not** expose or claim native PagedAttention. What R11.6
-delivers is the strongest honest, safe and reusable boundary supported by the
-pinned public C API:
+Validated native scope:
 
-1. a provider-neutral, validated **paged KV descriptor and block-table
-   contract** matching an external manager's host block ownership model;
-2. an explicit, synchronous **native sequence-state copy/repack bridge**
-   (`Context::export_paged_kv` / `Context::import_paged_kv`) between caller-owned
-   host paged blocks and native sequence KV state via the public
-   `llama_state_seq_get_data` / `llama_state_seq_set_data` APIs;
-3. truthful native observation (`Context::observe_paged_kv`) and capability
-   reporting (`PagedKvCapabilities`), explicitly distinguishing the copy
-   boundary from native paged-attention consumption.
+- CPU-only `llama`/`qwen2` standard-attention models with homogeneous
+  geometry and no SWA/MLA/PLE/multi-position/ALiBi/soft-cap extensions;
+- host blocks in canonical `[layer][slot][kv_head][head_dim]` layout, F32/F16/
+  BF16 equal layout format in the safe Rust API (native accepts separate
+  K/V types from the same supported set);
+- multiple sequences with independent block tables, shared immutable/shared
+  prefix blocks with explicit COW before mutation, dynamic table updates,
+  partial final blocks, truncation, failure recovery, and generation/stale/
+  busy lifecycle validation;
+- flash-attention enabled and disabled paths match the contiguous baseline
+  bitwise on the validated deterministic and real-model cases (including
+  F16/BF16 CPU dot/softmax/tinyBLAS-equivalent arithmetic).
 
-Native attention still reads only the context-owned contiguous KV cache in
-both the contiguous and copy-bridge paths. The copy bridge is useful for
-external paged backing/migration/checkpoint-style ownership experiments and for
-a well-defined future consumer contract, but it is not a paged-attention
-engine and does not claim an inference-throughput improvement.
+Explicit non-claims: no GPU/CUDA or device KV tier, no quantized KV format, no
+async completion/fence guarantee, no general sparse-position or hybrid/SWA/MLA
+paged memory, no throughput guarantee. Unsupported configurations fail
+explicitly rather than silently falling back.
 
-## 2. Backend capability audit (pinned revision)
+## 2. Native architecture (R11.7)
 
-Inspected `/home/neon/Documents/CODE LOCAL/forge/native/src` at
-`7fe450e19305b828c199d602c23a8337aaa1f03b` (with the protected residency patch
-applied):
+`llama_context_params.paged_kv` opts in at context creation
+(`ContextOptions::paged_kv = true` in forge-core). For supported models,
+`llama_model::create_memory` creates `llama_kv_cache` in paged mode:
 
-- `llama_context_params` (`include/llama.h`) has no external KV buffer,
-  block-table, provider callback or external KV-memory hook. `ctx_other` is a
-  model-specific context sharing/linking hook (e.g. assistant/draft models), not
-  an external block-storage interface.
-- The internal memory abstraction (`src/llama-memory.h`) is C++-only. Its
-  `llama_memory_i::init_batch`/`launch` flow computes internal slot indices and
-  graph views; the public C API exposes only `llama_get_memory`,
-  `llama_memory_clear`, `llama_memory_seq_*`, `llama_memory_can_shift`, and
-  whole/sequence state serialization.
-- `llama_kv_cache` (`src/llama-kv-cache.h/.cpp`) allocates its K/V tensors into
-  backend buffers via `ggml_backend_alloc_ctx_tensors_from_buft`. It owns
-  contiguous per-layer `ggml_tensor` storage `[n_embd_gqa, kv_size, n_stream]`.
-  `get_k`/`get_v` return views into that contiguous internal storage; `cpy_k`/
-  `cpy_v` apply `ggml_set_rows` into internal cache tensors; `llama_state_seq_*`
-  serializes/restores cells into those internal buffers.
-- There is no block-table indirection in graph construction or in the CPU
-  attention kernels (`FLASH_ATTN_EXT`/`MUL_MAT`+softmax paths) that could consume
-  non-contiguous external paged K/V slots.
-- Other memory classes (`llama_memory_hybrid`, `llama_memory_recurrent`,
-  `llama_kv_cache_iswa`, `llama_kv_cache_msa`, `llama_kv_cache_dsa`,
-  `llama_kv_cache_dsv4`) are likewise internal and have distinct serialized
-  layouts. They are rejected explicitly by the copy bridge.
+1. **Metadata-only cache:** sequence cells/positions still use
+   `llama_kv_cache::v_cells`; internal contiguous K/V tensor buffers are skipped
+   (no `ggml_backend_alloc_ctx_tensors_from_buft` allocation).
+2. **External block registry:** `llama_context_paged_kv_register_blocks` stores
+   stable caller host `k`/`v` pointers, byte sizes, block id, generation and
+   immutable flag. Blocks live outside llama.cpp's contiguous cache.
+3. **Per-sequence block table:** `llama_context_paged_kv_set_sequence` maps
+   logical blocks to registered physical block ids with a table generation and
+   refcounts. Tables cover capacity blocks; `committed_tokens` must match the
+   native cell range.
+4. **Direct native store and attention:** `llm_graph_context::build_attn` emits
+   per-layer CPU custom ops:
+   - a store op writes current-token K/V directly into
+     `[layer][slot][kv_head][head_dim]` external host blocks;
+   - a paged-attention op reads allowed KV cells directly from the sequence's
+     block table, applies causal masking, performs attention, and writes the
+     model attention output. There is no contiguous cache or copy bridge in
+     this path.
+   Attention arithmetic matches the contiguous CPU kernels (GGML vector dot,
+   GGML softmax, F16/BF16 non-flash matrix-multiply accumulation and flash F16
+   online accumulation) so validated logits match contiguous execution exactly.
+5. **Validation/lifecycle:** before compute, paged ubatch validation rejects
+   missing tables/blocks, capacity overrun, immutable/shared writes (COW
+   required), stale mappings or unsupported token mappings. Native context
+   control mutations return `LLAMA_PAGED_KV_BUSY` while a graph is in flight;
+   unregister requires zero sequence references. Block ids and table
+   generations reject stale/double-release handles.
 
-**What native PagedAttention requires (future native extension, not done
-here):**
+Native C ABI (contract version 1, `llama_paged_kv_contract_version()`):
 
-1. a stable C ABI descriptor/handle for externally owned paged KV blocks with
-   explicit K/V storage, layout, format, generation and lifetime callbacks;
-2. native `llama_kv_cache`/memory integration that accepts that provider at
-   context creation or graph build, replacing internal contiguous KV storage
-   or binding external blocks with explicit validation;
-3. graph/attention-kernel support for logical-to-physical block-table address
-   resolution (or a documented paged gather primitive) so native attention reads
-   K/V directly from externally owned blocks rather than a temporary contiguous
-   copy;
-4. a native graph/quiescence lifetime protocol that prevents release,
-   modification or reuse while a graph can access a block, with explicit
-   completion/cancel propagation;
-5. truthful block-level residency/placement observation and, later,
-   device-tier transfer/fences (P5) plus quantized-format validation (P6).
+- `llama_context_paged_kv_configure(ctx, block_tokens)`
+- `llama_context_paged_kv_register_blocks(ctx, blocks, n_blocks)`
+- `llama_context_paged_kv_unregister_block(ctx, block_id, expected_generation)`
+- `llama_context_paged_kv_set_sequence(ctx, seq_id, block_ids, n_blocks,
+  token_count, generation, expected_generation)`
+- `llama_context_paged_kv_remove_sequence(ctx, seq_id, expected_generation)`
+- `llama_context_paged_kv_state(ctx, out)` and
+  `llama_context_paged_kv_sequence_info(ctx, seq_id, out)`
 
-Implementing that path requires modifying the protected native source/patch;
-this milestone deliberately leaves the native pin and patch untouched.
+Status values: `OK=0`, `INVALID_ARGUMENT=-1`, `BUSY=-2`, `UNSUPPORTED=-3`,
+`STALE_GENERATION=-4`, `MISSING_BLOCK=-5`, `ALLOCATION_FAILED=-6`,
+`INVALID_STATE=-7`. Native structs are mirrored and ABI-probed by `forge-sys`.
 
-## 3. Public API (`forge_core::paged_kv`)
+## 3. Public API (`forge-core`)
 
-Root exports are available from `forge_core::paged_kv` and re-exported from the
-crate root:
+R11.6 compatibility types and copy bridge remain re-exported from the crate
+root and `forge_core::paged_kv`.
+
+### Native execution surface (R11.7)
 
 | Type / method | Purpose |
 |---|---|
-| `PAGED_KV_CONTRACT_VERSION` | Explicit native paged-KV boundary contract version (`1`). |
-| `PagedKvCapabilities` / `Context::paged_kv_capabilities()` | Truthful capability declaration. `native_attention_external_blocks = false`, `explicit_host_copy_boundary = true`, `host_block_storage = true`, `device_block_storage = false`. |
-| `PagedKvFormat` | Host block element format: `F32`, `F16`, `BF16` only. |
-| `PagedKvLayout` | Homogeneous geometry: format, layers, KV heads, separate `head_dim_k`/`head_dim_v`, `block_tokens`; checked row/block byte sizes. |
-| `PagedKvBlockId`, `PagedKvBlockMapping`, `PagedKvBlockTable` | Stable external block ids, logical-to-physical mapping, contiguous token positions `0..token_count`, generation, context/sequence identity, and `token_slot(position)` lookup. |
-| `PagedKvBlockMut<'a>` / `PagedKvBlockRef<'a>` | Caller-owned borrowed K/V byte slices for one physical block. Slices are borrowed only for the synchronous call; no pointer escapes or is retained. |
-| `PagedKvError` | Typed errors: layout/table, context/sequence mismatch, sequence range, stale generation, duplicate/missing block, block size, copy-on-write required, in-flight context, unsupported native layout, position mismatch, malformed native state, destination non-empty, allocation, native failure. |
-| `PagedKvTransferReport`, `PagedKvCompletion` | Token/block/byte counts, native `v_transposed` fact, explicit `native_attention_consumed = false`, execution generation and synchronized completion. |
-| `PagedKvNativeObservation` / `Context::observe_paged_kv(seq)` | Live native position bounds/token count plus `native_attention_paged = false` and `retained_external_blocks = 0`. |
-| `Context::export_paged_kv(seq, layout, table, blocks_mut)` | Validate and copy native sequence KV state into caller-owned paged host blocks. |
-| `Context::import_paged_kv(seq, layout, table, blocks_ref)` | Validate paged blocks and restore native sequence KV state into an empty destination sequence. |
+| `ContextOptions::paged_kv` | Opt-in flag (default `false`); true opens a native paged context requiring external blocks/tables before decode. |
+| `Context::paged_kv_enabled()` | Whether this context was opened in paged mode. |
+| `PagedKvHostBytes` | 8-byte-aligned owned host byte buffer (`zeroed`, `from_bytes`, `as_slice`, `as_mut_slice`) with stable heap address while registered. |
+| `PagedKvExecutionBlock` | External host block descriptor: id, generation, immutable flag, aligned K/V buffers; `zeroed`/`validate`. |
+| `PagedKvExecutionState` | Live geometry, formats, registered blocks, active sequences, `native_attention_paged`, total paged cell-head reads (`total_block_reads`) and per-layer token writes (`total_token_writes`). |
+| `PagedKvSequenceInfo` | Sequence table generation, committed tokens, capacity tokens, block count. |
+| `Context::paged_kv_configure(layout)` | Validate/configure layout once; native skips contiguous KV buffers; returns execution state. |
+| `Context::paged_kv_register_blocks(blocks)` | Move host blocks into context registry and register native pointers (busy/validation checked). |
+| `Context::paged_kv_unregister_block(id, generation)` | Release a block only when synchronized and unreferenced; drops host buffers. |
+| `Context::paged_kv_set_sequence(seq, generation, expected_generation, ids, committed_tokens)` | Bind/replace a sequence table with generation validation; returns sequence info. |
+| `Context::paged_kv_remove_sequence(seq, expected_generation)` | Remove a sequence table (after sync); releases refs; blocks remain registered. |
+| `Context::paged_kv_sequence_info(seq)` | Read sequence table facts. |
+| `Context::paged_kv_copy_block(id)` | Copy a registered block's metadata/bytes (for inspection or building a COW replacement block). |
+| `Context::paged_kv_execution_state()` | Read live native execution state and access counters. |
+| `Context::synchronize()` / `lifetime_state()` | Existing completion boundary; required before paged mutations/unregister after decode. |
+
+`PagedKvError` now also exposes `NativeStatus { operation, status }` for
+native control failures not mapped to a more specific variant; busy maps to
+`Inflight`, stale table updates map to `StaleGeneration`, missing blocks to
+`MissingBlock`, etc.
+
+### R11.6 copy-bridge surface (preserved)
+
+| Type / method | Purpose |
+|---|---|
+| `PAGED_KV_CONTRACT_VERSION` (`1`) | Paged-KV boundary contract version. |
+| `PagedKvCapabilities` / `Context::paged_kv_capabilities()` | `native_attention_external_blocks = true`, `explicit_host_copy_boundary = true`, `host_block_storage = true`, `device_block_storage = false`. |
+| `PagedKvFormat`, `PagedKvLayout`, `PagedKvBlockId`, `PagedKvBlockMapping`, `PagedKvBlockTable` | Provider-neutral format/layout/table descriptors with checked sizes and mapping lookup. |
+| `PagedKvBlockMut<'a>` / `PagedKvBlockRef<'a>` | Borrowed byte slices for synchronous export/import. |
+| `PagedKvTransferReport`, `PagedKvCompletion`, `PagedKvNativeObservation` | Copy-bridge byte/token counts and observation; `native_attention_consumed`/`native_attention_paged` remain `false` for copy-bridge calls because that operation itself copies rather than consuming blocks in attention. |
+| `Context::export_paged_kv` / `Context::import_paged_kv` | Explicit synchronous native sequence-state copy/repack bridge (R11.6 semantics preserved). |
+| `Context::observe_paged_kv` | R11.6 native sequence bounds/observation for the copy bridge. |
 
 ### Canonical block layout
 
-Each physical block carries two caller-owned host byte buffers (`k` and `v`),
-each exactly:
+Each physical block owns separate K and V host byte buffers of exact sizes:
 
 ```text
 n_layer * block_tokens * n_kv_head * head_dim_side * element_bytes
 ```
 
-Within each side the canonical row order is:
+Row order within each side is `[layer][slot_in_block][kv_head][head_dim]`.
+No allocation, eviction, budget or prefix policy lives in forgeCORE; callers
+own block supply, COW policy and release decisions.
 
-```text
-[layer][slot_in_block][kv_head][head_dim]
-```
+## 4. Supported format/model preconditions
 
-K and V are separate. The bridge repacks between this canonical layout and the
-pinned native serialization layout, including the transposed native V layout
-used when flash attention is disabled. No allocation, policy, eviction or
-budget logic lives in forgeCORE; the provider owns blocks, allocation, release
-and COW policy.
+- CPU-placed `llama`/`qwen2` standard single-attention cache only; every model
+  layer must own a homogeneous KV entry.
+- Equal layout format in `{F32, F16, BF16}` via the safe Rust API; quantized KV
+  types are rejected at context creation. Native direct API accepts separate
+  K/V types from the same supported set.
+- No SWA/dual-SWA, MLA, PLE, multi-position (MROPE/IMROPE), ALiBi, attention
+  logit soft-capping, hybrid/recurrent/DSV4/MSA/DSA memory, or device KV tier.
+- Batches in paged mode require one sequence id per token; coupled multi-seq-id
+  tokens are rejected during paged ubatch validation.
+- Blocks must be registered and the sequence table bound before decode;
+  committed token positions and native cells must stay consistent.
 
-## 4. Supported native path and explicit preconditions
+## 5. Lifecycle, COW, truncation and failure semantics
 
-The copy bridge supports only the standard single-attention-cache
-`llama_kv_cache` layout with:
+- **Multiple sequences:** each sequence has its own block table; different
+  tables can map to different physical blocks. Sequence 0 and sequence 1 tests
+  also show independent logits matching contiguous baselines.
+- **Shared prefix/COW:** `Memory::copy_seq` (after `synchronize`) copies native
+  cell metadata and shares paged block refs. Writing into an immutable block or
+  any block referenced by more than one sequence fails before mutation. The
+  caller creates/registers a private copy of the shared block bytes, replaces
+  the sequence table with a new generation and expected old generation, then
+  appends; immutable shared prefix blocks remain readable. Attempting to write
+  a fresh sequence into an immutable block fails cleanly without consuming a
+  native cell.
+- **Dynamic updates:** `paged_kv_set_sequence` can expand capacity or replace
+  mappings between decodes with generation checks; stale `expected_generation`
+  is rejected and leaves the existing table intact.
+- **Truncation:** `Memory::remove_range` truncates native cells; update the
+  table with `paged_kv_set_sequence` at the new committed count. Attention only
+  reads committed cells, so stale bytes past the count are ignored.
+- **Failure recovery:** missing table, capacity overflow, immutable/shared
+  writes and invalid mappings fail decode cleanly; the context remains usable
+  after rebinding/expanding the table. Missing table/capacity failures leave
+  committed token count unchanged.
+- **Completion/release gate:** decode returns while native execution may still
+  be in flight; `paged_kv_*` mutations and release return `Inflight`/BUSY until
+  `synchronize()`/logits access completes execution. Unregister while a
+  sequence references a block is rejected; double-release/use of an
+  unregistered block is rejected explicitly.
+- **Context drop:** native context is freed before registered Rust host buffers
+  are dropped; native retains no pointers after unregister/context free.
 
-- standard single-position KV cache (no MROPE/IMROPE or PLE cell extensions);
-- no MLA/DeepSeek-V4 custom memory, no hybrid/recurrent/iswa/dual-SWA memory;
-- separate K and V caches (no MLA K-only cache), homogeneous across layers;
-- equal K and V formats in `{F32, F16, BF16}` (no quantized KV cache in this
-  boundary);
-- context opened with explicit `FlashAttnType::Enabled` or
-  `FlashAttnType::Disabled` (not `Auto`, because Auto resolution is not
-  guessed; `Enabled` gives non-transposed native V, `Disabled` gives transposed
-  V);
-- sequence id `< n_seq_max`; for export/import the sequence's committed token
-  positions are the contiguous range `0..token_count` (a sparse-position
-  native paged extension is future work);
-- import only into an **empty** destination sequence (`DestinationNotEmpty`
-  otherwise).
+## 6. Validation and evidence
 
-Rejections:
-- architecture metadata indicating MLA/DeepSeek-V4/PLE is rejected before
-  native mutation; multi-position models are rejected;
-- the empty destination state is probed through the public serializer and must
-  match the exact standard header with zero cells and no trailing bytes, which
-  rejects hybrid/recurrent/iswa/dsv4 memory classes before import;
-- exported sequence state is parsed strictly (magic, stream count, cell
-  metadata, exact layer/type/row sizes, exact end-of-buffer); any mismatch,
-  extra memory component or unsupported type returns a typed error before any
-  block write.
+Deterministic CPU tests (`crates/forge-core/tests/paged_kv_execution.rs`,
+committed `tiny-llama.gguf` fixture):
 
-## 5. Lifetime, synchronization, concurrency and failure semantics
+- contiguous-vs-paged parity for F32/F16/BF16 with flash enabled and disabled
+  across prompt + incremental next token;
+- multiple block boundaries and partial final block, including untouched unused
+  slots in external host buffers;
+- multiple sequences with distinct block tables;
+- shared prefix via `copy_seq`, COW replacement, immutable prefix/read-only and
+  immutable write rejection;
+- dynamic table update, stale generation rejection and truncation/re-append;
+- failure recovery (missing table, capacity overflow, rebind) and block
+  lifecycle (busy/in-flight, refs, unregister, double release, missing block);
+- direct external-block writes and native read/write counters, block-table
+  reorder changing attention output (proves table consumption), and unsupported
+  architecture/KV-type explicit rejection.
 
-- `Context` remains `!Send + !Sync`; methods borrow `&mut Context` and block
-  slices exclusively. Rust's borrow checker prevents concurrent mutation of a
-  context or block slices.
-- The bridge is **synchronous**. It requires the context to report
-  `inflight == false` and `synchronized == true` (otherwise `Inflight`); it does
-  not launch asynchronous work. `PagedKvCompletion` reports the observed
-  execution generation and synchronized state.
-- External blocks are never retained by forgeCORE or native code after a call
-  returns. There is no raw pointer handoff, no callback reentrancy and no
-  use-after-free/double-release window; `observe_paged_kv` truthfully reports
-  zero retained external blocks.
-- `PagedKvBlockTable` and per-block `generation` fields reject stale handles
-  (`StaleGeneration`). Context identity and sequence identity are validated on
-  every call.
-- Export validates the entire native sequence state, layout, table, and every
-  referenced block (presence, uniqueness, generation, exact size, writable/COW
-  state) **before** copying any bytes. Immutable/shared prefix blocks return
-  `CopyOnWriteRequired` and are never modified; callers must supply a writable
-  COW block. Import accepts immutable/shared blocks as read-only sources.
-- Import validates all descriptors and builds the complete native state
-  transport blob before calling native import. A validation error leaves the
-  destination empty and context state untouched. Native import can still reject
-  an otherwise well-formed blob (for example capacity exhaustion); the
-  destination remains empty and the context remains usable for ordinary decode
-  (covered by the capacity-failure test).
-- Sequence truncation uses existing `Memory::remove_range`; subsequent
-  export/import reflects only committed positions. Re-appending after truncate
-  works and matches native contiguous attention.
-- Context drop frees native state; external blocks remain caller-owned. No
-  native reference to external storage exists.
-- The R11.4 expert boundary is unchanged and retains its own FFI/lifecycle
-  tests.
+R11.6 regression (`crates/forge-core/tests/paged_kv.rs`, 8 tests) and unit
+tests remain green. R11.4 expert-boundary tests remain green; paged mode
+rejects non-llama/qwen2/MoE models explicitly rather than interfering with the
+expert boundary.
 
-## 6. R11.5 contract coverage status
+Real-model opt-in validation (`crates/forge-core/tests/paged_kv_native_real.rs`,
+local Qwen2.5-1.5B-Instruct Q4_0, CPU, MmapNoPrefetch, no repacking, 4 threads,
+prompt "The capital of France is", 5 tokens, `block_tokens=4`, 2 blocks):
 
-| Contract item | Status in R11.6 |
+| Case | Prompt max abs diff | Next-token max abs diff |
+|---|---|---|
+| flash attention / F16 blocks | `0.000000000` | `0.000000000` |
+| flash attention / F32 blocks | `0.000000000` | `0.000000000` |
+| non-flash / F16 blocks | `0.000000000` | `0.000000000` |
+| non-flash / F32 blocks | `0.000000000` | `0.000000000` |
+
+Evidence:
+- [`docs/evidence/R11_7_PAGED_KV/real_qwen25_1_5b_native_paged.json`](evidence/R11_7_PAGED_KV/real_qwen25_1_5b_native_paged.json)
+- [`docs/evidence/R11_7_PAGED_KV/paged_kv_native_benchmark.json`](evidence/R11_7_PAGED_KV/paged_kv_native_benchmark.json)
+- R11.6 baseline evidence remains under `docs/evidence/R11_6_PAGED_KV/`.
+
+Microbenchmark (`cargo run --quiet -p forge-core --example
+paged_kv_native_bench --locked`, Intel i5-11400H, CPU, tiny-llama fixture,
+F16/no-flash, 200 incremental decode-next samples plus 1000 table updates)
+reports contiguous vs paged decode-next timings, prompt/next parity, block
+counters and notes. It is a correctness-oriented microbenchmark, not a
+throughput claim for larger models.
+
+## 7. Contract coverage status
+
+| Item | R11.7 status |
 |---|---|
-| P1 native attention consumption of external paged KV | **Not achieved / blocked** by pinned backend; no native-source change permitted. P1's explicit validated copy/repack option is implemented as a synchronous bridge (not native paged attention). |
-| P2 append/read/truncate boundary | Partial: native decode remains the append path; export/import move committed contiguous state; truncate via native `Memory`; exact position mapping and partial final blocks validated; failure/truncate/re-append behavior tested. No native per-token external append API. |
-| P3 prefix sharing/COW/cancellation/shutdown | Partial: immutable shared blocks rejected for export (COW required), accepted for read-only import; generation validation; synchronous cancellation is not applicable; context teardown safe. Native attention does not consume shared block tables. |
-| P4 residency/placement observation | Truthful observation of native sequence bounds and explicit `native_attention_paged=false`/`retained_external_blocks=0`; no fabricated native/VRAM residency. |
-| P5 device KV tier/transfer | Not implemented; `device_block_storage=false`; host blocks only. |
-| P6 additional/quantized KV formats | Not implemented; only F32/F16/BF16 accepted, quantized KV rejected. |
+| P1 native attention consumption of external paged KV | **Achieved** for validated CPU llama/qwen2 standard-attention scope; direct external-block custom store + attention ops, no contiguous cache/repack; bitwise parity on validated F32/F16/BF16 and real Qwen cases. |
+| P2 append/read/truncate | **Achieved:** incremental decode writes external blocks dynamically through the bound table; partial final blocks; truncation + table update; stale/generation/capacity failure tests. |
+| P3 sharing/COW/lifecycle | **Achieved:** independent multi-sequence tables, shared prefix refs, explicit COW, immutable rejection, completion/EBUSY gate, refcounted release and double-release rejection. |
+| P4 observation | **Achieved for facts:** execution state reports geometry, registered/active counts, native paged flag and read/write counters; no fabricated VRAM/device residency. |
+| P5 device KV tier/transfer | **Not implemented / not claimed** (`device_block_storage=false`); host blocks only. |
+| P6 additional/quantized formats | **Not implemented:** F32/F16/BF16 only; quantized KV rejected explicitly. |
 
-## 7. Validation and evidence
+## 8. Explicit limitations / non-claims
 
-Deterministic CPU tests (`crates/forge-core/tests/paged_kv.rs`, committed
-`tiny-llama.gguf` fixture):
+- CPU paged execution only; GPU/CUDA paged attention, device blocks, async
+  completion and cross-device transfer are not implemented or claimed.
+- No quantized KV formats, no hybrid/SWA/MLA/recurrent/DSV4/PLE/MROPE/Alibi/
+  soft-cap models.
+- Host block management, eviction, prefix deduplication policy, COW decision
+  and budgets remain external (RAMforge); forgeCORE validates and executes.
+- No throughput/long-context performance claim; the benchmark is a tiny
+  fixture correctness-oriented microbenchmark.
+- R11.6 explicit host copy/repack bridge remains a separate synchronous bridge
+  and is not used by R11.7 native paged attention during decode.
 
-- multi-block roundtrip (block_tokens=2, partial final block, unused slot left
-  untouched) with flash attention enabled (F16, non-transposed native V) and
-  disabled (F32, transposed native V) — next-token logits match contiguous
-  baseline within 1e-5;
-- truncate (`Memory::remove_range`) and re-append matches native contiguous
-  truncation;
-- validation/COW/no-partial-write checks: context/sequence mismatch, missing,
-  stale, duplicate and wrong-size blocks, position/count mismatch, immutable
-  block COW rejection with original bytes intact, COW export into fresh block,
-  and read-only import of the same immutable prefix blocks into two independent
-  contexts matching baseline;
-- import rejection preserves existing non-empty destination and leaves empty
-  destination usable; native capacity failure leaves destination empty and
-  context usable;
-- empty sequence roundtrip; explicit-FlashAttention precondition; capability
-  truthfulness. Unit tests in `paged_kv.rs` cover geometry, table mapping and
-  error classification.
-
-Real-model opt-in validation (`crates/forge-core/tests/paged_kv_real.rs`) was
-run with the existing local Qwen2.5-1.5B-Instruct Q4_0 model (CPU, MmapNoPrefetch,
-no CPU repacking, 4 threads, prompt "The capital of France is", 5 prompt
-tokens, `block_tokens=2`):
-
-- flash attention enabled / F16 KV: native V non-transposed; export/import
-  143,360 bytes; next-token logits max abs diff **0.000000000**;
-- flash attention disabled / F32 KV: native V transposed; export/import
-  286,720 bytes; next-token logits max abs diff **0.000000000**.
-
-Machine-readable evidence:
-- [`docs/evidence/R11_6_PAGED_KV/paged_kv_copy_bridge_benchmark.json`](evidence/R11_6_PAGED_KV/paged_kv_copy_bridge_benchmark.json)
-- [`docs/evidence/R11_6_PAGED_KV/real_qwen25_1_5b_copy_bridge.json`](evidence/R11_6_PAGED_KV/real_qwen25_1_5b_copy_bridge.json)
-
-Microbenchmark (`cargo run --quiet -p forge-core --example paged_kv_bench --locked`,
-Intel i5-11400H, CPU backend, tiny-llama fixture, F16, block_tokens=2, 5
-tokens/3 blocks) covers block-table lookup/construction, export, import,
-observation, validation rejection (stale/COW) and contiguous-vs-restored
-next-token native decode latency. See the JSON for raw nanosecond samples and
-notes; it measures explicit copy/repack overhead and does not claim inference
-speedup or native PagedAttention.
-
-## 8. What RAMforge can consume next
-
-RAMforge's R11.5 `KvCacheManager` remains the owner of host paged slots,
-budgets, eviction, prefixes and COW policy. A future RAMforge adapter can map
-its host blocks into `PagedKvBlockRef`/`PagedKvBlockMut` slices in the canonical
-`[layer][slot][kv_head][head_dim]` layout and use `export_paged_kv`/
-`import_paged_kv` for explicit bridge movement, while continuing to use native
-contiguous decode for attention. This does not require forgeCORE to depend on
-RAMforge types, and RAMforge must not treat it as native paged attention or as
-a throughput optimization. True paged-attention consumption remains blocked on
-the native extension in section 2 and should be a follow-up milestone with a
-native-patch audit.
-
-## 9. Explicit limitations / non-claims
-
-- No native PagedAttention; native attention never reads external blocks.
-- No device/VRAM KV storage, transfer, overlap, or residency claim.
-- No quantized KV format support in the paged boundary.
-- No incremental per-token external append API; append is native decode and the
-  bridge moves committed state synchronously.
-- No general sparse/non-contiguous position block-table support (contiguous
-  `0..token_count` only).
-- No inference-throughput or long-context claim from this milestone.
+See [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)
+for the read-only RAMforge adapter contract.
