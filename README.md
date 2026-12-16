@@ -263,7 +263,7 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **436 passed, 0 failed, 36 ignored**; ignored tests are explicit
+  **441 passed, 0 failed, 36 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
 - Deterministic fixtures execute real validation by default: four committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`) and 28

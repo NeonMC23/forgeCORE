@@ -186,7 +186,7 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   [`EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md). Deterministic tests:
   `expert_boundary` (8), `expert_boundary_cancel` (1),
   `expert_boundary_ffi_safety` (1), and `public_api_contract` (4); full CPU
-  verification result at this consolidation milestone: **436 passed, 0 failed,
+  verification result at this consolidation milestone: **441 passed, 0 failed,
   36 ignored**.
 
 ## Historical validation snapshot (2026-10-24)

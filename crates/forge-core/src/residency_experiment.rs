@@ -80,6 +80,9 @@ pub struct ResidencyExperimentCycle {
 pub enum ExperimentStorage {
     Tmpfs,
     Filesystem,
+    /// Storage could not be confirmed. Linux experiment preparation returns an
+    /// explicit observation error instead of this value when `statfs` fails;
+    /// the variant remains available for report consumers.
     Unknown,
 }
 
@@ -234,8 +237,7 @@ mod platform {
                 .duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0);
-            std::fs::create_dir_all(directory)
-                .map_err(|error| ResidencyExperimentError::Io(error.to_string()))?;
+            ensure_directory(directory)?;
             let path = directory.join(format!(
                 "forge-residency-{}-{nanos}-{unique}.bin",
                 std::process::id()
@@ -358,7 +360,11 @@ mod platform {
             .clone()
             .or_else(|| std::env::var_os("FORGE_RESIDENCY_EXPERIMENT_DIR").map(Into::into))
             .unwrap_or_else(std::env::temp_dir);
-        let storage = storage_kind(&directory);
+        // The directory must exist before statfs can describe the storage that
+        // will back the experiment file. Creation failures are explicit I/O
+        // errors; storage inspection failures are explicit observation errors.
+        ensure_directory(&directory)?;
+        let storage = storage_kind(&directory)?;
         let mut mapping = TempMapping::create(config.pages, page_size, &directory)?;
         let mut cycles = Vec::with_capacity(config.cycles as usize);
         let mut transition_observed = false;
@@ -443,20 +449,39 @@ mod platform {
         })
     }
 
-    fn storage_kind(directory: &std::path::Path) -> ExperimentStorage {
-        let Ok(path) = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes()) else {
-            return ExperimentStorage::Unknown;
-        };
+    fn ensure_directory(directory: &std::path::Path) -> Result<(), ResidencyExperimentError> {
+        std::fs::create_dir_all(directory).map_err(|error| {
+            ResidencyExperimentError::Io(format!(
+                "cannot create experiment directory {}: {error}",
+                directory.display()
+            ))
+        })
+    }
+
+    pub(super) fn storage_kind(
+        directory: &std::path::Path,
+    ) -> Result<ExperimentStorage, ResidencyExperimentError> {
+        let path =
+            std::ffi::CString::new(directory.as_os_str().as_encoded_bytes()).map_err(|_| {
+                ResidencyExperimentError::Observation(format!(
+                    "experiment directory path contains an interior NUL byte: {}",
+                    directory.display()
+                ))
+            })?;
         let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
         // SAFETY: `path` is NUL-terminated and `stats` is a valid out pointer.
         if unsafe { libc::statfs(path.as_ptr(), &mut stats) } != 0 {
-            return ExperimentStorage::Unknown;
+            let error = std::io::Error::last_os_error();
+            return Err(ResidencyExperimentError::Observation(format!(
+                "cannot inspect storage for experiment directory {}: {error}",
+                directory.display()
+            )));
         }
         const TMPFS_MAGIC: libc::c_long = 0x0102_1994;
         if stats.f_type == TMPFS_MAGIC {
-            ExperimentStorage::Tmpfs
+            Ok(ExperimentStorage::Tmpfs)
         } else {
-            ExperimentStorage::Filesystem
+            Ok(ExperimentStorage::Filesystem)
         }
     }
 
@@ -615,11 +640,103 @@ fn platform_run(
 mod tests {
     use super::*;
 
-    fn disk_backed_test_directory() -> Option<std::path::PathBuf> {
-        let candidate = std::path::PathBuf::from("/var/tmp");
-        candidate
-            .is_dir()
-            .then(|| candidate.join("forge-residency-experiments"))
+    static TEST_DIRECTORY_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    struct TestDirectory {
+        path: std::path::PathBuf,
+    }
+
+    impl TestDirectory {
+        fn new_absent(parent: &std::path::Path) -> Self {
+            let unique = TEST_DIRECTORY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let path = parent.join(format!(
+                "forge-residency-test-{}-{nanos}-{unique}",
+                std::process::id()
+            ));
+            assert!(
+                !path.exists(),
+                "unique test directory unexpectedly exists: {}",
+                path.display()
+            );
+            Self { path }
+        }
+
+        fn new_existing(parent: &std::path::Path) -> Self {
+            let directory = Self::new_absent(parent);
+            std::fs::create_dir_all(&directory.path).expect("create unique test directory");
+            directory
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn assert_directory_empty(directory: &std::path::Path) {
+        let entries: Vec<_> = std::fs::read_dir(directory)
+            .expect("read experiment directory")
+            .map(|entry| entry.expect("read entry").file_name())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "experiment left files behind: {entries:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn expected_storage(directory: &std::path::Path) -> ExperimentStorage {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = std::ffi::CString::new(directory.as_os_str().as_bytes())
+            .expect("experiment directory path without NUL");
+        let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is NUL-terminated and `stats` is a valid out pointer.
+        let result = unsafe { libc::statfs(path.as_ptr(), &mut stats) };
+        assert_eq!(
+            result,
+            0,
+            "statfs failed for {}: {}",
+            directory.display(),
+            std::io::Error::last_os_error()
+        );
+        const TMPFS_MAGIC: libc::c_long = 0x0102_1994;
+        if stats.f_type == TMPFS_MAGIC {
+            ExperimentStorage::Tmpfs
+        } else {
+            ExperimentStorage::Filesystem
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn disk_backed_base() -> std::path::PathBuf {
+        let mut candidates = vec![std::env::temp_dir()];
+        if let Some(target_tmp) = option_env!("CARGO_TARGET_TMPDIR") {
+            candidates.push(std::path::PathBuf::from(target_tmp));
+        }
+        candidates.push(std::path::PathBuf::from("/var/tmp"));
+        for candidate in candidates {
+            if candidate.is_dir()
+                && super::platform::storage_kind(&candidate)
+                    .is_ok_and(|storage| storage == ExperimentStorage::Filesystem)
+            {
+                return candidate;
+            }
+        }
+        panic!(
+            "no disk-backed directory available for the transition test; checked process temp \
+             directory and /var/tmp"
+        );
     }
 
     #[test]
@@ -653,15 +770,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn touch_is_observed_as_resident_and_report_is_consistent() {
+        let directory = TestDirectory::new_absent(&std::env::temp_dir());
         let report = run_file_residency_experiment(ResidencyExperimentConfig {
             pages: 8,
             cycles: 1,
-            directory: disk_backed_test_directory(),
+            directory: Some(directory.path().to_path_buf()),
         })
         .expect("experiment");
         assert_eq!(report.requested_pages, 8);
         assert_eq!(report.platform, "linux");
         assert_eq!(report.preparation, "controlled-file-mapping");
+        assert_eq!(report.storage, expected_storage(directory.path()));
+        assert_ne!(report.storage, ExperimentStorage::Unknown);
         let cycle = &report.cycles[0];
         assert_eq!(cycle.after_touch.requested_pages, 8);
         assert_eq!(cycle.after_touch.sampled_pages, 8);
@@ -679,15 +799,137 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("no transition is claimed")));
         }
+        assert_directory_empty(directory.path());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nonexistent_experiment_directory_is_created_before_storage_inspection() {
+        let guard = TestDirectory::new_absent(&std::env::temp_dir());
+        let parent = guard.path().join("nested");
+        let directory = parent.join("experiment");
+        assert!(!guard.path().exists());
+        assert!(!parent.exists());
+        assert!(!directory.exists());
+
+        let report = run_file_residency_experiment(ResidencyExperimentConfig {
+            pages: 4,
+            cycles: 1,
+            directory: Some(directory.clone()),
+        })
+        .expect("experiment with a nonexistent directory");
+
+        assert!(directory.is_dir(), "experiment directory was not created");
+        assert_eq!(report.storage, expected_storage(&directory));
+        assert_ne!(
+            report.storage,
+            ExperimentStorage::Unknown,
+            "created directory must be classified from its actual filesystem"
+        );
+        assert_eq!(
+            super::platform::storage_kind(&directory).expect("inspect created directory"),
+            report.storage
+        );
+        assert_directory_empty(&directory);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn existing_experiment_directory_continues_to_work() {
+        let directory = TestDirectory::new_existing(&std::env::temp_dir());
+        let report = run_file_residency_experiment(ResidencyExperimentConfig {
+            pages: 4,
+            cycles: 1,
+            directory: Some(directory.path().to_path_buf()),
+        })
+        .expect("experiment with an existing directory");
+        assert!(directory.path().is_dir());
+        assert_eq!(report.storage, expected_storage(directory.path()));
+        assert_ne!(report.storage, ExperimentStorage::Unknown);
+        assert_directory_empty(directory.path());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn experiment_directory_creation_failure_is_propagated() {
+        let guard = TestDirectory::new_existing(&std::env::temp_dir());
+        let blocker = guard.path().join("not-a-directory");
+        std::fs::write(&blocker, b"file").expect("create blocking file");
+        let directory = blocker.join("nested").join("experiment");
+
+        let error = run_file_residency_experiment(ResidencyExperimentConfig {
+            pages: 4,
+            cycles: 1,
+            directory: Some(directory.clone()),
+        })
+        .expect_err("directory creation beneath a regular file must fail");
+
+        match error {
+            ResidencyExperimentError::Io(message) => {
+                assert!(
+                    message.contains("cannot create experiment directory"),
+                    "unexpected error message: {message}"
+                );
+            }
+            other => panic!("expected I/O error, got {other:?}"),
+        }
+        assert!(!directory.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn filesystem_inspection_failure_returns_observation_error() {
+        let guard = TestDirectory::new_absent(&std::env::temp_dir());
+        let error = super::platform::storage_kind(guard.path())
+            .expect_err("missing directory must not inspect as a filesystem");
+        match error {
+            ResidencyExperimentError::Observation(message) => {
+                assert!(
+                    message.contains("cannot inspect storage"),
+                    "unexpected error message: {message}"
+                );
+            }
+            other => panic!("expected observation error, got {other:?}"),
+        }
+
+        let interior_nul = std::path::PathBuf::from("bad\0path");
+        let error = super::platform::storage_kind(&interior_nul)
+            .expect_err("interior NUL path must not inspect as a filesystem");
+        assert!(matches!(error, ResidencyExperimentError::Observation(_)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn repeated_experiment_initialization_is_deterministic() {
+        let guard = TestDirectory::new_absent(&std::env::temp_dir());
+        let directory = guard.path().join("experiment");
+        let config = ResidencyExperimentConfig {
+            pages: 4,
+            cycles: 1,
+            directory: Some(directory.clone()),
+        };
+
+        let first = run_file_residency_experiment(config.clone()).expect("first experiment");
+        assert!(directory.is_dir());
+        assert_eq!(first.storage, expected_storage(&directory));
+        assert_directory_empty(&directory);
+
+        let second = run_file_residency_experiment(config).expect("second experiment");
+        assert!(directory.is_dir());
+        assert_eq!(second.storage, first.storage);
+        assert_eq!(second.requested_pages, first.requested_pages);
+        assert_eq!(second.cycles.len(), first.cycles.len());
+        assert_directory_empty(&directory);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn disk_backed_transition_is_claimed_only_from_observation() {
+        let directory = TestDirectory::new_absent(&disk_backed_base());
         let report = run_file_residency_experiment(ResidencyExperimentConfig {
             pages: 8,
             cycles: 2,
-            directory: disk_backed_test_directory(),
+            directory: Some(directory.path().to_path_buf()),
         })
         .expect("experiment");
         assert_eq!(
@@ -703,20 +945,22 @@ mod tests {
             assert_eq!(cycle.after_retouch.resident_pages, 8);
             assert!(cycle.unmap_ok && cycle.fadvise_ok && cycle.remap_ok);
         }
+        assert_directory_empty(directory.path());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn concurrent_experiments_use_isolated_files_and_mappings() {
-        let directory = disk_backed_test_directory();
+        let directory = TestDirectory::new_absent(&std::env::temp_dir());
+        let path = directory.path().to_path_buf();
         let handles: Vec<_> = (0..4)
             .map(|index| {
-                let directory = directory.clone();
+                let path = path.clone();
                 std::thread::spawn(move || {
                     run_file_residency_experiment(ResidencyExperimentConfig {
                         pages: 4 + index,
                         cycles: 1,
-                        directory,
+                        directory: Some(path),
                     })
                     .expect("concurrent experiment")
                 })
@@ -731,15 +975,17 @@ mod tests {
                 4 + index as u64
             );
         }
+        assert_directory_empty(directory.path());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn repeated_cycles_re_observe_instead_of_reusing_stale_values() {
+        let directory = TestDirectory::new_absent(&std::env::temp_dir());
         let report = run_file_residency_experiment(ResidencyExperimentConfig {
             pages: 4,
             cycles: 3,
-            directory: disk_backed_test_directory(),
+            directory: Some(directory.path().to_path_buf()),
         })
         .expect("experiment");
         assert_eq!(report.cycles.len(), 3);
@@ -749,5 +995,6 @@ mod tests {
             assert_eq!(cycle.after_retouch.resident_pages, 4);
             assert_eq!(cycle.after_touch.requested_pages, 4);
         }
+        assert_directory_empty(directory.path());
     }
 }

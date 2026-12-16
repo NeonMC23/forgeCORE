@@ -41,6 +41,14 @@ page. Residency is not availability, and eviction is not proof of release.
 
 ## Storage caveat
 
+The configured experiment directory (and any missing parent directories) is
+created before storage is inspected, so a clean environment does not depend on
+a pre-existing directory. Directory creation failures are returned as
+`ResidencyExperimentError::Io`; `statfs` or path-inspection failures are
+returned as `ResidencyExperimentError::Observation` rather than being reported
+as an unrecognized filesystem. The storage classification reflects the actual
+created directory, not its name or a hard-coded path.
+
 `posix_fadvise(DONTNEED)` is advisory and filesystem-specific. On tmpfs it
 generally cannot make the file's pages nonresident; the report includes an
 explicit `Tmpfs` storage marker and a note. For transition validation, supply a

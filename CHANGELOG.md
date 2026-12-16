@@ -40,6 +40,12 @@ and release policy.
   rejected with `ERR_BUSY`.
 - Event sequence numbering is consistent on callback-validation failures.
 - Context option documentation was reattached to `ContextOptions`.
+- Residency experiments now create the configured directory and missing
+  parents before inspecting storage; creation failures are explicit I/O
+  errors and `statfs` inspection failures are explicit observation errors
+  instead of silently reporting `Unknown`. Regression tests use unique
+  temporary directories and no longer depend on pre-existing `/var/tmp`
+  experiment directories.
 
 ### Validation
 
