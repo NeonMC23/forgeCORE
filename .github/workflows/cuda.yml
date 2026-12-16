@@ -1,0 +1,35 @@
+name: Optional CUDA validation
+
+# Manually triggered only. Requires a self-hosted Linux runner with the
+# `cuda` label, an NVIDIA driver/kernel match, CUDA toolkit/nvcc, and the
+# CUDA runtime libraries (libcudart/libcublas) on the loader path.
+# Do not run this on ordinary hosted CPU runners; see docs/NATIVE.md and
+# docs/VERIFICATION.md for prerequisites and the local --cuda workflow.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cuda:
+    name: CUDA build and hardware tests (self-hosted)
+    runs-on: [self-hosted, linux, cuda]
+    timeout-minutes: 60
+    env:
+      FORGE_LLAMA_DIR: ${{ runner.temp }}/forge-native
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Setup pinned native source and CUDA build
+        run: |
+          sh scripts/setup-native.sh
+          sh scripts/setup-native-cuda.sh --check
+          sh scripts/setup-native-cuda.sh
+      - name: Verify native pin and run optional CUDA tests
+        run: FORGE_LLAMA_BUILD_DIR=build-cuda sh scripts/verify.sh --cuda

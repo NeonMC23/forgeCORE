@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs-and-fixtures:
+    name: Documentation and fixture integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check documentation links
+        run: sh scripts/check-docs.sh
+      - name: Verify deterministic fixtures
+        run: sh scripts/check-fixtures.sh
+
+  cpu-verify:
+    name: CPU native build, lint and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FORGE_LLAMA_DIR: ${{ runner.temp }}/forge-native
+      FORGE_LLAMA_BUILD_DIR: build
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Cache pinned native build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.FORGE_LLAMA_DIR }}
+          key: ${{ runner.os }}-llama-v0.5.0-7fe450e1-${{ hashFiles('patches/llama-model-residency.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-llama-v0.5.0-7fe450e1-
+      - name: Setup pinned CPU native build
+        run: sh scripts/setup-native.sh
+      - name: Verify native pin and applied patch
+        run: sh scripts/verify-native-pin.sh
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Workspace tests with deterministic fixtures
+        run: cargo test --workspace --locked
+      - name: CPU device example smoke
+        run: cargo run --quiet -p forge-core --example devices --locked
