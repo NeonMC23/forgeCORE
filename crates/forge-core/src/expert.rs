@@ -401,6 +401,13 @@ unsafe fn copy_ids(pointer: *const c_int, count: c_int) -> std::result::Result<V
     Ok(ids)
 }
 
+fn next_event_sequence(state: &ExpertObserverState) -> u64 {
+    let mut buffer = state.buffer.borrow_mut();
+    let sequence = buffer.next_sequence;
+    buffer.next_sequence = sequence.saturating_add(1);
+    sequence
+}
+
 unsafe fn record_demand_failure(
     state: &ExpertObserverState,
     call: PendingHandlerCall,
@@ -443,11 +450,12 @@ pub(crate) unsafe extern "C" fn expert_demand_trampoline(
         return native::ERR_INVALID_ARGUMENT;
     }
     let state = unsafe { &*(user_data as *const ExpertObserverState) };
+    let sequence = next_event_sequence(state);
     let selected = match unsafe { copy_ids(selected_experts, n_selected) } {
         Ok(ids) => ids,
         Err(message) => {
             let call = PendingHandlerCall {
-                sequence: 0,
+                sequence,
                 execution_generation,
                 layer: layer as u32,
                 selected_experts: Vec::new(),
@@ -461,7 +469,7 @@ pub(crate) unsafe extern "C" fn expert_demand_trampoline(
         Ok(ids) => ids,
         Err(message) => {
             let call = PendingHandlerCall {
-                sequence: 0,
+                sequence,
                 execution_generation,
                 layer: layer as u32,
                 selected_experts: selected,
@@ -473,7 +481,7 @@ pub(crate) unsafe extern "C" fn expert_demand_trampoline(
     };
     if n_expert_used < 0 || n_tokens < 0 {
         let call = PendingHandlerCall {
-            sequence: 0,
+            sequence,
             execution_generation,
             layer: layer as u32,
             selected_experts: selected,
@@ -492,8 +500,6 @@ pub(crate) unsafe extern "C" fn expert_demand_trampoline(
         n_expert_used: n_expert_used as u32,
         n_tokens: n_tokens as u32,
     };
-    let sequence = state.buffer.borrow().next_sequence;
-    state.buffer.borrow_mut().next_sequence = sequence.saturating_add(1);
     let result = match state.handler.try_borrow_mut() {
         Ok(mut handler) => catch_unwind(AssertUnwindSafe(|| handler.on_expert_demand(&request))),
         Err(_) => Err(Box::new("expert demand handler re-entered".to_string())
@@ -575,11 +581,12 @@ pub(crate) unsafe extern "C" fn expert_release_trampoline(
         return native::ERR_INVALID_ARGUMENT;
     }
     let state = unsafe { &*(user_data as *const ExpertObserverState) };
+    let sequence = next_event_sequence(state);
     let Some(parsed_outcome) = ExpertWindowOutcome::from_native(outcome) else {
         let message = format!("unknown expert window outcome {outcome}");
         state.record_error(&message);
         state.push_event(ExpertBoundaryEvent {
-            sequence: state.buffer.borrow().next_sequence,
+            sequence,
             execution_generation,
             layer: layer as u32,
             kind: ExpertBoundaryEventKind::Release,
@@ -599,8 +606,6 @@ pub(crate) unsafe extern "C" fn expert_release_trampoline(
         window_id,
         outcome: parsed_outcome,
     };
-    let sequence = state.buffer.borrow().next_sequence;
-    state.buffer.borrow_mut().next_sequence = sequence.saturating_add(1);
     let result = match state.handler.try_borrow_mut() {
         Ok(mut handler) => catch_unwind(AssertUnwindSafe(|| handler.on_expert_release(&request))),
         Err(_) => Err(Box::new("expert release handler re-entered".to_string())

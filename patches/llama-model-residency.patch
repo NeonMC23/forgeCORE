@@ -899,7 +899,7 @@ index 31bbf8b..4d0c6d5 100644
      LLAMA_API int32_t llama_model_n_head_kv    (const struct llama_model * model);
      LLAMA_API int32_t llama_model_n_swa        (const struct llama_model * model);
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index fcd4dfb..3e8633e 100644
+index fcd4dfb..ba536a7 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,6 +1,7 @@
@@ -910,7 +910,7 @@ index fcd4dfb..3e8633e 100644
  #include "llama-arch.h"
  #include "llama-graph.h"
  #include "llama-impl.h"
-@@ -13,10 +14,16 @@
+@@ -13,10 +14,17 @@
  #include "llama-sampler.h"
  #include "llama.h"
  
@@ -924,10 +924,11 @@ index fcd4dfb..3e8633e 100644
  #include <cstring>
  #include <limits>
 +#include <mutex>
++#include <new>
  #include <stdexcept>
  #include <string>
  #include <unordered_map>
-@@ -477,11 +484,19 @@ llama_context::llama_context(
+@@ -477,11 +485,19 @@ llama_context::llama_context(
              sampling.token_ids_full_vocab[i] = i;
          }
      }
@@ -947,7 +948,7 @@ index fcd4dfb..3e8633e 100644
  
      // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
      if (!model.hparams.no_alloc && !opt_ctx) {
-@@ -796,6 +811,22 @@ void llama_context::synchronize() {
+@@ -796,6 +812,22 @@ void llama_context::synchronize() {
  
      n_queued_tokens = 0;
      t_compute_start_us = 0;
@@ -970,7 +971,7 @@ index fcd4dfb..3e8633e 100644
  }
  
  const llama_model & llama_context::get_model() const {
-@@ -810,6 +841,380 @@ ggml_backend_sched_t llama_context::get_sched() const {
+@@ -810,6 +842,472 @@ ggml_backend_sched_t llama_context::get_sched() const {
      return sched.get();
  }
  
@@ -1030,6 +1031,22 @@ index fcd4dfb..3e8633e 100644
 +    return ctx != nullptr && ctx->expert_eval_callback(tensor, ask);
 +}
 +
++namespace {
++struct llama_expert_callback_scope {
++    bool & flag;
++    explicit llama_expert_callback_scope(bool & flag) : flag(flag) {
++        flag = true;
++    }
++    ~llama_expert_callback_scope() {
++        flag = false;
++    }
++    llama_expert_callback_scope(const llama_expert_callback_scope &) = delete;
++    llama_expert_callback_scope & operator=(const llama_expert_callback_scope &) = delete;
++};
++
++constexpr int64_t LLAMA_EXPERT_BOUNDARY_MAX_SELECTIONS = 1 << 20;
++} // namespace
++
 +void llama_context::install_eval_callback() {
 +    if (!sched) {
 +        return;
@@ -1066,33 +1083,49 @@ index fcd4dfb..3e8633e 100644
 +}
 +
 +bool llama_context::expert_eval_callback(ggml_tensor * node, bool ask) {
-+    int32_t demand_layer = -1;
-+    int32_t release_layer = -1;
-+    const bool demand_node = llama_expert_parse_layer_node(
-+            node, "ffn_moe_topk-", &demand_layer);
-+    const bool release_node = llama_expert_parse_layer_node(
-+            node, "ffn_moe_out-", &release_layer);
++    try {
++        int32_t demand_layer = -1;
++        int32_t release_layer = -1;
++        const bool demand_node = llama_expert_parse_layer_node(
++                node, "ffn_moe_topk-", &demand_layer);
++        const bool release_node = llama_expert_parse_layer_node(
++                node, "ffn_moe_out-", &release_layer);
 +
-+    bool user_need = false;
-+    if (cparams.cb_eval != nullptr) {
-+        user_need = cparams.cb_eval(node, ask, cparams.cb_eval_user_data);
-+        if (!ask && !user_need) {
-+            return false;
++        bool user_need = false;
++        if (cparams.cb_eval != nullptr) {
++            try {
++                user_need = cparams.cb_eval(node, ask, cparams.cb_eval_user_data);
++            } catch (const std::bad_alloc &) {
++                expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++                return false;
++            } catch (...) {
++                expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++                return false;
++            }
++            if (!ask && !user_need) {
++                return false;
++            }
 +        }
-+    }
-+    if (ask) {
-+        return user_need || demand_node || release_node;
-+    }
-+    if (demand_node) {
-+        if (!handle_expert_demand_node(node, demand_layer)) {
-+            return false;
++        if (ask) {
++            return user_need || demand_node || release_node;
 +        }
-+    } else if (release_node) {
-+        if (!handle_expert_release_node(release_layer)) {
-+            return false;
++        if (demand_node) {
++            if (!handle_expert_demand_node(node, demand_layer)) {
++                return false;
++            }
++        } else if (release_node) {
++            if (!handle_expert_release_node(release_layer)) {
++                return false;
++            }
 +        }
++        return true;
++    } catch (const std::bad_alloc &) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    } catch (...) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ABORTED;
++        return false;
 +    }
-+    return true;
 +}
 +
 +bool llama_context::handle_expert_demand_node(ggml_tensor * node, int32_t layer) {
@@ -1111,26 +1144,51 @@ index fcd4dfb..3e8633e 100644
 +    const int64_t n_used = node->ne[0];
 +    const int64_t n_tokens = node->ne[1];
 +    if (n_used > (INT32_MAX / 4) || n_tokens > (INT32_MAX / 4) ||
++        n_used > n_expert ||
++        n_used * n_tokens > LLAMA_EXPERT_BOUNDARY_MAX_SELECTIONS ||
 +        n_used * n_tokens > INT32_MAX) {
 +        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +        return false;
 +    }
++    const size_t row_stride = node->nb[1];
++    const size_t bytes = static_cast<size_t>(n_used) * sizeof(int32_t);
++    if (node->nb[0] != sizeof(int32_t) || row_stride < bytes ||
++        row_stride > std::numeric_limits<size_t>::max() / static_cast<size_t>(n_tokens)) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
++        return false;
++    }
 +    const int32_t n_selected = static_cast<int32_t>(n_used * n_tokens);
 +    const int32_t n_expert_used = static_cast<int32_t>(n_used);
-+    std::vector<int32_t> selected(static_cast<size_t>(n_selected));
-+    for (int64_t token = 0; token < n_tokens; ++token) {
-+        const size_t offset = static_cast<size_t>(token) * node->nb[1];
-+        const size_t bytes = static_cast<size_t>(n_used) * sizeof(int32_t);
-+        if (offset + bytes > ggml_nbytes(node)) {
-+            expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
-+            return false;
++    if (active_expert_windows.size() == active_expert_windows.max_size()) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    }
++    try {
++        active_expert_windows.reserve(active_expert_windows.size() + 1);
++    } catch (const std::bad_alloc &) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
++    }
++    std::vector<int32_t> selected;
++    std::vector<int32_t> unique;
++    try {
++        selected.resize(static_cast<size_t>(n_selected));
++        for (int64_t token = 0; token < n_tokens; ++token) {
++            const size_t offset = static_cast<size_t>(token) * row_stride;
++            if (offset > ggml_nbytes(node) || bytes > ggml_nbytes(node) - offset) {
++                expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_UNSUPPORTED_LAYOUT;
++                return false;
++            }
++            ggml_backend_tensor_get(node,
++                    selected.data() + static_cast<size_t>(token) * static_cast<size_t>(n_used),
++                    offset, bytes);
 +        }
-+        ggml_backend_tensor_get(node,
-+                selected.data() + static_cast<size_t>(token) * static_cast<size_t>(n_used),
-+                offset, bytes);
++        unique = selected;
++    } catch (const std::bad_alloc &) {
++        expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        return false;
 +    }
 +    bool invalid = false;
-+    std::vector<int32_t> unique = selected;
 +    for (int32_t & id : unique) {
 +        if (id < 0 || id >= n_expert) {
 +            invalid = true;
@@ -1170,19 +1228,26 @@ index fcd4dfb..3e8633e 100644
 +    int32_t rc = 0;
 +    const uint64_t generation = execution_generation;
 +    ++expert_demand_windows;
-+    expert_in_callback = true;
-+    rc = expert_observer.on_demand(
-+            expert_observer.user_data,
-+            layer,
-+            selected.data(),
-+            n_selected,
-+            n_expert_used,
-+            unique.data(),
-+            static_cast<int32_t>(unique.size()),
-+            static_cast<int32_t>(n_tokens),
-+            generation,
-+            &window_id);
-+    expert_in_callback = false;
++    {
++        llama_expert_callback_scope callback_scope(expert_in_callback);
++        try {
++            rc = expert_observer.on_demand(
++                    expert_observer.user_data,
++                    layer,
++                    selected.data(),
++                    n_selected,
++                    n_expert_used,
++                    unique.data(),
++                    static_cast<int32_t>(unique.size()),
++                    static_cast<int32_t>(n_tokens),
++                    generation,
++                    &window_id);
++        } catch (const std::bad_alloc &) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (...) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++        }
++    }
 +    expert_last_layer = layer;
 +    expert_last_window_id = window_id;
 +    if (rc != 0) {
@@ -1192,12 +1257,18 @@ index fcd4dfb..3e8633e 100644
 +    }
 +    for (const auto & active : active_expert_windows) {
 +        if (active.layer == layer || active.window_id == window_id) {
-+            expert_in_callback = true;
-+            (void) expert_observer.on_release(
-+                    expert_observer.user_data, layer, window_id,
-+                    llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED,
-+                    generation);
-+            expert_in_callback = false;
++            {
++                llama_expert_callback_scope callback_scope(expert_in_callback);
++                try {
++                    (void) expert_observer.on_release(
++                            expert_observer.user_data, layer, window_id,
++                            llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_CANCELLED,
++                            generation);
++                } catch (...) {
++                    // Best-effort rollback of the duplicate window; the decode
++                    // still aborts below.
++                }
++            }
 +            ++expert_cancelled_windows;
 +            expert_last_status = llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
 +            return false;
@@ -1220,14 +1291,19 @@ index fcd4dfb..3e8633e 100644
 +    active_expert_windows.erase(it);
 +    int32_t rc = 0;
 +    if (expert_observer_installed && expert_observer.on_release != nullptr) {
-+        expert_in_callback = true;
-+        rc = expert_observer.on_release(
-+                expert_observer.user_data,
-+                window.layer,
-+                window.window_id,
-+                llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_COMPLETED,
-+                window.generation);
-+        expert_in_callback = false;
++        llama_expert_callback_scope callback_scope(expert_in_callback);
++        try {
++            rc = expert_observer.on_release(
++                    expert_observer.user_data,
++                    window.layer,
++                    window.window_id,
++                    llama_expert_window_outcome::LLAMA_EXPERT_WINDOW_COMPLETED,
++                    window.generation);
++        } catch (const std::bad_alloc &) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (...) {
++            rc = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++        }
 +    }
 +    expert_last_layer = window.layer;
 +    expert_last_window_id = window.window_id;
@@ -1250,14 +1326,19 @@ index fcd4dfb..3e8633e 100644
 +    for (const auto & window : windows) {
 +        int32_t rc = 0;
 +        if (expert_observer_installed && expert_observer.on_release != nullptr) {
-+            expert_in_callback = true;
-+            rc = expert_observer.on_release(
-+                    expert_observer.user_data,
-+                    window.layer,
-+                    window.window_id,
-+                    outcome,
-+                    window.generation);
-+            expert_in_callback = false;
++            llama_expert_callback_scope callback_scope(expert_in_callback);
++            try {
++                rc = expert_observer.on_release(
++                        expert_observer.user_data,
++                        window.layer,
++                        window.window_id,
++                        outcome,
++                        window.generation);
++            } catch (const std::bad_alloc &) {
++                rc = llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++            } catch (...) {
++                rc = llama_expert_error::LLAMA_EXPERT_ERR_CALLBACK;
++            }
 +        }
 +        expert_last_layer = window.layer;
 +        expert_last_window_id = window.window_id;
@@ -1299,21 +1380,33 @@ index fcd4dfb..3e8633e 100644
 +        bool unbind_all, uint64_t expected_generation, llama_expert_bind_result * out) {
 +    llama_model & mutable_model = const_cast<llama_model &>(model);
 +    auto apply = [&]() -> int32_t {
-+        if (bind) {
-+            return mutable_model.bind_expert_slices(bindings, n_bindings,
++        try {
++            if (bind) {
++                return mutable_model.bind_expert_slices(bindings, n_bindings,
++                        expected_generation, out);
++            }
++            if (unbind_all) {
++                return mutable_model.unbind_all_experts(expected_generation, out);
++            }
++            return mutable_model.unbind_expert_slices(refs, n_refs,
 +                    expected_generation, out);
++        } catch (const std::bad_alloc &) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (const std::length_error &) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        } catch (...) {
++            return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +        }
-+        if (unbind_all) {
-+            return mutable_model.unbind_all_experts(expected_generation, out);
-+        }
-+        return mutable_model.unbind_expert_slices(refs, n_refs,
-+                expected_generation, out);
 +    };
 +    if (execution_lock.owns_lock()) {
 +        if (!expert_in_callback) {
 +            return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
 +        }
-+        if (model.inflight_contexts() != 1) {
++        // A callback-scoped binding runs between synchronized graph nodes on
++        // this context while the model's shared execution gate is held. It is
++        // only safe when no other context exists that could concurrently run
++        // MUL_MAT_ID against the model-level expert slot table.
++        if (model.active_contexts() != 1 || model.inflight_contexts() != 1) {
 +            return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
 +        }
 +        return apply();
@@ -1351,7 +1444,7 @@ index fcd4dfb..3e8633e 100644
  uint32_t llama_context::n_ctx() const {
      return cparams.n_ctx;
  }
-@@ -1413,32 +1818,46 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1413,32 +1911,46 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          }
  
          n_reused++;
@@ -1399,7 +1492,7 @@ index fcd4dfb..3e8633e 100644
      }
  
      // set the input data for the input tensors
-@@ -1453,6 +1872,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1453,6 +1965,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
  
      const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
      if (status != GGML_STATUS_SUCCESS) {
@@ -1415,7 +1508,7 @@ index fcd4dfb..3e8633e 100644
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
          ret = status;
          return nullptr;
-@@ -2585,9 +3013,26 @@ ggml_status llama_context::graph_compute(
+@@ -2585,9 +3106,26 @@ ggml_status llama_context::graph_compute(
          set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
      }
  
@@ -1442,7 +1535,7 @@ index fcd4dfb..3e8633e 100644
      }
  
      // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
-@@ -3433,6 +3878,632 @@ void llama_context::perf_reset() {
+@@ -3433,6 +3971,632 @@ void llama_context::perf_reset() {
      n_reused    = 0;
  }
  
@@ -2075,7 +2168,7 @@ index fcd4dfb..3e8633e 100644
  llama_memory_breakdown llama_context::memory_breakdown() const {
      std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> ret;
      for (const auto & [buft, size] : model.memory_breakdown()) {
-@@ -4406,6 +5477,223 @@ void llama_opt_epoch(
+@@ -4406,6 +5570,236 @@ void llama_opt_epoch(
  llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * ctx) {
      return ctx->memory_breakdown();
  }
@@ -2245,13 +2338,24 @@ index fcd4dfb..3e8633e 100644
 +    return 0;
 +}
 +
++#define LLAMA_CONTEXT_EXPERT_FFI_TRY(expr) \
++    try { \
++        return (expr); \
++    } catch (const std::bad_alloc &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (const std::length_error &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (...) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT; \
++    }
++
 +int32_t llama_context_set_expert_demand_observer(
 +        struct llama_context * ctx,
 +        const struct llama_expert_demand_observer * observer) {
 +    if (ctx == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return ctx->set_expert_demand_observer(observer);
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->set_expert_demand_observer(observer))
 +}
 +
 +int32_t llama_context_expert_lifecycle_state(
@@ -2260,7 +2364,7 @@ index fcd4dfb..3e8633e 100644
 +    if (ctx == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return ctx->expert_lifecycle_state(out);
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->expert_lifecycle_state(out))
 +}
 +
 +int32_t llama_context_bind_expert_slices(
@@ -2272,7 +2376,7 @@ index fcd4dfb..3e8633e 100644
 +    if (ctx == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return ctx->bind_expert_slices(bindings, n_bindings, expected_generation, out);
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->bind_expert_slices(bindings, n_bindings, expected_generation, out))
 +}
 +
 +int32_t llama_context_unbind_expert_slices(
@@ -2284,7 +2388,7 @@ index fcd4dfb..3e8633e 100644
 +    if (ctx == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return ctx->unbind_expert_slices(refs, n_refs, expected_generation, out);
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->unbind_expert_slices(refs, n_refs, expected_generation, out))
 +}
 +
 +int32_t llama_context_unbind_all_experts(
@@ -2294,8 +2398,10 @@ index fcd4dfb..3e8633e 100644
 +    if (ctx == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return ctx->unbind_all_experts(expected_generation, out);
++    LLAMA_CONTEXT_EXPERT_FFI_TRY(ctx->unbind_all_experts(expected_generation, out))
 +}
++
++#undef LLAMA_CONTEXT_EXPERT_FFI_TRY
  
  llama_context * llama_get_ctx_other(struct llama_context * ctx) {
      return ctx->get_cparams().ctx_other;
@@ -2857,10 +2963,10 @@ index 43c396f..ddedb46 100644
  
      if (!fname.empty()) {
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index e195f50..8b4779e 100644
+index e195f50..9973868 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -26,20 +26,108 @@
+@@ -26,20 +26,109 @@
  #include "ggml-cpp.h"
  
  #include <algorithm>
@@ -2872,6 +2978,7 @@ index e195f50..8b4779e 100644
 +#include <cstdio>
  #include <cstring>
 +#include <iterator>
++#include <limits>
  #include <cmath>
  #include <functional>
  #include <map>
@@ -2969,7 +3076,7 @@ index e195f50..8b4779e 100644
  static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
      switch (arch) {
          case LLM_ARCH_CLIP:
-@@ -1168,10 +1256,32 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
+@@ -1168,10 +1257,32 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
      return buft_list;
  }
  
@@ -3002,7 +3109,7 @@ index e195f50..8b4779e 100644
      uint64_t n_elements = 0;
  
      size_t n_bytes = 0;
-@@ -1205,6 +1315,11 @@ struct llama_model::impl {
+@@ -1205,6 +1316,11 @@ struct llama_model::impl {
      bool has_tensor_overrides;
  
      std::vector<float> tensor_split_owned;
@@ -3014,7 +3121,7 @@ index e195f50..8b4779e 100644
  };
  
  llama_model::llama_model(const llama_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
-@@ -1223,6 +1338,328 @@ llama_model::~llama_model() {
+@@ -1223,6 +1339,328 @@ llama_model::~llama_model() {
      }
  }
  
@@ -3343,7 +3450,7 @@ index e195f50..8b4779e 100644
  void llama_model_base::load_stats(llama_model_loader & ml) {
      pimpl->n_elements = ml.n_elements;
      pimpl->n_bytes = ml.n_bytes;
-@@ -1731,7 +2168,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1731,7 +2169,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
          }
      }
  
@@ -3354,7 +3461,7 @@ index e195f50..8b4779e 100644
      pimpl->mappings.reserve(ml.mappings.size());
  
      // create the backend buffers
-@@ -2820,6 +3259,118 @@ void llama_model_free(llama_model * model) {
+@@ -2820,6 +3260,118 @@ void llama_model_free(llama_model * model) {
      delete model;
  }
  
@@ -3473,7 +3580,7 @@ index e195f50..8b4779e 100644
  int32_t llama_model_n_ctx_train(const llama_model * model) {
      return model->hparams.n_ctx_train;
  }
-@@ -2844,6 +3395,661 @@ int32_t llama_model_n_layer_nextn(const llama_model * model) {
+@@ -2844,6 +3396,719 @@ int32_t llama_model_n_layer_nextn(const llama_model * model) {
      return model->hparams.n_layer_nextn;
  }
  
@@ -3728,9 +3835,12 @@ index e195f50..8b4779e 100644
 +    std::vector<std::pair<ggml_tensor *, int32_t>> shared;
 +    llama_model_collect_expert_tensors(this, routed, shared);
 +    out->is_moe = this->hparams.n_expert > 1 ? 1 : 0;
-+    out->n_expert = static_cast<int32_t>(this->hparams.n_expert);
-+    out->n_expert_used = static_cast<int32_t>(this->hparams.n_expert_used());
-+    out->n_layer = static_cast<int32_t>(this->hparams.n_layer());
++    out->n_expert = static_cast<int32_t>(std::min<uint32_t>(
++            this->hparams.n_expert, static_cast<uint32_t>(INT32_MAX)));
++    out->n_expert_used = static_cast<int32_t>(std::min<uint32_t>(
++            this->hparams.n_expert_used(), static_cast<uint32_t>(INT32_MAX)));
++    out->n_layer = static_cast<int32_t>(std::min<uint32_t>(
++            this->hparams.n_layer(), static_cast<uint32_t>(INT32_MAX)));
 +    out->routed_tensor_count = static_cast<int32_t>(routed.size());
 +    out->shared_tensor_count = static_cast<int32_t>(shared.size());
 +    {
@@ -3760,6 +3870,9 @@ index e195f50..8b4779e 100644
 +    llama_model_collect_expert_tensors(this, routed, shared);
 +    const int32_t routed_count = static_cast<int32_t>(routed.size());
 +    const bool is_routed = index < routed_count;
++    if (!is_routed && static_cast<size_t>(index - routed_count) >= shared.size()) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
 +    const auto & entry = is_routed ? routed[static_cast<size_t>(index)]
 +                                   : shared[static_cast<size_t>(index - routed_count)];
 +    const ggml_tensor * tensor = entry.first;
@@ -3854,6 +3967,7 @@ index e195f50..8b4779e 100644
 +        return llama_expert_error::LLAMA_EXPERT_ERR_NOT_MOE;
 +    }
 +    std::vector<std::unique_ptr<llama_expert_bound_slice_state>> prepared;
++    std::vector<std::pair<ggml_tensor *, std::unique_ptr<llama_expert_slot_table_state>>> prepared_tables;
 +    std::set<std::pair<std::string, int32_t>> seen;
 +    try {
 +        prepared.reserve(n_bindings);
@@ -3885,6 +3999,9 @@ index e195f50..8b4779e 100644
 +            if (request.size != expected) {
 +                return llama_expert_error::LLAMA_EXPERT_ERR_SIZE_MISMATCH;
 +            }
++            if (request.size > std::numeric_limits<size_t>::max() - 64) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++            }
 +            if (!seen.emplace(request.tensor_name, request.expert).second) {
 +                return llama_expert_error::LLAMA_EXPERT_ERR_DUPLICATE;
 +            }
@@ -3905,8 +4022,44 @@ index e195f50..8b4779e 100644
 +            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
 +        }
 +        pimpl->expert_bindings.reserve(pimpl->expert_bindings.size() + prepared.size());
++
++        // Pre-allocate all slot tables before any binding state changes so an
++        // allocation failure cannot leave a partially committed bind batch.
++        std::set<ggml_tensor *> table_tensors;
++        for (const auto & item : prepared) {
++            if (pimpl->expert_tables.find(item->tensor) == pimpl->expert_tables.end() &&
++                table_tensors.insert(item->tensor).second) {
++                auto table = std::make_unique<llama_expert_slot_table_state>();
++                table->slots.assign(static_cast<size_t>(item->tensor->ne[2]),
++                        ggml_expert_data{ nullptr, nullptr });
++                prepared_tables.emplace_back(item->tensor, std::move(table));
++            }
++        }
 +    } catch (const std::bad_alloc &) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++    } catch (const std::length_error &) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++    }
++    std::vector<ggml_tensor *> inserted_tables;
++    try {
++        for (auto & table : prepared_tables) {
++            pimpl->expert_tables.emplace(table.first, std::move(table.second));
++            inserted_tables.push_back(table.first);
++        }
++    } catch (const std::bad_alloc &) {
++        for (ggml_tensor * tensor : inserted_tables) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++    }
++    for (const auto & item : prepared) {
++        const auto table_it = pimpl->expert_tables.find(item->tensor);
++        if (table_it == pimpl->expert_tables.end() || table_it->second == nullptr) {
++            for (ggml_tensor * tensor : inserted_tables) {
++                pimpl->expert_tables.erase(tensor);
++            }
++            return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION;
++        }
 +    }
 +    const uint64_t new_generation = pimpl->expert_binding_generation + 1;
 +    uint64_t copied_bytes = 0;
@@ -3914,13 +4067,8 @@ index e195f50..8b4779e 100644
 +    for (auto & item : prepared) {
 +        const uint64_t bytes = item->bytes;
 +        item->generation = new_generation;
-+        auto & table_ptr = pimpl->expert_tables[item->tensor];
-+        if (!table_ptr) {
-+            table_ptr = std::make_unique<llama_expert_slot_table_state>();
-+            table_ptr->slots.assign(static_cast<size_t>(item->tensor->ne[2]),
-+                    ggml_expert_data{ nullptr, nullptr });
-+            item->tensor->expert_data = table_ptr->slots.data();
-+        }
++        auto & table_ptr = pimpl->expert_tables.find(item->tensor)->second;
++        item->tensor->expert_data = table_ptr->slots.data();
 +        table_ptr->slots[static_cast<size_t>(item->expert)].data = item->aligned;
 +        table_ptr->slots[static_cast<size_t>(item->expert)].consume_counter = &item->consume_count;
 +        auto existing = std::find_if(pimpl->expert_bindings.begin(), pimpl->expert_bindings.end(),
@@ -4052,17 +4200,30 @@ index e195f50..8b4779e 100644
 +    return 1;
 +}
 +
++#define LLAMA_EXPERT_FFI_TRY(expr) \
++    try { \
++        return (expr); \
++    } catch (const std::bad_alloc &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (const std::length_error &) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_ALLOCATION; \
++    } catch (...) { \
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT; \
++    }
++
 +int32_t llama_model_expert_info(
 +        const llama_model * model, struct llama_model_expert_info * out) {
 +    if (model == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return model->expert_info(out);
++    LLAMA_EXPERT_FFI_TRY(model->expert_info(out))
 +}
 +
 +int32_t llama_model_expert_tensor_count(const struct llama_model * model) {
-+    return model == nullptr ? llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT
-+                            : model->expert_tensor_count();
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_tensor_count())
 +}
 +
 +int32_t llama_model_expert_tensor_desc(
@@ -4071,12 +4232,14 @@ index e195f50..8b4779e 100644
 +    if (model == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return model->expert_tensor_desc(index, out);
++    LLAMA_EXPERT_FFI_TRY(model->expert_tensor_desc(index, out))
 +}
 +
 +int32_t llama_model_expert_binding_count(const struct llama_model * model) {
-+    return model == nullptr ? llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT
-+                            : model->expert_binding_count();
++    if (model == nullptr) {
++        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
++    }
++    LLAMA_EXPERT_FFI_TRY(model->expert_binding_count())
 +}
 +
 +int32_t llama_model_expert_binding_info(
@@ -4085,7 +4248,7 @@ index e195f50..8b4779e 100644
 +    if (model == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return model->expert_binding_info(index, out);
++    LLAMA_EXPERT_FFI_TRY(model->expert_binding_info(index, out))
 +}
 +
 +int32_t llama_model_expert_binding_query(
@@ -4094,8 +4257,10 @@ index e195f50..8b4779e 100644
 +    if (model == nullptr) {
 +        return llama_expert_error::LLAMA_EXPERT_ERR_INVALID_ARGUMENT;
 +    }
-+    return model->expert_binding_query(tensor_name, expert, out);
++    LLAMA_EXPERT_FFI_TRY(model->expert_binding_query(tensor_name, expert, out))
 +}
++
++#undef LLAMA_EXPERT_FFI_TRY
 +
 +int32_t llama_model_effective_gpu_layers(const llama_model * model) {
 +    if (model == nullptr) {

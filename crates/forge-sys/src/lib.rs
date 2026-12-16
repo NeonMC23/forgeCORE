@@ -789,6 +789,10 @@ pub struct llama_sampler_chain_params {
     pub no_perf: bool,
 }
 
+// Generated from the actual pinned C headers by `build.rs`; compile-time
+// assertions fail the build if any mirrored layout or enum constant drifts.
+include!(concat!(env!("OUT_DIR"), "/native_abi.rs"));
+
 // ---------------------------------------------------------------------------
 // extern "C" declarations
 // ---------------------------------------------------------------------------

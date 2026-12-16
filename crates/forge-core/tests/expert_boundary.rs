@@ -262,6 +262,47 @@ fn static_binding_preserves_logits_records_consumption_and_unloads() {
 }
 
 #[test]
+fn bindings_survive_context_teardown_and_clean_model_unload() {
+    let model = load_dsv4();
+    let mut baseline = Context::open(&model, &context_options(true)).expect("baseline");
+    baseline
+        .decode(&single_token_batch(1, 0))
+        .expect("baseline token");
+    let baseline_logits = baseline.logits(0).unwrap().values().to_vec();
+    let selected_expert = selected_layer_expert(&baseline, 0);
+    let routed = layer_zero_routed(&model);
+    let owned = read_expert_slices(&model, &routed, selected_expert);
+
+    {
+        let binding_context = Context::open(&model, &context_options(false)).expect("bind");
+        let outcome = bind_owned(&binding_context, 0, &owned, selected_expert);
+        assert_eq!(outcome.bound_count, 3);
+        assert_eq!(model.expert_info().unwrap().binding_generation, 1);
+        // Dropping the context must not free model-owned slabs or leave a
+        // dangling native observer/binding pointer.
+    }
+    assert_eq!(model.expert_info().unwrap().binding_generation, 1);
+
+    let mut second = Context::open(&model, &context_options(false)).expect("second context");
+    assert_eq!(second.expert_bindings().unwrap().len(), 3);
+    second
+        .decode(&single_token_batch(1, 0))
+        .expect("decode on new context with model bindings");
+    let logits = second.logits(0).unwrap().values().to_vec();
+    assert_eq!(max_abs_diff(&baseline_logits, &logits), 0.0);
+    for binding in second.expert_bindings().unwrap() {
+        assert!(binding.consume_count > 0);
+    }
+    let generation = model.expert_info().unwrap().binding_generation;
+    let released = second.unbind_all_experts(generation).unwrap();
+    assert_eq!(released.removed_count, 3);
+    assert!(second.expert_bindings().unwrap().is_empty());
+    drop(second);
+    drop(baseline);
+    drop(model);
+}
+
+#[test]
 fn bound_bytes_are_consumed_not_silently_ignored() {
     let model = load_dsv4();
     let mut baseline = Context::open(&model, &context_options(true)).expect("baseline");
@@ -408,11 +449,15 @@ fn binding_validation_is_atomic_and_rejects_bad_requests() {
         .is_err());
     assert!(context.bind_expert_slices(1, &[]).is_err());
 
-    // Duplicate/missing refs reject atomically.
+    // Duplicate/missing refs and stale generations reject atomically.
     let existing = ExpertSliceId {
         tensor_name: tokenizer,
         expert: 0,
     };
+    assert!(context
+        .unbind_expert_slices(99, std::slice::from_ref(&existing))
+        .is_err());
+    assert_eq!(context.expert_bindings().unwrap().len(), 1);
     assert!(context
         .unbind_expert_slices(1, &[existing.clone(), existing.clone()])
         .is_err());
