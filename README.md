@@ -1,9 +1,19 @@
 # ForgeCore
 
 Thin, high-performance Rust abstraction over upstream llama.cpp/ggml —
-the middle of `RAMforge → ForgeCore → llama.cpp/ggml → hardware`.
+the middle of `RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
 
-ForgeCore owns **no compute of its own**: it opens ggml backends,
+## Ecosystem role
+
+forgeCORE is the independent foundational native abstraction of the RAMforge ecosystem. Dependency direction is `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
+
+- **forgeCORE** (this repository) owns safe Rust abstractions over native FFI, model/context/batch/graph/device/buffer primitives, staging/transfer primitives and native capability facts. It does not depend on RAMforge or Studio.
+- **RAMforge** (<https://github.com/NeonMC23/RAMforge>) is the main runtime product and consumes `forge-core` through its pinned Cargo dependency.
+- **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment; Studio orchestrates RAMforge and tools and does not access forgeCORE directly.
+
+Ecosystem architecture and boundaries: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/ECOSYSTEM.md>.
+
+ForgeCORE owns **no compute of its own**: it opens ggml backends,
 manages tensors and graphs, loads `.gguf` models through libllama,
 runs the minimal CPU inference path (`Model` → `Context` → `Batch` →
 `decode` → `Logits` → `sample`), exposes the model's tokenizer,
