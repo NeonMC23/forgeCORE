@@ -10,8 +10,10 @@
 //! fixture (`scripts/make-tiny-gguf.py`: vocab=32, embd=8, heads=2,
 //! kv=2, layers=1, ff=16, ctx=64).
 //!
-//! CPU-only, single-threaded for determinism. Model tests need
-//! `FORGE_TEST_MODEL` and report SKIP otherwise.
+//! CPU-only, single-threaded for determinism. Model tests use the committed
+//! `tiny-llama.gguf` fixture by default (`FORGE_TEST_MODEL` overrides it).
+
+mod support;
 
 use forge_core::model::set_log_quiet;
 use forge_core::{Backend, DType, DeviceType, Model, Tensor};
@@ -25,18 +27,12 @@ fn open_test_cpu() -> Backend {
     backend
 }
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
-fn load_fixture() -> Option<Model> {
-    fixture().map(|path| Model::load(&path).expect("fixture model must load"))
+fn load_fixture() -> Model {
+    Model::load(&fixture()).expect("fixture model must load")
 }
 
 // -- A. runtime substrate ---------------------------------------------------
@@ -295,7 +291,7 @@ fn fill_f32_rejects_non_f32_and_strided() {
 
 #[test]
 fn model_param_count_and_size_exact() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Generator ledger (all F32): embd 256 + attn_norm 8 + q/k/v/out
     // 4x64 + ffn_norm 8 + gate/up/down 3x128 + output_norm 8 +
     // output 256 = 1176 params = 4704 weight bytes.
@@ -305,7 +301,7 @@ fn model_param_count_and_size_exact() {
 
 #[test]
 fn model_meta_matches_generator() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     assert_eq!(model.vocab_size().expect("vocab"), 32);
     assert_eq!(model.n_layer().expect("layers"), 1);
     assert_eq!(model.n_embd().expect("embd"), 8);

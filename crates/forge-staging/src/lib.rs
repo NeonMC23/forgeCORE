@@ -492,16 +492,16 @@ impl Drop for StagingBuffer {
 mod tests {
     use super::*;
 
+    fn test_engine() -> Engine {
+        Engine::new(0).unwrap_or_else(|error| {
+            panic!("CUDA staging test requires a usable CUDA driver (libcuda.so): {error}")
+        })
+    }
+
     #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
     fn invalid_arguments_are_typed() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(StagingError::Unsupported(_)) => {
-                println!("SKIP: CUDA driver unavailable");
-                return;
-            }
-            Err(error) => panic!("unexpected engine error: {error}"),
-        };
+        let engine = test_engine();
         assert!(engine.allocate(MemoryType::PageableHost, 0).is_err());
         let mut buffer = engine.allocate(MemoryType::PageableHost, 16).unwrap();
         assert!(buffer.write_host(0, &[0u8; 32]).is_err());
@@ -514,15 +514,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
     fn pinned_and_device_roundtrip_has_measured_bytes() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(StagingError::Unsupported(_)) => {
-                println!("SKIP: CUDA driver unavailable");
-                return;
-            }
-            Err(error) => panic!("unexpected engine error: {error}"),
-        };
+        let engine = test_engine();
         let bytes = 1024 * 1024u64;
         let mut host = engine.allocate(MemoryType::PinnedHost, bytes).unwrap();
         let mut device = engine.allocate(MemoryType::Device, bytes).unwrap();
@@ -562,15 +556,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
     fn release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(StagingError::Unsupported(_)) => {
-                println!("SKIP: CUDA driver unavailable");
-                return;
-            }
-            Err(error) => panic!("unexpected engine error: {error}"),
-        };
+        let engine = test_engine();
         let bytes = 4 * 1024 * 1024u64;
         let mut host = engine.allocate(MemoryType::PinnedHost, bytes).unwrap();
         let mut device = engine.allocate(MemoryType::Device, bytes).unwrap();
@@ -590,15 +578,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
     fn allocation_failure_and_duplicate_release_are_typed() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(StagingError::Unsupported(_)) => {
-                println!("SKIP: CUDA driver unavailable");
-                return;
-            }
-            Err(error) => panic!("unexpected engine error: {error}"),
-        };
+        let engine = test_engine();
         let error = match engine.allocate(MemoryType::Device, 1u64 << 50) {
             Ok(_) => panic!("1 PiB device allocation must fail"),
             Err(error) => error,
@@ -615,15 +597,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
     fn cancellation_during_transfer_is_explicitly_unsafe_to_cancel() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(StagingError::Unsupported(_)) => {
-                println!("SKIP: CUDA driver unavailable");
-                return;
-            }
-            Err(error) => panic!("unexpected engine error: {error}"),
-        };
+        let engine = test_engine();
         let bytes = 64 * 1024 * 1024u64;
         let mut host = engine.allocate(MemoryType::PinnedHost, bytes).unwrap();
         let mut device = engine.allocate(MemoryType::Device, bytes).unwrap();
@@ -639,15 +615,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
     fn pageable_transfer_is_available_and_measured() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(StagingError::Unsupported(_)) => {
-                println!("SKIP: CUDA driver unavailable");
-                return;
-            }
-            Err(error) => panic!("unexpected engine error: {error}"),
-        };
+        let engine = test_engine();
         let bytes = 256 * 1024u64;
         let mut host = engine.allocate(MemoryType::PageableHost, bytes).unwrap();
         let mut device = engine.allocate(MemoryType::Device, bytes).unwrap();
@@ -733,13 +703,9 @@ mod benchmarks {
     #[test]
     #[ignore = "physical CUDA transfer benchmark"]
     fn transfer_benchmark_matrix() {
-        let engine = match Engine::new(0) {
-            Ok(engine) => engine,
-            Err(error) => {
-                eprintln!("SKIP: {error}");
-                return;
-            }
-        };
+        let engine = Engine::new(0).unwrap_or_else(|error| {
+            panic!("CUDA transfer benchmark requires a usable CUDA driver: {error}")
+        });
         println!("engine: {:?}", engine.info().expect("info").device_name());
         for (label, bytes) in [
             ("smollm_layer", 2_596_608u64),
@@ -761,15 +727,10 @@ mod benchmarks {
 }
 
 #[test]
+#[ignore = "requires CUDA driver (libcuda.so)"]
 fn batch_submission_starts_and_completes_with_external_pointers() {
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(_)) => {
-            println!("SKIP: CUDA driver unavailable");
-            return;
-        }
-        Err(error) => panic!("unexpected engine error: {error}"),
-    };
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("CUDA staging test requires a usable CUDA driver: {error}"));
     let region = 256 * 1024u64;
     let count = 3u64;
     let total = region * count;
@@ -806,18 +767,13 @@ fn batch_submission_starts_and_completes_with_external_pointers() {
 }
 
 #[test]
+#[ignore = "requires CUDA driver (libcuda.so)"]
 fn direct_fd_read_fills_pinned_buffer_and_rejects_short_reads() {
     use std::io::Write;
     use std::os::fd::AsRawFd;
 
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(_)) => {
-            println!("SKIP: CUDA driver unavailable");
-            return;
-        }
-        Err(error) => panic!("unexpected engine error: {error}"),
-    };
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("CUDA staging test requires a usable CUDA driver: {error}"));
     let path =
         std::env::temp_dir().join(format!("forge-staging-read-fd-{}.bin", std::process::id()));
     let mut file = std::fs::OpenOptions::new()

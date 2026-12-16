@@ -5,14 +5,14 @@
 
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use forge_core::{BatchBuilder, Context, ContextOptions, Model, ModelLoadMode, ModelOptions};
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_TEST_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn target_tmp() -> PathBuf {
@@ -87,10 +87,7 @@ fn options() -> ModelOptions {
 
 #[test]
 fn release_pages_targets_only_the_model_mapping_and_keeps_inference_valid() {
-    let Some(source) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let source = fixture();
     let path_a = copy_fixture(&source, "release-a.gguf");
     let path_b = copy_fixture(&source, "release-b.gguf");
     let options = options();
@@ -109,10 +106,10 @@ fn release_pages_targets_only_the_model_mapping_and_keeps_inference_valid() {
     let b_after = mapping_rss(&path_b).expect("B mapping after release");
     eprintln!("A {a_before}->{a_after}, B {b_before}->{b_after}");
 
-    if a_after >= a_before {
-        eprintln!("SKIP: filesystem did not release mapping pages (tmpfs or unsupported)");
-        return;
-    }
+    assert!(
+        a_after < a_before,
+        "filesystem did not release mapping pages (requires Linux madvise(MADV_DONTNEED) on a disk-backed filesystem): A {a_before}->{a_after}"
+    );
     assert!(
         b_after.saturating_add(4096) >= b_before,
         "model B mapping must not be released: {b_before}->{b_after}"

@@ -13,8 +13,10 @@
 //!   cargo test -p forge-core --test gptneox_execution -- --ignored --nocapture
 //! ```
 //!
-//! Without the variable the test prints SKIP and returns, so the ordinary
-//! workspace suite stays fixture-free.
+//! Without the variable the opt-in test fails with a clear prerequisite
+//! message when explicitly run; the ordinary suite reports it as ignored.
+
+mod support;
 
 use std::path::PathBuf;
 
@@ -23,14 +25,11 @@ use forge_core::{BatchBuilder, Context, ContextOptions, EncodeOptions, Model, To
 const PROMPT: &str = "The capital of France is";
 const GENERATED_TOKENS: usize = 4;
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_GPTNEOX_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_GPTNEOX_MODEL not set (opt-in GPT-NeoX fixture)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::external_fixture_path(
+        "FORGE_GPTNEOX_MODEL",
+        "gptneox_fixture_tokenizes_decodes_and_generates_deterministically",
+    )
 }
 
 fn argmax(logits: &[f32]) -> u32 {
@@ -97,9 +96,7 @@ fn run_greedy(model: &Model, tokens: &[u32]) -> Vec<u32> {
 #[test]
 #[ignore = "requires FORGE_GPTNEOX_MODEL=<gptneox gguf>; opt-in real-model test"]
 fn gptneox_fixture_tokenizes_decodes_and_generates_deterministically() {
-    let Some(path) = fixture() else {
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("GPT-NeoX fixture must load");
     let description = model.description().expect("model description");
     assert!(

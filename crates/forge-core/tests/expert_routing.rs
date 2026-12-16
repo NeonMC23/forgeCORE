@@ -4,22 +4,24 @@
 //! development) and `FORGE_TEST_MODEL`. The test proves that observation is
 //! read-only, produces valid indices, and leaves normal decoding unchanged.
 
+mod support;
+
 use forge_core::{
     BatchBuilder, Context, ContextOptions, ExpertRoutingOptions, GpuLayers, Model, ModelLoadMode,
     ModelOptions,
 };
 
-fn fixture() -> Option<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(std::env::var_os("FORGE_TEST_MODEL")?);
-    path.is_file().then_some(path)
+fn fixture() -> std::path::PathBuf {
+    support::external_fixture_path(
+        "FORGE_TEST_MODEL",
+        "routing_observation_records_valid_first_token_indices",
+    )
 }
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL=<MoE gguf>; opt-in real-model routing test"]
 fn routing_observation_records_valid_first_token_indices() {
-    let Some(path) = fixture() else {
-        return;
-    };
+    let path = fixture();
     let expert_count = std::env::var("FORGE_TEST_EXPERT_COUNT")
         .ok()
         .and_then(|value| value.parse().ok())

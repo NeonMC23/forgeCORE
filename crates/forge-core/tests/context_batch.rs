@@ -2,9 +2,11 @@
 //! multi-sequence and embedding batches, embedding outputs, threading,
 //! causal/flash controls, and the advisory offload flags.
 //!
-//! Fixture tests SKIP without `FORGE_TEST_MODEL`; the GPU smoke test
-//! additionally SKIPs without `supports_gpu_offload`. Nothing here
-//! assumes a GPU.
+//! Uses the committed `tiny-llama.gguf` fixture by default (override with
+//! `FORGE_TEST_MODEL`). The GPU smoke test is `#[ignore]` and requires a
+//! registered accelerator when explicitly run; nothing else assumes a GPU.
+
+mod support;
 
 use forge_core::model::set_log_quiet;
 use forge_core::{
@@ -13,18 +15,12 @@ use forge_core::{
 };
 use std::path::PathBuf;
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
-fn load_fixture() -> Option<Model> {
-    fixture().map(|path| Model::load(&path).expect("fixture model must load"))
+fn load_fixture() -> Model {
+    Model::load(&fixture()).expect("fixture model must load")
 }
 
 fn tiny_batch() -> forge_core::Batch {
@@ -62,7 +58,7 @@ fn long_batch(n_tokens: usize) -> forge_core::Batch {
 
 #[test]
 fn default_context_reports_effective_sizes() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let context = Context::open(&model, &ContextOptions::default()).expect("default context");
     // Train length 64, padded up to a multiple of 256; causal batch
     // clamped to the unpadded length; single sequence; lockstep threads.
@@ -80,7 +76,7 @@ fn default_context_reports_effective_sizes() {
 
 #[test]
 fn explicit_context_sizes_are_padded() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_ctx = 512;
     let context = Context::open(&model, &options).expect("n_ctx=512");
@@ -94,7 +90,7 @@ fn explicit_context_sizes_are_padded() {
 
 #[test]
 fn seq_max_scales_context() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_seq_max = 2;
     let context = Context::open(&model, &options).expect("n_seq_max=2");
@@ -105,7 +101,7 @@ fn seq_max_scales_context() {
 
 #[test]
 fn batch_sizes_are_honored() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_ctx = 512;
     options.n_batch = 128;
@@ -117,7 +113,7 @@ fn batch_sizes_are_honored() {
 
 #[test]
 fn ubatch_zero_follows_batch() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_ctx = 512;
     options.n_batch = 100;
@@ -129,7 +125,7 @@ fn ubatch_zero_follows_batch() {
 
 #[test]
 fn threads_batch_zero_follows_threads() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_threads = 4;
     let context = Context::open(&model, &options).expect("follow");
@@ -146,7 +142,7 @@ fn threads_batch_zero_follows_threads() {
 
 #[test]
 fn zero_batch_rejected() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Upstream aborts inside the constructor for n_batch == 0, so this
     // must fail before any native call.
     for ubatch in [0, 512] {
@@ -163,7 +159,7 @@ fn zero_batch_rejected() {
 
 #[test]
 fn seq_max_over_limit_fails_natively() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     set_log_quiet(true);
     let mut options = ContextOptions::default();
     options.n_seq_max = 257;
@@ -177,7 +173,7 @@ fn seq_max_over_limit_fails_natively() {
 
 #[test]
 fn outputs_caps_accepted() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_outputs_max = 16;
     options.n_outputs_max_per_seq = 4;
@@ -190,7 +186,7 @@ fn outputs_caps_accepted() {
 
 #[test]
 fn offload_flags_are_advisory_on_cpu() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Both flags merely permit GPU placement; on CPU-only systems every
     // combination behaves identically. No refusal, no fallback: there is
     // nothing to fall back from.
@@ -212,7 +208,7 @@ fn offload_flags_are_advisory_on_cpu() {
 
 #[test]
 fn multi_sequence_batch_decodes() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_seq_max = 2;
     let mut context = Context::open(&model, &options).expect("2-seq context");
@@ -230,7 +226,7 @@ fn multi_sequence_batch_decodes() {
 
 #[test]
 fn coupled_token_decodes_with_unified_kv() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_seq_max = 2;
     options.kv_unified = true;
@@ -247,7 +243,7 @@ fn coupled_token_decodes_with_unified_kv() {
 
 #[test]
 fn coupled_token_fails_natively_without_unified_kv() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Without unified KV, upstream cannot place a token shared across
     // sequences: an honest native error, not an abort.
     let mut options = ContextOptions::default();
@@ -268,7 +264,7 @@ fn coupled_token_fails_natively_without_unified_kv() {
 
 #[test]
 fn batch_reuse_across_contexts() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let batch = tiny_batch();
     for _ in 0..2 {
         let mut context = Context::open(&model, &ContextOptions::default()).expect("fresh context");
@@ -278,7 +274,7 @@ fn batch_reuse_across_contexts() {
 
 #[test]
 fn oversized_batch_rejected_not_aborted() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Default context: effective n_batch 64. Upstream aborts on the
     // 65th token; ForgeCore refuses first.
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
@@ -296,7 +292,7 @@ fn oversized_batch_rejected_not_aborted() {
 
 #[test]
 fn bad_seq_rejected() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     assert_eq!(context.n_seq_max(), 1);
     let mut builder = BatchBuilder::new(32);
@@ -313,7 +309,7 @@ fn bad_seq_rejected() {
 
 #[test]
 fn gapped_positions_fail_natively() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     let mut builder = BatchBuilder::new(32);
     builder.push(1, 0, false).unwrap();
@@ -333,7 +329,7 @@ fn gapped_positions_fail_natively() {
 
 #[test]
 fn model_embedding_facts() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     assert_eq!(model.n_embd_inp().expect("n_embd_inp"), 8);
     assert_eq!(model.n_embd_out().expect("n_embd_out"), 8);
     assert_eq!(model.n_cls_out(), 1);
@@ -342,7 +338,7 @@ fn model_embedding_facts() {
 
 #[test]
 fn embedding_batch_decodes_on_plain_context() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let n_embd = model.n_embd_inp().expect("n_embd_inp") as usize;
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     let mut builder = BatchBuilder::new_embeddings(n_embd).unwrap();
@@ -359,7 +355,7 @@ fn embedding_batch_decodes_on_plain_context() {
 
 #[test]
 fn embeddings_require_embeddings_context() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context.decode(&tiny_batch()).expect("decode");
     let error = context
@@ -373,7 +369,7 @@ fn embeddings_require_embeddings_context() {
 
 #[test]
 fn embeddings_context_yields_rows() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.embeddings = true;
     let mut context = Context::open(&model, &options).expect("embeddings context");
@@ -387,7 +383,7 @@ fn embeddings_context_yields_rows() {
 
 #[test]
 fn pooled_embeddings_per_sequence() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.embeddings = true;
     options.pooling = PoolingType::Mean;
@@ -408,7 +404,7 @@ fn pooled_embeddings_per_sequence() {
 
 #[test]
 fn pooling_variants_decode() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     for pooling in [PoolingType::None, PoolingType::Cls, PoolingType::Last] {
         let mut options = ContextOptions::default();
         options.embeddings = true;
@@ -427,7 +423,7 @@ fn pooling_variants_decode() {
 
 #[test]
 fn seq_embeddings_require_pooling() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.embeddings = true;
     let mut context = Context::open(&model, &options).expect("embeddings context");
@@ -445,7 +441,7 @@ fn seq_embeddings_require_pooling() {
 
 #[test]
 fn set_n_threads_mid_life() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context.decode(&tiny_batch()).expect("decode");
     context.set_n_threads(2, 3).expect("set threads");
@@ -466,7 +462,7 @@ fn set_n_threads_mid_life() {
 
 #[test]
 fn noncausal_context_decodes_small_batches() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.attention = AttentionType::NonCausal;
     let mut context = Context::open(&model, &options).expect("non-causal context");
@@ -481,7 +477,7 @@ fn noncausal_context_decodes_small_batches() {
 
 #[test]
 fn noncausal_oversized_vs_ubatch_rejected() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // 513 tokens fits n_batch (2048) but not n_ubatch (512): upstream
     // aborts, so ForgeCore refuses first.
     let mut options = ContextOptions::default();
@@ -498,7 +494,7 @@ fn noncausal_oversized_vs_ubatch_rejected() {
 
 #[test]
 fn set_causal_attn_flips_and_validates() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // n_batch 128 vs n_ubatch 32: the two decode limits are
     // distinguishable, so the flipped ubatch arm is really exercised.
     let mut options = ContextOptions::default();
@@ -528,7 +524,7 @@ fn set_causal_attn_flips_and_validates() {
 
 #[test]
 fn flash_variants_decode() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     for flash in [FlashAttnType::Disabled, FlashAttnType::Enabled] {
         let mut options = ContextOptions::default();
         options.flash_attn = flash;
@@ -543,7 +539,7 @@ fn flash_variants_decode() {
 
 #[test]
 fn synchronize_is_safe() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context.synchronize();
     context.decode(&tiny_batch()).expect("decode");
@@ -551,15 +547,16 @@ fn synchronize_is_safe() {
     context.logits(3).expect("logits");
 }
 
-// -- G. skip-gated GPU smoke ---------------------------------------------------
+// -- G. hardware-gated GPU smoke ---------------------------------------------
 
 #[test]
+#[ignore = "requires a registered GPU/accelerator device (hardware-dependent)"]
 fn gpu_context_smoke() {
-    if !supports_gpu_offload() {
-        println!("SKIP: no GPU device in this environment");
-        return;
-    }
-    let Some(model) = load_fixture() else { return };
+    assert!(
+        supports_gpu_offload(),
+        "gpu_context_smoke requires a registered GPU/accelerator device"
+    );
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("gpu context");
     context.decode(&tiny_batch()).expect("gpu decode");
     println!(

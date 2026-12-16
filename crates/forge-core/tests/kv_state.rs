@@ -1,9 +1,12 @@
 //! Phase-5 KV/state primitives: memory handle, sequence surgery,
 //! position shifts, state snapshots, and KV cache dtypes.
 //!
-//! Fixture tests SKIP without `FORGE_TEST_MODEL`; the GPU smoke test
-//! additionally SKIPs without `supports_gpu_offload`. Nothing here
-//! assumes a GPU.
+//! Uses the committed `tiny-llama.gguf` and `tiny-dsv4.gguf` fixtures by
+//! default (override with `FORGE_TEST_MODEL` / `FORGE_TEST_MODEL_DSV4`). The
+//! GPU smoke test is `#[ignore]` and requires a registered accelerator when
+//! explicitly run; nothing else assumes a GPU.
+
+mod support;
 
 use forge_core::model::set_log_quiet;
 use forge_core::{
@@ -11,18 +14,12 @@ use forge_core::{
 };
 use std::path::PathBuf;
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
-fn load_fixture() -> Option<Model> {
-    fixture().map(|path| Model::load(&path).expect("fixture model must load"))
+fn load_fixture() -> Model {
+    Model::load(&fixture()).expect("fixture model must load")
 }
 
 fn quiet() {
@@ -81,7 +78,7 @@ fn default_options() -> ContextOptions {
 #[test]
 fn memory_handle_reports_split_seq_limit() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     let memory = context.memory().expect("tiny model has memory");
     assert_eq!(memory.seq_limit(), 1);
@@ -91,7 +88,7 @@ fn memory_handle_reports_split_seq_limit() {
 #[test]
 fn unified_memory_reports_parallel_seq_limit() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &unified_options()).expect("open");
     let memory = context.memory().expect("tiny model has memory");
     assert_eq!(memory.seq_limit(), 256);
@@ -100,7 +97,7 @@ fn unified_memory_reports_parallel_seq_limit() {
 #[test]
 fn pos_queries_empty_then_filled() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     {
         let memory = context.memory().expect("memory");
@@ -116,7 +113,7 @@ fn pos_queries_empty_then_filled() {
 #[test]
 fn invalid_seq_ids_are_refused() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Split cache (limit 1): every op refuses seq >= 1.
     {
         let mut context = Context::open(&model, &default_options()).expect("open");
@@ -155,7 +152,7 @@ fn invalid_seq_ids_are_refused() {
 #[test]
 fn tight_bound_applies_to_keep_and_seq_restore() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Unified with n_seq_max = 1: general ops accept high seqs, but
     // keep/restore require seq < n_seq_max (DSV4/recurrent asserts).
     let mut options = default_options();
@@ -178,7 +175,7 @@ fn tight_bound_applies_to_keep_and_seq_restore() {
 #[test]
 fn clear_empties_cache_and_context_reuses() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     context.memory().expect("memory").clear(false);
@@ -195,7 +192,7 @@ fn clear_empties_cache_and_context_reuses() {
 #[test]
 fn clear_with_data_flag_matches() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     context.memory().expect("memory").clear(true);
@@ -207,7 +204,7 @@ fn clear_with_data_flag_matches() {
 #[test]
 fn remove_full_sequence_leaves_other_intact() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &two_seq_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode 0");
     context.decode(&seq_batch(1)).expect("decode 1");
@@ -221,7 +218,7 @@ fn remove_full_sequence_leaves_other_intact() {
 #[test]
 fn remove_partial_range() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -234,7 +231,7 @@ fn remove_partial_range() {
 #[test]
 fn remove_nonexistent_range_is_ok() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     {
         let mut memory = context.memory().expect("memory");
@@ -251,7 +248,7 @@ fn remove_nonexistent_range_is_ok() {
 #[test]
 fn copy_seq_duplicates_onto_unified() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &unified_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -266,7 +263,7 @@ fn copy_seq_duplicates_onto_unified() {
 #[test]
 fn copy_seq_full_across_split_streams() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &two_seq_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -280,7 +277,7 @@ fn copy_seq_full_across_split_streams() {
 #[test]
 fn keep_seq_isolates_one_sequence() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &unified_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode 0");
     context.decode(&seq_batch(1)).expect("decode 1");
@@ -294,7 +291,7 @@ fn keep_seq_isolates_one_sequence() {
 #[test]
 fn inverted_ranges_are_refused() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     let mut memory = context.memory().expect("memory");
     assert!(memory.remove_range(0, 5, Some(2)).is_err());
@@ -307,7 +304,7 @@ fn inverted_ranges_are_refused() {
 #[test]
 fn unrepresentable_positions_are_refused() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     let mut memory = context.memory().expect("memory");
     assert!(memory.remove_range(0, u32::MAX, None).is_err());
@@ -320,7 +317,7 @@ fn unrepresentable_positions_are_refused() {
 #[test]
 fn shift_positions_moves_range() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -332,7 +329,7 @@ fn shift_positions_moves_range() {
 #[test]
 fn shift_partial_negative() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -347,7 +344,7 @@ fn shift_partial_negative() {
 #[test]
 fn shift_zero_and_empty_are_noops() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     let mut memory = context.memory().expect("memory");
     memory
@@ -362,7 +359,7 @@ fn shift_zero_and_empty_are_noops() {
 #[test]
 fn shift_overflow_is_refused() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -373,7 +370,7 @@ fn shift_overflow_is_refused() {
 #[test]
 fn shift_backstop_is_refused() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -389,7 +386,7 @@ fn shift_backstop_is_refused() {
 #[test]
 fn scale_positions_divides() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -403,7 +400,7 @@ fn scale_positions_divides() {
 #[test]
 fn scale_positions_rejects_bad_divisors() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     let mut memory = context.memory().expect("memory");
     // Division by zero is SIGFPE natively (verified) — never called.
@@ -414,7 +411,7 @@ fn scale_positions_rejects_bad_divisors() {
 #[test]
 fn repeated_ops_are_stable() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &unified_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode");
     let mut memory = context.memory().expect("memory");
@@ -437,7 +434,7 @@ fn repeated_ops_are_stable() {
 #[test]
 fn state_size_empty_and_filled() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     // Probed: arch tag + stream headers, no cells.
     assert_eq!(context.state_size().unwrap(), 17);
@@ -451,7 +448,7 @@ fn state_size_empty_and_filled() {
 #[test]
 fn state_roundtrip_restores_logits_bit_exact() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let snap = context.export_state().expect("export");
@@ -470,7 +467,7 @@ fn state_roundtrip_restores_logits_bit_exact() {
 #[test]
 fn state_import_cross_context() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut first = Context::open(&model, &default_options()).expect("open");
     first.decode(&tiny_batch()).expect("decode");
     let snap = first.export_state().expect("export");
@@ -485,7 +482,7 @@ fn state_import_cross_context() {
 #[test]
 fn state_corrupt_header_rejected_data_flip_accepted() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let snap = context.export_state().expect("export");
@@ -507,7 +504,7 @@ fn state_corrupt_header_rejected_data_flip_accepted() {
 #[test]
 fn state_truncated_empty_and_trailing_rejected() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     let snap = context.export_state().expect("export");
@@ -527,7 +524,7 @@ fn state_truncated_empty_and_trailing_rejected() {
 #[test]
 fn seq_state_roundtrip_and_retarget() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &two_seq_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode 0");
     context.decode(&seq_batch(1)).expect("decode 1");
@@ -548,7 +545,7 @@ fn seq_state_roundtrip_and_retarget() {
 #[test]
 fn seq_state_empty_seq_roundtrip() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Unified (single stream): probed layout is magic + seq id +
     // stream/count headers with no cells = 16 bytes.
     let mut context = Context::open(&model, &unified_options()).expect("open");
@@ -564,7 +561,7 @@ fn seq_state_empty_seq_roundtrip() {
 #[test]
 fn seq_state_bad_magic_rejected() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &two_seq_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode");
     let snap = context.export_seq_state(0).expect("export");
@@ -583,7 +580,7 @@ fn seq_state_bad_magic_rejected() {
 #[test]
 fn f32_kv_context_decodes_and_grows_state() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = default_options();
     options.type_k = DType::F32;
     options.type_v = DType::F32;
@@ -600,7 +597,7 @@ fn f32_kv_context_decodes_and_grows_state() {
 #[test]
 fn invalid_kv_dtype_combination_fails_open() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // Q8_0 blocks (32) do not divide the tiny head width (4): native
     // refuses creation (verified by probe).
     let mut options = default_options();
@@ -618,7 +615,7 @@ fn invalid_kv_dtype_combination_fails_open() {
 #[test]
 fn decode_after_rm_refills_positions() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     context
@@ -635,7 +632,7 @@ fn decode_after_rm_refills_positions() {
 #[test]
 fn decode_continues_after_shift() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("open");
     context.decode(&tiny_batch()).expect("decode");
     context
@@ -652,7 +649,7 @@ fn decode_continues_after_shift() {
 #[test]
 fn context_drop_and_reopen_with_state() {
     quiet();
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let snap = {
         let mut context = Context::open(&model, &default_options()).expect("open");
         context.decode(&tiny_batch()).expect("decode");
@@ -668,21 +665,12 @@ fn context_drop_and_reopen_with_state() {
 //
 // DeepSeek-V4 memory keeps per-sequence inner streams even when unified
 // and asserts `seq < n_seq_max` on every sequence op (verified SIGABRT
-// at the pin). These tests prove the pre-FFI rejection; they need the
-// DSV4 fixture via `FORGE_TEST_MODEL_DSV4` and SKIP without it.
+// at the pin). These tests prove the pre-FFI rejection using the committed
+// `tiny-dsv4.gguf` fixture (`FORGE_TEST_MODEL_DSV4` overrides it).
 
-fn dsv4_fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL_DSV4") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL_DSV4 not set (see docs/NATIVE.md)");
-            None
-        }
-    }
-}
-
-fn load_dsv4() -> Option<Model> {
-    dsv4_fixture().map(|path| Model::load(&path).expect("dsv4 fixture must load"))
+fn load_dsv4() -> Model {
+    let path = support::fixture_path("FORGE_TEST_MODEL_DSV4", support::TINY_DSV4);
+    Model::load(&path).expect("DSV4 fixture model must load")
 }
 
 fn dsv4_unified_options() -> ContextOptions {
@@ -694,7 +682,7 @@ fn dsv4_unified_options() -> ContextOptions {
 #[test]
 fn dsv4_unified_reports_strict_seq_limit() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     let mut context = Context::open(&model, &dsv4_unified_options()).expect("open");
     let memory = context.memory().expect("dsv4 has memory");
     // Unified, but the DSV4 class still asserts n_seq_max.
@@ -705,7 +693,7 @@ fn dsv4_unified_reports_strict_seq_limit() {
 #[test]
 fn dsv4_unified_rejects_high_seq_memory_ops() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     // Exact prior abort cases: remove_range/copy_seq with seq >=
     // n_seq_max on a unified DSV4 cache aborted natively (SIGABRT);
     // now every op refuses up front.
@@ -732,7 +720,7 @@ fn dsv4_unified_rejects_high_seq_memory_ops() {
 #[test]
 fn dsv4_unified_valid_seqs_succeed() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     // Valid unified behavior is preserved: seq 0 decodes, queries,
     // shifts, and survives surgery.
     let mut context = Context::open(&model, &dsv4_unified_options()).expect("open");
@@ -752,7 +740,7 @@ fn dsv4_unified_valid_seqs_succeed() {
 #[test]
 fn dsv4_unified_rejects_high_seq_state_ops() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     let mut context = Context::open(&model, &dsv4_unified_options()).expect("open");
     context.decode(&seq_batch(0)).expect("decode");
     assert!(context.seq_state_size(5).is_err());
@@ -767,7 +755,7 @@ fn dsv4_unified_rejects_high_seq_state_ops() {
 #[test]
 fn dsv4_unified_rejects_high_seq_decode() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     // Unified decode with seq >= n_seq_max aborted natively past
     // n_seq_max 1 (uncaught DSV4 exception) and silently aliased
     // stream 0 at n_seq_max 1; now it refuses up front.
@@ -779,7 +767,7 @@ fn dsv4_unified_rejects_high_seq_decode() {
 #[test]
 fn dsv4_split_matches_strict_bound() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     // Split DSV4 was already sound; unified must now behave the same.
     let mut context = Context::open(&model, &default_options()).expect("open");
     {
@@ -795,7 +783,7 @@ fn dsv4_split_matches_strict_bound() {
 #[test]
 fn dsv4_unified_wider_cache_bounds_exactly() {
     quiet();
-    let Some(model) = load_dsv4() else { return };
+    let model = load_dsv4();
     // n_seq_max = 4 unified: the boundary is exactly n_seq_max —
     // seq 3 works everywhere, seq 5 refuses everywhere.
     let mut options = dsv4_unified_options();
@@ -818,13 +806,14 @@ fn dsv4_unified_wider_cache_bounds_exactly() {
 }
 
 #[test]
+#[ignore = "requires a registered GPU/accelerator device (hardware-dependent)"]
 fn gpu_state_smoke() {
     quiet();
-    if !supports_gpu_offload() {
-        println!("SKIP: no GPU device in this environment");
-        return;
-    }
-    let Some(model) = load_fixture() else { return };
+    assert!(
+        supports_gpu_offload(),
+        "gpu_state_smoke requires a registered GPU/accelerator device"
+    );
+    let model = load_fixture();
     let mut context = Context::open(&model, &default_options()).expect("gpu context");
     context.decode(&tiny_batch()).expect("gpu decode");
     {

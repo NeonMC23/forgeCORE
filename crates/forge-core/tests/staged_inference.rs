@@ -4,17 +4,18 @@
 //! sources before scheduler allocation. This test proves that inference consumes
 //! the substituted tensors, not merely that bytes were copied.
 
+mod support;
+
 use std::path::PathBuf;
 
-use forge_core::staging::{Engine, MemoryType, StagingError};
+use forge_core::staging::{Engine, MemoryType};
 use forge_core::{
     enumerate_devices, Batch, BatchBuilder, Context, ContextOptions, DeviceType, GpuLayers, Model,
     ModelLoadMode, ModelOptions, SplitMode,
 };
 
-fn fixture() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("FORGE_TEST_MODEL")?);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn batch() -> Batch {
@@ -108,20 +109,11 @@ fn max_abs_diff(left: &[f32], right: &[f32]) -> f32 {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn staged_layer_is_consumed_by_inference() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
 
     let reference = staging_model(&path).expect("reference model");
     let mut reference_context =
@@ -201,20 +193,11 @@ fn staged_layer_is_consumed_by_inference() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn corrupting_staged_weights_changes_logits_proving_consumption() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let reference = staging_model(&path).expect("reference model");
     let mut reference_context =
         Context::open(&reference, &ContextOptions::default()).expect("reference context");
@@ -246,20 +229,11 @@ fn corrupting_staged_weights_changes_logits_proving_consumption() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn staged_layer_eviction_requires_invalidation_and_supports_replacement() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
 
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
@@ -333,20 +307,11 @@ fn staged_layer_eviction_requires_invalidation_and_supports_replacement() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn replacement_layer_is_consumed_corruption_control() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
 
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
@@ -444,20 +409,11 @@ fn fill_pending_layer(
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn evicted_layer_buffer_is_reused_from_the_bounded_pool() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
     options.n_ctx = 128;
@@ -495,20 +451,11 @@ fn evicted_layer_buffer_is_reused_from_the_bounded_pool() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn pending_double_buffer_commits_after_invalidation() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
     options.n_ctx = 128;
@@ -552,20 +499,11 @@ fn pending_double_buffer_commits_after_invalidation() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn committed_pending_layer_is_consumed_corruption_control() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
     options.n_ctx = 128;
@@ -603,23 +541,14 @@ fn committed_pending_layer_is_consumed_corruption_control() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn direct_fd_read_matches_model_tensor_bytes_for_split_files() {
     use std::io::Read;
     use std::os::fd::AsRawFd;
 
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let model = staging_model(&path).expect("model");
     let mappings = model.tensor_mappings().expect("mappings");
     let mut seen_paths = std::collections::BTreeSet::new();
@@ -671,20 +600,11 @@ fn direct_fd_read_matches_model_tensor_bytes_for_split_files() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn delta_commit_preserves_shared_layer_and_stages_only_new_layers() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
     options.n_ctx = 128;
@@ -738,20 +658,11 @@ fn delta_commit_preserves_shared_layer_and_stages_only_new_layers() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+#[ignore = "requires a CUDA build, CUDA runtime libraries, and a physical GPU"]
 fn standby_layer_is_promoted_without_new_allocation() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staged inference requires a usable CUDA driver: {error}"));
     let model = staging_model(&path).expect("CUDA device");
     let mut options = ContextOptions::default();
     options.n_ctx = 128;

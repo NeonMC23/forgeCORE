@@ -1,25 +1,21 @@
 //! Phase-1 CPU inference path: Model → Context → Batch → decode → logits.
 //!
-//! Every test below needs a real `.gguf` via `FORGE_TEST_MODEL` (see
-//! `docs/NATIVE.md`) and reports SKIP otherwise. Pure validation logic
-//! (batch builder, option defaults) is unit-tested inside the crate.
+//! Tests execute against the committed `tiny-llama.gguf` fixture by default
+//! (override with `FORGE_TEST_MODEL`). Pure validation logic (batch builder,
+//! option defaults) is unit-tested inside the crate.
+
+mod support;
 
 use forge_core::model::set_log_quiet;
 use forge_core::{Batch, BatchBuilder, Context, ContextOptions, Model, ModelOptions};
 use std::path::PathBuf;
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
-fn load_fixture() -> Option<Model> {
-    fixture().map(|path| Model::load(&path).expect("fixture model must load"))
+fn load_fixture() -> Model {
+    Model::load(&fixture()).expect("fixture model must load")
 }
 
 fn tiny_batch() -> Batch {
@@ -35,7 +31,7 @@ fn tiny_batch() -> Batch {
 
 #[test]
 fn tiny_model_metadata_is_correct() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     assert_eq!(model.n_params(), 1176);
     assert_eq!(model.vocab_size().expect("vocab"), 32);
     let description = model.description().expect("description");
@@ -53,7 +49,7 @@ fn tiny_model_metadata_is_correct() {
 
 #[test]
 fn tiny_model_load_with_check_tensors() {
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     let mut options = ModelOptions::default();
     options.check_tensors = true;
     let model = Model::load_with_options(&path, &options).expect("checked load");
@@ -64,7 +60,7 @@ fn tiny_model_load_with_check_tensors() {
 
 #[test]
 fn tiny_context_opens_with_defaults_and_explicit() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let context = Context::open(&model, &ContextOptions::default()).expect("default context");
     // n_ctx resolves to n_ctx_train (64), then upstream pads the
     // effective length up to a multiple of 256: 256, not 64.
@@ -79,7 +75,7 @@ fn tiny_context_opens_with_defaults_and_explicit() {
 
 #[test]
 fn context_rejects_zero_threads() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut options = ContextOptions::default();
     options.n_threads = 0;
     let error = Context::open(&model, &options).expect_err("threads=0 must fail");
@@ -91,7 +87,7 @@ fn context_rejects_zero_threads() {
 
 #[test]
 fn context_drop_and_reopen_is_clean() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     {
         let _first = Context::open(&model, &ContextOptions::default()).expect("first");
     }
@@ -103,14 +99,14 @@ fn context_drop_and_reopen_is_clean() {
 
 #[test]
 fn tiny_decode_succeeds() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context.decode(&tiny_batch()).expect("decode");
 }
 
 #[test]
 fn tiny_decode_propagates_native_kv_error() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     // n_ctx=1: the second single-token decode re-uses position 0, which
     // upstream rejects (positions must stay consecutive). All inputs are
     // valid, so the failure must arrive as a native decode error.
@@ -139,7 +135,7 @@ fn tiny_decode_propagates_native_kv_error() {
 
 #[test]
 fn tiny_logits_after_decode() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context.decode(&tiny_batch()).expect("decode");
     // Logits flag was set on batch index 3 only.
@@ -163,7 +159,7 @@ fn tiny_logits_after_decode() {
 
 #[test]
 fn tiny_logits_invalid_index_is_error() {
-    let Some(model) = load_fixture() else { return };
+    let model = load_fixture();
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context.decode(&tiny_batch()).expect("decode");
     set_log_quiet(true);

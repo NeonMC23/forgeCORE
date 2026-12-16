@@ -7,19 +7,15 @@
 //! divergence is caught by running both suites against the same generated
 //! file. See `docs/GGUF_OWNERSHIP.md`.
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use forge_core::inspect_gguf_path;
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn expected_tensor_lengths() -> BTreeMap<String, u64> {
@@ -44,9 +40,7 @@ fn expected_tensor_lengths() -> BTreeMap<String, u64> {
 
 #[test]
 fn tiny_fixture_matches_shared_structural_contract() {
-    let Some(path) = fixture() else {
-        return;
-    };
+    let path = fixture();
     let inspection = inspect_gguf_path(&path).expect("inspect fixture");
     assert_eq!(inspection.version, 3);
     assert_eq!(inspection.alignment, 32);

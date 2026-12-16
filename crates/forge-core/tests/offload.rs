@@ -5,7 +5,10 @@
 //! Nothing here assumes a GPU exists: capability tests assert internal
 //! consistency, validation tests use a nonexistent path (validation
 //! runs before any native call), and only the final smoke test touches
-//! real offload — reporting SKIP when no GPU device is present.
+//! real offload — hardware-dependent GPU tests are `#[ignore]` and require a
+//! registered device when explicitly run.
+
+mod support;
 
 use forge_core::model::set_log_quiet;
 use forge_core::{
@@ -15,14 +18,8 @@ use forge_core::{
 };
 use std::path::PathBuf;
 
-fn fixture() -> Option<PathBuf> {
-    match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 /// A path that passes UTF-8/NUL checks but is never opened, because
@@ -89,7 +86,7 @@ fn registry_holds_cpu() {
 
 #[test]
 fn default_options_match_plain_load() {
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     let plain = Model::load(&path).expect("fixture model must load");
     let explicit =
         Model::load_with_options(&path, &ModelOptions::default()).expect("default options load");
@@ -100,7 +97,7 @@ fn default_options_match_plain_load() {
 
 #[test]
 fn explicit_cpu_options_load() {
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     let devices = enumerate_devices();
     let cpu = devices
         .iter()
@@ -125,7 +122,7 @@ fn explicit_cpu_options_load() {
 
 #[test]
 fn cpu_load_reports_cpu_layer_placement() {
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     let model = Model::load(&path).expect("fixture model must load");
     assert_eq!(model.effective_gpu_layers().expect("readback"), 0);
     let layers = model.n_layer().expect("layer count");
@@ -141,7 +138,7 @@ fn cpu_load_reports_cpu_layer_placement() {
 
 #[test]
 fn all_load_modes_load_cpu_fixture() {
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     for mode in [
         ModelLoadMode::Auto,
         ModelLoadMode::NoMmap,
@@ -162,7 +159,7 @@ fn all_load_modes_load_cpu_fixture() {
 fn explicit_cpu_device_duplicates_load() {
     // Duplicates pass through verbatim (upstream accepts them); with
     // CPU layers selected nothing is offloaded anywhere.
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     let devices = enumerate_devices();
     let cpu = devices
         .iter()
@@ -261,12 +258,13 @@ fn short_split_rejected_for_explicit_devices() {
 }
 
 #[test]
+#[ignore = "requires at least two registry devices (hardware-dependent)"]
 fn short_split_rejected_for_default_selection() {
     let count = enumerate_devices().len();
-    if count < 2 {
-        println!("SKIP: registry holds {count} device(s); short-split needs >= 2");
-        return;
-    }
+    assert!(
+        count >= 2,
+        "short_split_rejected_for_default_selection requires >= 2 registry devices, got {count}"
+    );
     let mut options = ModelOptions::default();
     options.tensor_split = Some(vec![1.0; count - 1]);
     let err = Model::load_with_options(&bogus_path(), &options).unwrap_err();
@@ -328,7 +326,7 @@ fn main_gpu_ignored_unless_split_none() {
 #[test]
 fn offload_refused_without_gpu() {
     if supports_gpu_offload() {
-        println!("SKIP: GPU present; refusal path not applicable (see gpu_offload_smoke)");
+        println!("N/A: GPU present; refusal path not applicable (see gpu_offload_smoke)");
         return;
     }
     for layers in [GpuLayers::Count(1), GpuLayers::All] {
@@ -351,10 +349,10 @@ fn tensor_split_without_devices_fails_natively() {
     // even for CPU loads: with no GPU present this is a native load
     // failure (NULL), surfaced as a model error.
     if supports_gpu_offload() {
-        println!("SKIP: GPU present; tensor mode may succeed there");
+        println!("N/A: GPU present; tensor mode may succeed there");
         return;
     }
-    let Some(path) = fixture() else { return };
+    let path = fixture();
     set_log_quiet(true);
     let mut options = ModelOptions::default();
     options.split_mode = SplitMode::Tensor;
@@ -371,11 +369,11 @@ fn tensor_split_without_devices_fails_natively() {
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and a CUDA-enabled native build"]
 fn gpu_effective_placement_readback_real_model() {
-    if !supports_gpu_offload() {
-        println!("SKIP: no GPU device registered");
-        return;
-    }
-    let Some(path) = fixture() else { return };
+    assert!(
+        supports_gpu_offload(),
+        "gpu_effective_placement_readback_real_model requires a registered GPU device"
+    );
+    let path = fixture();
     let gpu = enumerate_devices()
         .into_iter()
         .find(|d| matches!(d.device_type, DeviceType::Gpu | DeviceType::Igpu))
@@ -446,12 +444,13 @@ fn gpu_effective_placement_readback_real_model() {
 }
 
 #[test]
+#[ignore = "requires a registered GPU device (hardware-dependent)"]
 fn gpu_offload_smoke() {
-    if !supports_gpu_offload() {
-        println!("SKIP: no GPU device in this environment (llama_supports_gpu_offload is false)");
-        return;
-    }
-    let Some(path) = fixture() else { return };
+    assert!(
+        supports_gpu_offload(),
+        "gpu_offload_smoke requires a registered GPU device"
+    );
+    let path = fixture();
     let devices = enumerate_devices();
     let gpu = devices
         .iter()

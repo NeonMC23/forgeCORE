@@ -1,5 +1,7 @@
 //! CPU node-dispatch observer tests against the tiny fixture.
 
+mod support;
+
 use std::path::PathBuf;
 
 use forge_core::{
@@ -7,10 +9,8 @@ use forge_core::{
     MAX_NODE_DISPATCH_EVENTS,
 };
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_TEST_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn tiny_batch() -> forge_core::Batch {
@@ -33,10 +33,7 @@ fn batch_at(base: u32) -> forge_core::Batch {
 
 #[test]
 fn dispatch_observer_is_opt_in_and_drains_to_none() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let plain = Context::open(&model, &ContextOptions::default()).expect("plain context");
     assert!(plain.dispatch_summary().is_none());
@@ -86,10 +83,7 @@ fn dispatch_observer_is_opt_in_and_drains_to_none() {
 
 #[test]
 fn dispatch_is_exactly_once_with_multiple_workers() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut options = ContextOptions::default();
     options.n_threads = 4;
@@ -123,10 +117,7 @@ fn dispatch_is_exactly_once_with_multiple_workers() {
 
 #[test]
 fn pre_dispatch_sampling_is_bounded_and_generation_aware() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context
@@ -162,10 +153,7 @@ fn pre_dispatch_sampling_is_bounded_and_generation_aware() {
 
 #[test]
 fn dispatch_events_are_bounded_and_overflow_is_reported() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context
@@ -185,10 +173,7 @@ fn dispatch_events_are_bounded_and_overflow_is_reported() {
 
 #[test]
 fn dispatch_identity_is_per_context_and_generation_aware() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut first = Context::open(&model, &ContextOptions::default()).expect("first");
     let mut second = Context::open(&model, &ContextOptions::default()).expect("second");
@@ -222,10 +207,7 @@ fn dispatch_identity_is_per_context_and_generation_aware() {
 
 #[test]
 fn execution_budget_is_strict_and_reports_unsampled_pages() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context
@@ -254,10 +236,7 @@ fn execution_budget_is_strict_and_reports_unsampled_pages() {
 
 #[test]
 fn sampling_strategies_have_distinct_cache_behavior() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     for strategy in [
         NodeSamplingStrategy::Systematic,
@@ -300,10 +279,7 @@ fn sampling_strategies_have_distinct_cache_behavior() {
 
 #[test]
 fn zero_sampling_budget_disables_sampling() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context
@@ -325,10 +301,7 @@ fn zero_sampling_budget_disables_sampling() {
 
 #[test]
 fn dispatch_options_are_bounded() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     assert!(context
@@ -349,10 +322,7 @@ fn dispatch_options_are_bounded() {
 
 #[test]
 fn dispatch_attribution_invariants_hold_on_a_real_model() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context
@@ -440,10 +410,7 @@ fn dispatch_attribution_invariants_hold_on_a_real_model() {
 
 #[test]
 fn cache_capacity_is_bounded_and_evictions_are_counted() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context
@@ -469,10 +436,7 @@ fn cache_capacity_is_bounded_and_evictions_are_counted() {
 
 #[test]
 fn zero_cache_capacity_disables_reuse_and_eviction() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     context

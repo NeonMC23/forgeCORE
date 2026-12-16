@@ -1,17 +1,18 @@
 //! Manual CPU node-dispatch observer overhead smoke test.
 //!
-//! Run with an actual model:
-//! `FORGE_TEST_MODEL=... cargo test -p forge-core --test node_dispatch_overhead -- --ignored --nocapture`
+//! Uses the committed tiny fixture by default (override with
+//! `FORGE_TEST_MODEL`). Run manually with:
+//! `cargo test -p forge-core --test node_dispatch_overhead -- --ignored --nocapture`
+
+mod support;
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use forge_core::{BatchBuilder, Context, ContextOptions, Model, NodeDispatchOptions};
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_TEST_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn batch_at(position: u32) -> forge_core::Batch {
@@ -31,10 +32,7 @@ fn median(values: &mut [u128]) -> u128 {
 #[test]
 #[ignore = "manual observer overhead measurement"]
 fn node_dispatch_observer_overhead_smoke() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     for threads in [1usize, 4] {
         for (enabled, drain) in [(false, false), (true, true), (true, false)] {
@@ -91,10 +89,7 @@ fn node_dispatch_observer_overhead_smoke() {
 #[test]
 #[ignore = "manual sampling overhead measurement"]
 fn pre_dispatch_sampling_overhead_smoke() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     for threads in [1usize, 4] {
         for sample_pages in [0u64, 64] {
@@ -133,10 +128,7 @@ fn pre_dispatch_sampling_overhead_smoke() {
 #[test]
 #[ignore = "manual sampling strategy comparison"]
 fn sampling_strategy_overhead_smoke() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     for strategy in [
         forge_core::NodeSamplingStrategy::Systematic,
@@ -204,10 +196,7 @@ struct SamplingTotals {
 #[test]
 #[ignore = "manual statistical sampling benchmark"]
 fn statistical_sampling_benchmark() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let runs = std::env::var("FORGE_BENCH_RUNS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())

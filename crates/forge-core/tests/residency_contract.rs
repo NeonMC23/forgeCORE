@@ -4,6 +4,8 @@
 //! enforces: release cannot run while a context has asynchronous graph work
 //! in flight. They do not claim intra-decode eviction or future-token safety.
 
+mod support;
+
 use std::path::PathBuf;
 
 use forge_core::{
@@ -11,10 +13,8 @@ use forge_core::{
     ResidencyError,
 };
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_TEST_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn options() -> ModelOptions {
@@ -48,10 +48,7 @@ fn batch_at(position: u32) -> Batch {
 
 #[test]
 fn release_is_busy_until_native_synchronization_then_safe() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let mut model = Model::load_with_options(&path, &options()).expect("model");
     assert_eq!(Model::residency_contract_version(), 1);
     assert_ne!(model.instance_id(), 0);
@@ -124,10 +121,7 @@ fn release_is_busy_until_native_synchronization_then_safe() {
 
 #[test]
 fn two_contexts_must_both_be_synchronized_before_release() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let mut model = Model::load_with_options(&path, &options()).expect("model");
     let selected = model
         .tensor_mappings()
@@ -164,10 +158,7 @@ fn two_contexts_must_both_be_synchronized_before_release() {
 
 #[test]
 fn context_drop_synchronizes_and_releases_native_count() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let mut model = Model::load_with_options(&path, &options()).expect("model");
     let selected = model
         .tensor_mappings()
@@ -189,10 +180,7 @@ fn context_drop_synchronizes_and_releases_native_count() {
 
 #[test]
 fn model_instance_identity_is_process_local_and_distinct() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let first = Model::load_with_options(&path, &options()).expect("first model");
     let second = Model::load_with_options(&path, &options()).expect("second model");
     assert_ne!(first.instance_id(), 0);

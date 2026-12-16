@@ -2,14 +2,14 @@
 
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use std::path::PathBuf;
 
 use forge_core::{BatchBuilder, Context, ContextOptions, Model, ModelLoadMode, ModelOptions};
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_TEST_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn options() -> ModelOptions {
@@ -29,15 +29,12 @@ fn tiny_batch() -> forge_core::Batch {
 }
 
 #[test]
+#[ignore = "requires FORGE_PREFETCH_MODEL=<disk-backed real GGUF>; opt-in page-release test"]
 fn large_tensor_release_releases_pages_and_keeps_inference() {
-    let Some(path) = std::env::var_os("FORGE_PREFETCH_MODEL").map(PathBuf::from) else {
-        eprintln!("SKIP: FORGE_PREFETCH_MODEL not set");
-        return;
-    };
-    if !path.is_file() {
-        eprintln!("SKIP: FORGE_PREFETCH_MODEL is not a file");
-        return;
-    }
+    let path = support::external_fixture_path(
+        "FORGE_PREFETCH_MODEL",
+        "large_tensor_release_releases_pages_and_keeps_inference",
+    );
     let mut model = Model::load_with_options(&path, &options()).expect("real model");
     let mappings = model.tensor_mappings().expect("tensor mappings");
     let selected = mappings
@@ -77,14 +74,10 @@ fn large_tensor_release_releases_pages_and_keeps_inference() {
 #[test]
 #[ignore = "requires a Q4_0 real model with FORGE_ANON_MODEL set"]
 fn repacked_tensors_are_reported_anonymous() {
-    let Some(path) = std::env::var_os("FORGE_ANON_MODEL").map(PathBuf::from) else {
-        eprintln!("SKIP: FORGE_ANON_MODEL not set");
-        return;
-    };
-    if !path.is_file() {
-        eprintln!("SKIP: FORGE_ANON_MODEL is not a file");
-        return;
-    }
+    let path = support::external_fixture_path(
+        "FORGE_ANON_MODEL",
+        "repacked_tensors_are_reported_anonymous",
+    );
     let mut options = ModelOptions::default();
     options.load_mode = ModelLoadMode::Mmap;
     options.use_extra_bufts = Some(true);
@@ -108,10 +101,7 @@ fn repacked_tensors_are_reported_anonymous() {
 
 #[test]
 fn tensor_mapping_metadata_is_exact_and_release_preserves_inference() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let mut model = Model::load_with_options(&path, &options()).expect("model");
     let mappings = model.tensor_mappings().expect("tensor mappings");
     assert!(!mappings.is_empty(), "model must expose tensor metadata");
@@ -176,16 +166,14 @@ fn tensor_mapping_metadata_is_exact_and_release_preserves_inference() {
 
 #[test]
 fn tensor_page_sample_is_bounded_and_file_backed() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load_with_options(&path, &options()).expect("model");
     let mappings = model.tensor_mappings().expect("tensor mappings");
     let mapping = mappings
         .iter()
+        .filter(|mapping| mapping.file_backed)
         .max_by_key(|mapping| mapping.size)
-        .expect("mapping");
+        .expect("file-backed mapping");
     let sample = model
         .sample_tensor_pages(&mapping.name, 64)
         .expect("sample");
@@ -205,10 +193,7 @@ fn tensor_page_sample_is_bounded_and_file_backed() {
 
 #[test]
 fn mapping_identity_is_stable_within_a_model_and_changes_across_instances() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load_with_options(&path, &options()).expect("first model");
     let first = model.tensor_mappings().expect("first mappings");
     let first_file_backed: Vec<_> = first.iter().filter(|mapping| mapping.file_backed).collect();
@@ -272,14 +257,10 @@ fn mapping_identity_is_stable_within_a_model_and_changes_across_instances() {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL; copies the model to an isolated temporary file"]
 fn isolated_model_mapping_transition_is_observed_or_explicitly_not_claimed() {
     use std::os::fd::AsRawFd;
 
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let unique = format!(
         "forge-model-residency-{}-{}.gguf",
         std::process::id(),

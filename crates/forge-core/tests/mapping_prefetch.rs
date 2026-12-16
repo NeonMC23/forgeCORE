@@ -5,14 +5,17 @@
 
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use forge_core::{Model, ModelLoadMode, ModelOptions};
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_PREFETCH_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::external_fixture_path(
+        "FORGE_PREFETCH_MODEL",
+        "no_prefetch_leaves_model_pages_nonresident",
+    )
 }
 
 fn mapping_rss(path: &Path) -> Option<u64> {
@@ -64,15 +67,9 @@ fn field(line: &str) -> Option<(&str, u64)> {
 }
 
 #[test]
-#[ignore = "requires FORGE_PREFETCH_MODEL and /proc/self/smaps"]
+#[ignore = "requires FORGE_PREFETCH_MODEL=<disk-backed real GGUF> and /proc/self/smaps"]
 fn no_prefetch_leaves_model_pages_nonresident() {
-    let path = match fixture() {
-        Some(path) => path,
-        None => {
-            eprintln!("skipping: set FORGE_PREFETCH_MODEL to a real GGUF");
-            return;
-        }
-    };
+    let path = fixture();
     let file_size = std::fs::metadata(&path).expect("model metadata").len();
 
     let mut prefetch = ModelOptions::default();

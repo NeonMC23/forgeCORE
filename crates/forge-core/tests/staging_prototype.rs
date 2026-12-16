@@ -4,14 +4,15 @@
 //! and model validity. It does **not** prove that inference consumed the staged
 //! copy; the graph integration remains unimplemented.
 
+mod support;
+
 use std::path::PathBuf;
 
-use forge_core::staging::{Direction, Engine, MemoryType, StagingError};
+use forge_core::staging::{Direction, Engine, MemoryType};
 use forge_core::{Context, ContextOptions, Model};
 
-fn fixture() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("FORGE_TEST_MODEL")?);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -24,20 +25,11 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 #[test]
-#[ignore = "requires FORGE_TEST_MODEL and a CUDA driver"]
+#[ignore = "requires a CUDA driver (libcuda.so) and CUDA build"]
 fn single_layer_transfer_ownership_prototype() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
-    let engine = match Engine::new(0) {
-        Ok(engine) => engine,
-        Err(StagingError::Unsupported(reason)) => {
-            eprintln!("SKIP: CUDA unavailable: {reason}");
-            return;
-        }
-        Err(error) => panic!("staging engine: {error}"),
-    };
+    let path = fixture();
+    let engine = Engine::new(0)
+        .unwrap_or_else(|error| panic!("staging prototype requires a usable CUDA driver: {error}"));
     let model = Model::load(&path).expect("model load");
     let lifecycle = model.lifetime_state().expect("lifetime state");
     assert!(lifecycle.quiescent);

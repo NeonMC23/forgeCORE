@@ -9,26 +9,28 @@
 //! `add_eos`) covers real encodes, decodes and round-trips.
 //! `FORGE_TEST_MODEL_BPE` (tiny-bpe: GPT-2-style vocab 11 with explicit
 //! merge ranks) covers the live BPE path without any native byte
-//! fallback. Each suite skips when its fixture is unset (see
-//! `docs/NATIVE.md`).
+//! fallback. Each suite uses its committed fixture by default; a matching
+//! `FORGE_TEST_MODEL*` environment variable overrides it.
+
+mod support;
 
 use forge_core::{
     DecodeOptions, EncodeOptions, Model, SpecialTokens, TokenAttr, Tokenizer, VocabType,
 };
 use std::path::PathBuf;
 
-fn fixture(var: &str) -> Option<PathBuf> {
-    match std::env::var(var) {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: {var} not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture(var: &str) -> PathBuf {
+    let default = match var {
+        "FORGE_TEST_MODEL" => support::TINY_LLAMA,
+        "FORGE_TEST_MODEL_TOK" => support::TINY_TOK,
+        "FORGE_TEST_MODEL_BPE" => support::TINY_BPE,
+        other => panic!("unexpected fixture variable {other}"),
+    };
+    support::fixture_path(var, default)
 }
 
-fn load(var: &str) -> Option<Model> {
-    fixture(var).map(|path| Model::load(&path).expect("fixture model must load"))
+fn load(var: &str) -> Model {
+    Model::load(&fixture(var)).expect("fixture model must load")
 }
 
 /// `tiny-tok` id of raw byte `b`: ids 13..269 are `<0x00>`..`<0xFF>`.
@@ -65,9 +67,7 @@ fn unparse_options() -> DecodeOptions {
 
 #[test]
 fn tok_fixture_metadata_is_correct() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(tok.n_vocab(), 269);
     assert_eq!(tok.vocab_type(), VocabType::Spm);
@@ -95,9 +95,7 @@ fn tok_fixture_metadata_is_correct() {
 
 #[test]
 fn tiny_fixture_metadata_is_correct() {
-    let Some(model) = load("FORGE_TEST_MODEL") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(tok.n_vocab(), 32);
     assert_eq!(tok.vocab_type(), VocabType::Spm);
@@ -112,9 +110,7 @@ fn tiny_fixture_metadata_is_correct() {
 
 #[test]
 fn token_text_score_attr_cover_all_classes() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     let cases = [
         (0, "<unk>", TokenAttr::UNKNOWN),
@@ -135,9 +131,7 @@ fn token_text_score_attr_cover_all_classes() {
 
 #[test]
 fn eog_and_control_matrix() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     // Only EOS ends generation; BOS/EOS are the only controls.
     for id in [0, 1, 2, 3, 12, 13, 268] {
@@ -152,9 +146,7 @@ fn eog_and_control_matrix() {
 
 #[test]
 fn out_of_range_ids_are_clean_errors() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     // Each failure below must arrive as Error, never as a native
     // throw (terminate) or an unchecked-index UB: the test passing
@@ -193,9 +185,7 @@ fn out_of_range_ids_are_clean_errors() {
 
 #[test]
 fn encode_empty_matches_spm_convention() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(
         tok.encode("", &plain_options()).expect("plain"),
@@ -209,9 +199,7 @@ fn encode_empty_matches_spm_convention() {
 
 #[test]
 fn encode_is_byte_exact_and_deterministic() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     // '▁'(E2 96 81, the SPM space prefix) then 't' 'o' 'k' '5' as
     // raw byte pieces: with all scores 0 the Viterbi tie-break lands
@@ -238,9 +226,7 @@ fn encode_is_byte_exact_and_deterministic() {
 
 #[test]
 fn encode_add_special_wraps_with_bos_eos() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     let plain = tok.encode("tok5", &plain_options()).expect("plain");
     let mut expected = vec![1];
@@ -255,9 +241,7 @@ fn encode_add_special_wraps_with_bos_eos() {
 
 #[test]
 fn parse_special_controls_special_spellings() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     // As plaintext: '▁' + '<' 's' '>' bytes.
     assert_eq!(
@@ -273,9 +257,7 @@ fn parse_special_controls_special_spellings() {
 
 #[test]
 fn encode_maps_inner_spaces_to_word_boundaries() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(
         tok.encode("a b", &plain_options()).expect("encode"),
@@ -296,9 +278,7 @@ fn encode_maps_inner_spaces_to_word_boundaries() {
 
 #[test]
 fn decode_renders_and_skips_specials_by_flag() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     let default = DecodeOptions::default();
     assert_eq!(tok.decode(&[5], &default).expect("one"), "tok2");
@@ -316,9 +296,7 @@ fn decode_renders_and_skips_specials_by_flag() {
 
 #[test]
 fn decode_rejects_bad_ids_and_bad_utf8() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     let default = DecodeOptions::default();
     let oob = tok.decode(&[269], &default).expect_err("id 269 must fail");
@@ -342,9 +320,7 @@ fn decode_rejects_bad_ids_and_bad_utf8() {
 
 #[test]
 fn spm_round_trip_maps_spaces_to_word_boundaries() {
-    let Some(model) = load("FORGE_TEST_MODEL_TOK") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_TOK");
     let tok = Tokenizer::open(&model).expect("open");
     for text in ["tok5", "hello", "a b", "Hello, world!", "tok0 tok9"] {
         let ids = tok.encode(text, &plain_options()).expect("encode");
@@ -363,9 +339,7 @@ fn spm_round_trip_maps_spaces_to_word_boundaries() {
 
 #[test]
 fn tiny_encode_empty_only() {
-    let Some(model) = load("FORGE_TEST_MODEL") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(
         tok.encode("", &plain_options()).expect("plain"),
@@ -386,9 +360,7 @@ fn tiny_encode_empty_only() {
 
 #[test]
 fn bpe_fixture_metadata_is_correct() {
-    let Some(model) = load("FORGE_TEST_MODEL_BPE") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_BPE");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(tok.n_vocab(), 11);
     assert_eq!(tok.vocab_type(), VocabType::Bpe);
@@ -411,9 +383,7 @@ fn bpe_fixture_metadata_is_correct() {
 
 #[test]
 fn bpe_merges_produce_exact_ids() {
-    let Some(model) = load("FORGE_TEST_MODEL_BPE") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_BPE");
     let tok = Tokenizer::open(&model).expect("open");
     // Rank order: h+e -> he, he+l -> hel, l+o -> lo, hel+lo -> hello.
     assert_eq!(tok.encode("h", &plain_options()).expect("h"), vec![3]);
@@ -437,9 +407,7 @@ fn bpe_merges_produce_exact_ids() {
 
 #[test]
 fn bpe_has_no_implicit_special_tokens() {
-    let Some(model) = load("FORGE_TEST_MODEL_BPE") else {
-        return;
-    };
+    let model = load("FORGE_TEST_MODEL_BPE");
     let tok = Tokenizer::open(&model).expect("open");
     assert_eq!(
         tok.encode("", &plain_options()).expect("plain empty"),

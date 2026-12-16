@@ -690,10 +690,11 @@ mod tests {
             directory: disk_backed_test_directory(),
         })
         .expect("experiment");
-        if report.storage != ExperimentStorage::Filesystem {
-            eprintln!("SKIP: no disk-backed experiment directory available");
-            return;
-        }
+        assert_eq!(
+            report.storage,
+            ExperimentStorage::Filesystem,
+            "disk_backed_transition_is_claimed_only_from_observation requires a disk-backed experiment directory"
+        );
         assert!(report.transition_observed, "{report:?}");
         assert_eq!(report.outcome, TransitionOutcome::Observed);
         for cycle in &report.cycles {

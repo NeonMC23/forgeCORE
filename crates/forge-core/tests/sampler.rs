@@ -4,11 +4,14 @@
 //! All behavior below runs on synthetic `&[f32]` (no model needed —
 //! the sampler is decoupled from `Context` by design); only
 //! `integration_sampled_id_feeds_execution_and_tokenizer` needs
-//! `FORGE_TEST_MODEL` and skips otherwise (see `docs/NATIVE.md`).
+//! the committed `tiny-llama.gguf` fixture by default (override with
+//! `FORGE_TEST_MODEL`).
 //!
 //! Exact-id pins reproduce the pinned native `mt19937` stream: they
 //! are correct for llama.cpp `v0.5.0` @ `7fe450e1` and must be
 //! re-pinned — never loosened — if the pin moves.
+
+mod support;
 
 use forge_core::{
     BatchBuilder, Context, ContextOptions, DecodeOptions, Model, SampleConfig, SamplerChain,
@@ -17,14 +20,9 @@ use forge_core::{
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-fn fixture(var: &str) -> Option<PathBuf> {
-    match std::env::var(var) {
-        Ok(path) => Some(PathBuf::from(path)),
-        Err(_) => {
-            println!("SKIP: {var} not set (see docs/NATIVE.md)");
-            None
-        }
-    }
+fn fixture(var: &str) -> PathBuf {
+    assert_eq!(var, "FORGE_TEST_MODEL", "unexpected fixture variable");
+    support::fixture_path(var, support::TINY_LLAMA)
 }
 
 fn greedy_chain() -> SamplerChain {
@@ -292,9 +290,7 @@ fn chain_add_remove_len_and_empty_sample() {
 
 #[test]
 fn integration_sampled_id_feeds_execution_and_tokenizer() {
-    let Some(path) = fixture("FORGE_TEST_MODEL") else {
-        return;
-    };
+    let path = fixture("FORGE_TEST_MODEL");
     let model = Model::load(&path).expect("fixture model must load");
     let mut context = Context::open(&model, &ContextOptions::default()).expect("context");
     let mut builder = BatchBuilder::new(32);

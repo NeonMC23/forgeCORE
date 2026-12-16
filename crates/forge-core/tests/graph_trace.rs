@@ -1,15 +1,15 @@
 //! Opt-in graph eval trace tests against the tiny fixture.
 
+mod support;
+
 use std::path::PathBuf;
 
 use forge_core::{
     BatchBuilder, Context, ContextOptions, ContextTraceOptions, Model, TraceCompletion, TracePhase,
 };
 
-fn fixture() -> Option<PathBuf> {
-    let path = std::env::var_os("FORGE_TEST_MODEL")?;
-    let path = PathBuf::from(path);
-    path.is_file().then_some(path)
+fn fixture() -> PathBuf {
+    support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
 }
 
 fn tiny_batch() -> forge_core::Batch {
@@ -23,10 +23,7 @@ fn tiny_batch() -> forge_core::Batch {
 
 #[test]
 fn trace_is_bounded_and_reports_synchronized_completion() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut options = ContextOptions::default();
     options.trace = Some(ContextTraceOptions { max_events: 4096 });
@@ -65,10 +62,7 @@ fn trace_is_bounded_and_reports_synchronized_completion() {
 
 #[test]
 fn trace_overflow_drops_old_events() {
-    let Some(path) = fixture() else {
-        eprintln!("SKIP: FORGE_TEST_MODEL not set");
-        return;
-    };
+    let path = fixture();
     let model = Model::load(&path).expect("model");
     let mut options = ContextOptions::default();
     options.trace = Some(ContextTraceOptions { max_events: 2 });

@@ -4,6 +4,8 @@
 //! non-mandatory: it exercises a detected accelerator when one exists and
 //! otherwise reports a skip.
 
+mod support;
+
 use forge_core::reference::ops;
 use forge_core::{add, enumerate_devices, matmul, Backend, DType, DeviceType, Model, Tensor};
 
@@ -166,7 +168,8 @@ fn missing_model_file_is_an_error_not_an_abort() {
 }
 
 #[test]
-fn gpu_probe_is_non_mandatory() {
+#[ignore = "requires a registered accelerator device (hardware-dependent)"]
+fn accelerator_probe_smoke() {
     let devices = enumerate_devices();
     let accelerators: Vec<_> = devices
         .iter()
@@ -177,43 +180,30 @@ fn gpu_probe_is_non_mandatory() {
             )
         })
         .collect();
-    if accelerators.is_empty() {
-        println!("SKIP: no accelerator device detected (CPU-only environment)");
-        return;
-    }
+    assert!(
+        !accelerators.is_empty(),
+        "accelerator_probe_smoke requires a registered accelerator device"
+    );
     for device in accelerators {
-        match Backend::open_device(device) {
-            Ok(backend) => {
-                let a = Tensor::from_f32(&backend, &[2], &[1.0, 2.0]).expect("upload");
-                let sum = add(&a, &a).expect("accelerator add");
-                assert_eq!(sum.to_vec_f32().expect("download"), vec![2.0, 4.0]);
-                println!("accelerator '{}' add OK", device.name);
-            }
-            Err(error) => {
-                println!(
-                    "SKIP: accelerator '{}' present but unusable: {error}",
-                    device.name
-                );
-            }
-        }
+        let backend = Backend::open_device(device)
+            .unwrap_or_else(|error| panic!("accelerator '{}' unusable: {error}", device.name));
+        let a = Tensor::from_f32(&backend, &[2], &[1.0, 2.0]).expect("upload");
+        let sum = add(&a, &a).expect("accelerator add");
+        assert_eq!(sum.to_vec_f32().expect("download"), vec![2.0, 4.0]);
+        println!("accelerator '{}' add OK", device.name);
     }
 }
 
 #[test]
-fn tiny_fixture_model_loads_when_present() {
-    let path = match std::env::var("FORGE_TEST_MODEL") {
-        Ok(path) => path,
-        Err(_) => {
-            println!("SKIP: FORGE_TEST_MODEL not set (see docs/NATIVE.md)");
-            return;
-        }
-    };
-    let model = Model::load(std::path::Path::new(&path)).expect("fixture model must load");
+fn tiny_fixture_model_loads() {
+    let path = support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA);
+    let model = Model::load(&path).expect("fixture model must load");
     let vocab = model.vocab_size().expect("vocab size");
     assert!(model.n_params() > 0, "model must report parameters");
     assert!(vocab > 0, "model must report a vocabulary");
     println!(
-        "loaded {path}: n_params={} vocab_size={vocab}",
+        "loaded {}: n_params={} vocab_size={vocab}",
+        path.display(),
         model.n_params()
     );
 }
