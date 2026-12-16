@@ -9,8 +9,10 @@ dims except vocab=269 (`<unk> <s> </s>`, ten `tokN` pieces, full
 add_bos/add_eos both true. `--bpe` mode writes a GPT-2-style BPE
 fixture (vocab 11: `<unk> <s> </s>`, `h e l o`, `he lo hel hello`)
 with no add_bos/add_eos. `--dsv4` writes the DeepSeek-V4 KV fixture.
-Files must be written OUTSIDE the repo (e.g. $FORGE_LLAMA_DIR/models);
-see docs/NATIVE.md.
+The committed test fixtures under `crates/forge-core/tests/fixtures/gguf/`
+are generated with this script (padded to a 4096-byte boundary); an explicit
+output path can also be used for ad-hoc fixtures (e.g. under
+`$FORGE_LLAMA_DIR/models`). See docs/NATIVE.md and docs/VERIFICATION.md.
 
 Requires: pip install gguf numpy (with PIP_TARGET outside the repo).
 
@@ -349,14 +351,40 @@ def main_dsv4(path):
     print(f"wrote {path}")
 
 
+PAGE_SIZE = 4096
+
+
+def pad_to_page(path):
+    """Pad the GGUF file to a page boundary for deterministic mapping tests.
+
+    Native tensor page sampling requires a page-aligned mapping range; padding
+    trailing bytes keeps the parsed descriptors/weights unchanged.
+    """
+    from pathlib import Path
+
+    target = Path(path)
+    data = target.read_bytes()
+    padded = (-len(data)) % PAGE_SIZE
+    if padded:
+        target.write_bytes(data + b"\0" * padded)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 2:
-        main(sys.argv[1])
+        target = sys.argv[1]
+        main(target)
+        pad_to_page(target)
     elif len(sys.argv) == 3 and sys.argv[1] == "--tok":
-        main_tok(sys.argv[2])
+        target = sys.argv[2]
+        main_tok(target)
+        pad_to_page(target)
     elif len(sys.argv) == 3 and sys.argv[1] == "--dsv4":
-        main_dsv4(sys.argv[2])
+        target = sys.argv[2]
+        main_dsv4(target)
+        pad_to_page(target)
     elif len(sys.argv) == 3 and sys.argv[1] == "--bpe":
-        main_bpe(sys.argv[2])
+        target = sys.argv[2]
+        main_bpe(target)
+        pad_to_page(target)
     else:
         raise SystemExit(__doc__)

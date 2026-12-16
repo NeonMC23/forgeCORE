@@ -1,6 +1,9 @@
 /target/
 **/target/
 *.gguf
+# Deterministic synthetic fixtures are repository-owned test inputs.
+!crates/forge-core/tests/fixtures/gguf/*.gguf
+!crates/forge-core/tests/fixtures/gguf/structural/*.gguf
 *.bin
 __pycache__/
 *.pyc
