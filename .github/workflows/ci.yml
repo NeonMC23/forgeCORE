@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      FORGE_LLAMA_DIR: ${{ runner.temp }}/forge-native
+      FORGE_LLAMA_DIR: ${{ github.workspace }}/.forge-native
       FORGE_LLAMA_BUILD_DIR: build
       CARGO_TERM_COLOR: always
     steps:
@@ -67,7 +67,7 @@ jobs:
     timeout-minutes: 30
     needs: cpu-verify
     env:
-      FORGE_LLAMA_DIR: ${{ runner.temp }}/forge-native
+      FORGE_LLAMA_DIR: ${{ github.workspace }}/.forge-native
       FORGE_LLAMA_BUILD_DIR: build
       CARGO_TERM_COLOR: always
     steps:
