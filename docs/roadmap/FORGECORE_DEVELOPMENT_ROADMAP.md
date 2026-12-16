@@ -1,0 +1,379 @@
+# forgeCORE development roadmap
+
+**Date:** 2026-12-16
+**Basis:** verified source/docs/test audit at `main` @ `f78b690`
+([architecture audit](../audits/FORGECORE_ARCHITECTURE_AUDIT.md)).
+**Scope:** planning document only; no implementation is performed by this
+campaign. This roadmap supersedes stale roadmap/status claims in historical
+phase reports for current planning; those reports remain evidence records.
+
+Legend — **MUST** = mandatory for a professional, reliable, versioned
+foundation; **ESSENTIAL** = required to complete the intended modular/extensible
+foundation, but may be gated by a concrete consumer contract; **ADVANCED** =
+defer until a real consumer design requires it; **OPTIONAL / RESEARCH** =
+valuable but not required for foundation closure.
+
+---
+
+## 1. Existing validated foundations (preserve, do not rewrite)
+
+These are implemented and verified by tests and/or recorded evidence. Future
+work must preserve their behavior and contracts:
+
+1. **Handle/ownership/FFI foundation:** `forge-sys` hand-written bindings,
+   `repr(C)` layout tests, RAII ownership/Drop ordering, no raw pointers in
+   public API, no non-test panics/unwraps.
+2. **CPU model inference path:** `Model` loading/options/metadata, default CPU
+   with explicit no-silent-fallback GPU refusal, `Context` open/effective
+   readback/decode/logits/embeddings, `BatchBuilder`/`Batch`, state/sequence
+   snapshots, cached `Memory` surgery.
+3. **Tokenizer/sampler/GGUF/quant geometry primitives:** native vocab
+   encode/decode and checks, greedy/dist/top-k/top-p/min-p/temp chains, safe
+   payload-lazy GGUF v2/v3 structural inspector, checked block geometry.
+4. **Device/backend/tensor/graph substrate:** registry/device snapshots/caps/
+   props, CPU/device backends, owned tensors/views, validated eager F32 ops,
+   single-backend graph/CPU plan, op support probes.
+5. **Residency contract and leaf tooling:** native execution gate/lifetime
+   state, Linux `madvise` page/tensor release, sampling/prefetch metadata,
+   residency experiment harness, native pin/script/patch, CUDA/D2H staging
+   implementation, examples and CUPTI tracer.
+6. **Recorded advanced validation:** CUDA offload/staging and Vulkan/CUDA
+   multi-device evidence exists in `docs/NATIVE.md`/`docs/PROJECT_STATE.md`;
+   treat as recorded evidence until reproduced in automated, reproducible
+   environments (see FC-4).
+
+Guardrails for all future milestones:
+
+- Preserve dependency direction `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml`.
+- Keep runtime policy (budgets, residency/eviction policy, scheduling,
+  selection, CLI/orchestration) in RAMforge; forgeCORE owns primitives/facts.
+- Do not modify the protected native pin/patch without a pin-bump audit.
+- Do not add a large framework/dependency without a concrete, tested need.
+- Never mark a capability complete without executable/recorded evidence.
+
+---
+
+## 2. Prioritized milestone overview
+
+| ID | Milestone | Class | Priority | Depends on | Current status | Complexity |
+|---|---|---|---|---|---|---|
+| FC-0 | Documentation truth and repository hygiene | MUST | P0 | — | **Needed**; audit found drift/orphans | Low–Medium |
+| FC-1 | Verification and CI baseline | MUST | P0 | FC-0 (docs context) | **Failing/absent**: fmt/clippy red, no CI, fixture skips opaque | Low–Medium |
+| FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Needed**: 0.1.0, no tags/features/MSRV, string error | Medium |
+| FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Needed**: context monolith, CUDA leakage, orphan files | Medium–High |
+| FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Partial**: pin/patch tracked; ABI check conditional; GPU validation non-reproducible | Medium |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Missing/partial**: Buffer facts-only, CUDA-specific staging, no explicit bufts/overrides | High |
+| FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
+| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Missing** | High |
+| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **CUDA-only experimental** | High |
+| FC-9 | Concurrency / thread-safety model | ADVANCED | P3 | FC-3, FC-7 (if needed) | **Single-thread/process model**; staging global lock | Medium–High |
+| FC-10 | Automated external-oracle / parity regression harness | OPTIONAL / RESEARCH | P4 | FC-6, FC-1 | **Partial/manual evidence** | Medium |
+| FC-11 | Residency/observation research hardening | OPTIONAL / RESEARCH | P4 | FC-7/FC-8 as needed | **Experimental, CPU/pin-specific** | Medium–High |
+
+Recommended implementation order: **FC-0 → FC-1 → FC-3 → FC-2 + FC-4 →
+FC-5 + FC-6 → (design-gated FC-7/FC-8/FC-9) → FC-10/FC-11**. FC-2 and FC-3
+can overlap after FC-1; FC-4 is independent enough to run in parallel with
+FC-3 after FC-1.
+
+---
+
+## 3. Essential / mandatory milestones
+
+### FC-0 — Documentation truth and repository hygiene
+**Class:** MUST · **Priority:** P0 · **Depends on:** none.
+
+**Objectives**
+- Make the current documentation set internally consistent and clearly
+  distinguish authoritative current state from frozen history.
+- Replace stale status claims (README "383 tests/3 ignored/streaming out of
+  scope"; PROJECT_STATE "370 tests/no GPU/unvalidated GPU"; NATIVE "environment
+  builds CPU-only") with verified, dated summaries linking the audit/roadmap.
+- Add a single documentation index (current state, audit, roadmap, integration,
+  native runbook, frozen historical reports).
+- Review the five orphan files in `crates/forge-core/src/`
+  (`attention.rs`, `kv.rs`, `checkpoint.rs`, `shape.rs`, `ops.rs`): archive or
+  remove them in a dedicated review; remove/relabel dead public validation
+  artifacts (`QWEN25_DIAGNOSTIC_*`, zero-consumer `reference::checkpoint`)
+  only with explicit compatibility decision.
+- Mark historical reports (`POST_P6_COMPLETENESS_AUDIT.md`, phase reports,
+  `docs/handoff/*`) clearly as evidence snapshots.
+
+**Acceptance criteria**
+- No contradictory current-state claims across README/docs; every current
+  statement has a test/command or is labeled recorded/historical.
+- Documentation index lists each doc's authority/status.
+- Orphan files are either removed or explicitly archived with provenance; no
+  uncompiled duplicate source remains under `src/`.
+- Relative link check across docs passes.
+
+### FC-1 — Verification and CI baseline
+**Class:** MUST · **Priority:** P0 · **Depends on:** none (use FC-0 for docs).
+
+**Objectives**
+- Restore the claimed quality gates on current HEAD:
+  - fix formatting diffs in `context.rs`, `examples/multi_device.rs`,
+    `tests/expert_routing.rs`;
+  - fix `clippy::needless_range_loop` in `context.rs:721` (or justify an
+    allow with review);
+  - keep `cargo check --workspace --locked` and tests green.
+- Add CI (GitHub Actions or equivalent) running on Linux with:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings`;
+  - `cargo test --workspace --locked` with deterministic fixture generation
+    (`scripts/make-tiny-gguf.py`; pin/install `gguf`/`numpy` in an isolated
+    temp path) and explicit fixture variables (`FORGE_TEST_MODEL`, `_TOK`,
+    `_BPE`, `_DSV4`, plus recorded-model opt-in jobs separated or documented).
+- Make test skip behavior honest: fixture-gated tests currently return `ok`
+  early when env vars are unset. Ensure CI/reporting distinguishes
+  executed vs skipped tests (e.g. explicit skip reporting/harness or a
+  canonical baseline command with fixtures), and document which tests ran.
+- Record toolchain/native pin in CI and add a lightweight native setup check.
+
+**Acceptance criteria**
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --locked -- -D warnings`, and `cargo test --workspace --locked` all pass in
+  CI on a clean checkout with generated fixtures.
+- CI reports actual test counts and skips; no silent pass-by-skip for required
+  fixture tests in the canonical CI job.
+- Failure logs/artifacts are preserved for diagnosis.
+
+### FC-2 — API contract, packaging and release policy
+**Class:** MUST · **Priority:** P1 · **Depends on:** FC-1, FC-3 classification.
+
+**Objectives**
+- Define and document crate/API stability:
+  - stable core surface (model/context/batch/tokenizer/sampler/memory/state/
+    device/backend/tensor/graph/runtime/gguf/residency contract);
+  - experimental/advanced surface (CUDA staging, node-dispatch/mincore/
+    adaptive cache, expert routing, trace, residency experiment, `reference`).
+- Decide an error strategy: preserve `Error` string compatibility for now,
+  add typed/stable error categories or documented domain codes in a versioned
+  change; ensure RAMforge adapter mapping remains compatible.
+- Packaging/versioning: MSRV (`rust-version`), crate descriptions, metadata,
+  CHANGELOG, release/tag procedure, semver policy; feature flags (at least
+  optional CUDA staging/C++ build and optional reference oracles if useful).
+- Add downstream contract tests/fixtures for the surface RAMforge consumes;
+  establish release tags so RAMforge can pin a tag/revision deliberately.
+
+**Acceptance criteria**
+- Public API docs/README classify stable vs experimental with owners.
+- `cargo metadata` has descriptions/MSRV/features; `cargo package`/docs build
+  cleanly for crates intended to publish.
+- First semantic tag/release created with CHANGELOG and tested install/pin
+  instructions; RAMforge can update its pin with no silent breakage (verified
+  by downstream contract test, not by editing RAMforge during this audit).
+- Feature matrix builds: default CPU-only without CUDA staging C++ if made
+  optional, and with staging enabled.
+
+### FC-3 — Modularity and backend-specific boundary cleanup
+**Class:** MUST · **Priority:** P1 · **Depends on:** FC-1.
+
+**Objectives**
+- Split `context.rs` internally into focused modules (e.g. options/open,
+  decode/logits/embeddings, state snapshots, trace/routing observation,
+  node-dispatch sampling, CUDA staging extension) while preserving public
+  behavior and compatibility shims where needed.
+- Isolate CUDA-specific staging and native-patch-specific capabilities from
+  the generic decoder API boundary (extension module/type/trait or
+  feature-gated API); avoid new CUDA-only names on generic `Context`.
+- Resolve FC-0 orphan/dead artifacts and wire or explicitly classify
+  `Buffer`/`BufferType` as facts-only vs placement primitive.
+- Clean up `forge-staging` global state boundary only if behavior-preserving
+  and test-backed (e.g. document serialization contract; plan per-engine
+  locking when concurrency is required).
+
+**Acceptance criteria**
+- No single source file mixes unrelated domains; module boundaries documented;
+  public compatibility preserved or deprecation/versioned change documented.
+- CPU-only build/tests pass without CUDA driver; feature matrix from FC-2
+  passes.
+- Existing tests (including fixture/CUDA opt-ins where runnable) remain green
+  and no behavior regression in model/context/decode/state contracts.
+
+### FC-4 — Native ABI/pin hardening and reproducible validation
+**Class:** MUST · **Priority:** P1 · **Depends on:** FC-1, FC-0.
+
+**Objectives**
+- Strengthen `forge-sys` build-time verification against the pinned headers:
+  always require/verify patched native contract (not conditional on header
+  presence), verify `repr(C)` struct sizes/offsets/constants against actual
+  pinned headers (compile-time C assertions or header-derived checks) in
+  addition to Rust layout tests.
+- Document and script a pin-bump procedure: tag+SHA update, patch refresh,
+  ABI re-audit, full test/benchmark re-run, recorded evidence.
+- Make recorded hardware validation reproducible or explicitly mark it as
+  historical:
+  - add a Vulkan setup/build script if the Vulkan validation claim is retained,
+    or narrow docs to CUDA-only recorded evidence;
+  - document CUDA runtime library/toolkit prerequisites and provide a clean
+    `--check` that catches missing `libcudart`/`cublas` before running examples;
+  - add a native smoke CI job (CPU) and optional self-hosted/opt-in GPU job.
+- Expand robustness tests: malformed/boundary GGUF corpus (fuzz/property or
+  table-driven), state/sequence snapshot corruption, FFI validation guards
+  and error mapping, staging busy/double-release/OOM paths.
+
+**Acceptance criteria**
+- Build fails early on native ABI/header/patch mismatch; C header layout
+  assertions exist for all `#[repr(C)]` structs crossing FFI.
+- Native rebuild (CPU) reproducible from scripts with pinned SHA/patch
+  verified; hardware validation commands have documented reproducible
+  prerequisites and pass or are clearly marked unavailable/skip.
+- New malformed-input/fuzz corpus runs in CI with no panics/UB; recorded
+  validation metadata updated.
+
+### FC-5 — Backend-neutral memory, staging and placement primitives
+**Class:** ESSENTIAL · **Priority:** P2 · **Depends on:** FC-3, FC-2; concrete
+consumer design (RAMforge out-of-core/multi-device planning) required.
+
+**Objectives**
+- Wire or replace the facts-only `Buffer`/`BufferType` surface with explicit
+  allocation/transfer/tensor-attachment primitives needed for placement:
+  explicit buffer types (device/host/pinned), `buffer_from_host_ptr`,
+  `tensor_buft_overrides`/load-time placement, sync/async copy and events.
+- Define a backend-neutral staging/memory extension boundary instead of
+  CUDA-only methods on `Context`; keep CUDA as first implementation behind a
+  capability/extension interface that Vulkan/HIP can implement later.
+- Preserve current CUDA staged pipeline behavior as an implementation of the
+  generic boundary (or migrate when a second backend/consumer requires it).
+- Do not move placement/eviction/scheduling policy into forgeCORE; expose
+  primitives/facts and let RAMforge decide.
+
+**Acceptance criteria**
+- `Buffer`/buffer-type/transfer APIs are usable end-to-end with tests on CPU
+  and at least one accelerator path where available (or explicit unsupported
+  errors where not).
+- Generic staging contract documented with capability queries; no new
+  CUDA-specific public names added to generic `Context`.
+- RAMforge design consumption validated without reverse dependency; existing
+  residency/staging contracts preserved.
+
+### FC-6 — GGUF/quantization/tokenizer contract completion and consolidation decision
+**Class:** ESSENTIAL · **Priority:** P2 · **Depends on:** FC-2, FC-1.
+
+**Objectives**
+- Resolve `GGUF_OWNERSHIP.md` follow-up: choose whether RAMforge adopts
+  `forge_core::gguf` descriptor validation while retaining its model-level
+  parser, or keep separate readers; add shared-fixture parity to CI either way.
+- Align public `QuantFormat` geometry with safely supported dtypes: either add
+  reviewed reference decoders/tests for remaining exposed formats (Q2_K, Q3_K,
+  Q4_K, Q5_0, Q5_K, Q8_K, and Q4_1/Q5_1/Q8_1 if added) or explicitly document
+  geometry-only vs decoder-supported subsets and avoid misleading contract
+  claims; verify Q5_0 geometry against GGML headers.
+- Document supported dtype/GGUF version matrix (v2/v3, rejected dtypes) and
+  test boundary cases (version 1/newer, arrays, alignment, duplicate names,
+  non-contiguous offsets, huge metadata).
+- Extend tokenizer validation where needed by concrete consumers (BPE
+  pre-tokenizer variants, byte-level edge cases, streaming decode bytes);
+  keep policy layers (chat templates/FIM formatting) in RAMforge unless a
+  concrete native primitive is justified.
+
+**Acceptance criteria**
+- Shared GGUF fixture contract test runs in CI on both repos (or agreed
+  split documented); ownership decision recorded.
+- Every public `QuantFormat` has either a tested reference decoder or an
+  explicit documented limitation; geometry `const` assertions cover all
+  formats.
+- Supported dtype/version/tokenizer matrix is documented and tested; no
+  unsupported input is silently approximated.
+
+---
+
+## 4. Advanced architectural improvements (design-gated)
+
+These are real future capabilities, but **must not be implemented
+speculatively**. Each requires a concrete RAMforge/consumer contract first.
+
+### FC-7 — Multi-backend scheduler graphs, events/async and observability
+**Class:** ADVANCED · **Priority:** P3 · **Depends on:** FC-4, FC-5, consumer design.
+
+- Bind `ggml_backend_sched_*` multi-backend graphs, events, async
+  compute/copy, abort callback/cancellation, performance timers/counters,
+  graph scratch-size query and structured logging hooks.
+- Add a versioned capability/version negotiation surface beyond
+  `RESIDENCY_CONTRACT_VERSION`.
+- **Acceptance:** design note tied to a concrete RAMforge workflow; CPU tests
+  and accelerator tests when hardware available; cancellation/timeouts and
+  error codes covered; no silent fallback or unsafe public raw pointers.
+
+### FC-8 — Backend-neutral GPU staging and additional backends
+**Class:** ADVANCED · **Priority:** P3 · **Depends on:** FC-5.
+
+- Generalize staging/transfer/events and graph integration beyond CUDA;
+  provide setup/build/validation scripts for supported backends (e.g. Vulkan)
+  with documented hardware evidence.
+- **Acceptance:** at least one non-CUDA accelerator staging path or explicit
+  backend-capability matrix with unsupported errors; real-device tests
+  documented/reproducible; no source-level backend assumptions leak into
+  generic contracts.
+
+### FC-9 — Concurrency and thread-safety model
+**Class:** ADVANCED · **Priority:** P3 · **Depends on:** FC-3, FC-7 if async.
+
+- Decide whether forgeCORE stays process/thread-confined (document strongly)
+  or exposes safe multi-context/work-stealing/concurrent submission APIs;
+  replace global staging mutex with per-engine synchronization if concurrent
+  staging is required.
+- **Acceptance:** documented concurrency contract, stress/loom-appropriate
+  tests for safe shared state, no accidental `Send`/`Sync` leaks, no deadlocks
+  under concurrent multi-context workloads.
+
+---
+
+## 5. Long-term research and expansion (optional)
+
+### FC-10 — Automated external-oracle / numerical parity regression harness
+**Class:** OPTIONAL / RESEARCH · **Priority:** P4 · **Depends on:** FC-6, FC-1.
+
+- Turn recorded llama.cpp/Pythia/Qwen comparisons into reproducible
+  scripts/fixtures with pinned artifact hashes and golden logits/tokens for
+  representative architectures; keep comparisons honest (no fabricated
+  parity claims; tolerance/quantization conditions explicit).
+- **Acceptance:** documented reproducible commands produce deterministic
+  reports and pass/fail criteria in CI where artifacts permit.
+
+### FC-11 — Residency/observation research hardening
+**Class:** OPTIONAL / RESEARCH · **Priority:** P4 · **Depends on:** FC-7/FC-8
+where needed.
+
+- Generalize/validate CPU node-dispatch and MoE expert-routing observation
+  beyond pinned graph names/CPU-only assumptions; document instrumentation
+  overhead and measurement methodology; evaluate adaptive sampling cache
+  policies with reproducible benchmarks; integrate CUPTI/profiling tooling
+  into a repeatable validation recipe.
+- **Acceptance:** evidence reports with bounded overhead/validity limits,
+  regression tests for event/accounting invariants, explicit non-claims
+  preserved (no false residency/release safety claims).
+
+### Explicitly out of foundation scope
+- Moving RAMforge planning/selection/budget/eviction/scheduling policy into
+  forgeCORE.
+- Studio GUI/TUI/plugin/model-engineering workflows inside forgeCORE.
+- Reimplementing llama.cpp kernels/quantization/training as forgeCORE-owned
+  compute; upstream remains the execution substrate.
+- Native pin bump without full ABI/patch/test re-audit.
+
+---
+
+## 6. Risk and priority rationale
+
+- **Delay FC-0/FC-1 risk:** contributors and downstream users act on false
+  status claims and a red verification baseline; small fixes now prevent
+  compounding documentation/test drift.
+- **Delay FC-2/FC-3/FC-4 risk:** RAMforge remains pinned to raw git hashes and
+  grows coupling to unstable/experimental APIs; large monolithic context and
+  manual ABI assumptions make future pin bumps and backend additions costly and
+  risky.
+- **FC-5/FC-6 risk:** future out-of-core/multi-backend or model-engineering
+  integrations are blocked by CUDA-specific/unwired primitives and ambiguous
+  GGUF/quantization coverage; but implementing them without concrete consumer
+  contracts would create speculative architecture.
+- **FC-7/FC-8/FC-9 risk:** deferring is acceptable for current RAMforge flows;
+  implementing prematurely would raise safety/maintenance cost without a
+  consumer. Define contracts first, then build narrowly with tests.
+- **FC-10/FC-11:** improve evidence quality/reproducibility and research
+  capability; schedule after foundational hygiene/stability work.
+
+**Recommended next implementation campaign:** execute **FC-0 + FC-1** first
+(docs truth + green CI/fixtures), then **FC-3 + FC-4** (modularity boundary +
+ABI/native hardening), followed by **FC-2** (versioned release/contract) and
+only then consumer-driven **FC-5/FC-6** work.
