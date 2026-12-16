@@ -718,29 +718,26 @@ impl DispatchState {
             event.source_count = stored as u8;
             event.source_references = source_total.min(u16::MAX as usize) as u16;
             event.sources_truncated = source_total > stored;
-            for source_index in 0..stored {
+            for (source_index, source) in event.sources.iter_mut().enumerate().take(stored) {
                 let index = i32::try_from(source_index).unwrap_or(0);
                 let name_pointer = unsafe { forge_sys::llama_tensor_src_name(node, index) };
-                let (len, truncated) =
-                    unsafe { copy_c_name(name_pointer, &mut event.sources[source_index].name) };
-                event.sources[source_index].len = len;
-                event.sources[source_index].truncated = truncated;
+                let (len, truncated) = unsafe { copy_c_name(name_pointer, &mut source.name) };
+                source.len = len;
+                source.truncated = truncated;
                 if !name_pointer.is_null() {
                     // SAFETY: native name is NUL-terminated for the callback.
                     if let Ok(name) = unsafe { CStr::from_ptr(name_pointer) }.to_str() {
                         if let Some(mapping) = self.mappings.get(name) {
-                            event.sources[source_index].mapping_id =
-                                mapping.mapping_id.unwrap_or(0);
-                            event.sources[source_index].mapping_generation =
-                                mapping.mapping_generation.unwrap_or(0);
-                            event.sources[source_index].page_start = mapping.page_start;
-                            event.sources[source_index].page_end = mapping.page_end;
-                            event.sources[source_index].page_size = mapping.page_size;
+                            source.mapping_id = mapping.mapping_id.unwrap_or(0);
+                            source.mapping_generation = mapping.mapping_generation.unwrap_or(0);
+                            source.page_start = mapping.page_start;
+                            source.page_end = mapping.page_end;
+                            source.page_size = mapping.page_size;
                             if mapping.file_backed
                                 && mapping.page_size > 0
                                 && mapping.page_end > mapping.page_start
                             {
-                                event.sources[source_index].requested_pages =
+                                source.requested_pages =
                                     (mapping.page_end - mapping.page_start) / mapping.page_size;
                                 if let Some(mapping_id) = mapping.mapping_id {
                                     ranges[range_count] = DispatchRange {
@@ -1464,11 +1461,7 @@ struct TraceState {
 }
 
 impl TraceState {
-    fn new(
-        max_events: usize,
-        trace_enabled: bool,
-        routing: Option<ExpertRoutingOptions>,
-    ) -> Self {
+    fn new(max_events: usize, trace_enabled: bool, routing: Option<ExpertRoutingOptions>) -> Self {
         let routing = routing.map(|options| {
             RefCell::new(RoutingBuffer {
                 options,
@@ -1713,8 +1706,8 @@ impl RoutingBuffer {
             }
             selected_experts.push(value as u32);
         }
-        let tokens_in_graph = layer
-            .and_then(|layer| self.layer_tokens.get(&(self.execution_id, layer)).copied());
+        let tokens_in_graph =
+            layer.and_then(|layer| self.layer_tokens.get(&(self.execution_id, layer)).copied());
         let observation = ExpertRoutingObservation {
             execution_id: self.execution_id,
             sequence: self.sequence,
@@ -2169,13 +2162,8 @@ impl Context {
         }
         let trace_enabled = options.trace.is_some();
         let max_events = options.trace.map(|trace| trace.max_events).unwrap_or(1);
-        let trace_state = (trace_enabled || options.routing.is_some()).then(|| {
-            Box::new(TraceState::new(
-                max_events,
-                trace_enabled,
-                options.routing,
-            ))
-        });
+        let trace_state = (trace_enabled || options.routing.is_some())
+            .then(|| Box::new(TraceState::new(max_events, trace_enabled, options.routing)));
         let trace_ptr = trace_state
             .as_deref()
             .map_or(std::ptr::null_mut(), |state| {
@@ -2943,7 +2931,9 @@ impl Context {
 
     /// Bounded summary of the routing observation buffer.
     pub fn routing_summary(&self) -> Option<ExpertRoutingSummary> {
-        self.trace.as_ref().and_then(|trace| trace.routing_summary())
+        self.trace
+            .as_ref()
+            .and_then(|trace| trace.routing_summary())
     }
 
     /// Decode one [`Batch`], advancing this context's KV state.

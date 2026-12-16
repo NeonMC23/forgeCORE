@@ -28,7 +28,9 @@ fn argmax(values: &[f32]) -> u32 {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or("usage: multi_device MODEL.gguf INDICES LAYERS SPLIT")?;
+    let path = args
+        .next()
+        .ok_or("usage: multi_device MODEL.gguf INDICES LAYERS SPLIT")?;
     let indices: Vec<usize> = args
         .next()
         .ok_or("missing device indices")?
@@ -92,11 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut builder = BatchBuilder::new(model.vocab_size()?);
     for (offset, token) in tokens.iter().enumerate() {
-        builder.push(
-            *token,
-            u32::try_from(offset)?,
-            offset + 1 == tokens.len(),
-        )?;
+        builder.push(*token, u32::try_from(offset)?, offset + 1 == tokens.len())?;
     }
     context.decode(&builder.build()?)?;
     let mut logits = context.logits(u32::try_from(tokens.len() - 1)?)?;
@@ -112,6 +110,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("prompt_tokens={tokens:?}");
     println!("generated={generated:?}");
-    println!("text={:?}", tokenizer.decode(&generated, &Default::default())?);
+    println!(
+        "text={:?}",
+        tokenizer.decode(&generated, &Default::default())?
+    );
     Ok(())
 }

@@ -5,8 +5,8 @@
 //! read-only, produces valid indices, and leaves normal decoding unchanged.
 
 use forge_core::{
-    BatchBuilder, Context, ContextOptions, ExpertRoutingOptions, GpuLayers, Model,
-    ModelLoadMode, ModelOptions,
+    BatchBuilder, Context, ContextOptions, ExpertRoutingOptions, GpuLayers, Model, ModelLoadMode,
+    ModelOptions,
 };
 
 fn fixture() -> Option<std::path::PathBuf> {
