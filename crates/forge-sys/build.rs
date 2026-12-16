@@ -1010,7 +1010,7 @@ fn main() {
             panic!("forge-sys: ABI probe did not report {size_key}");
         });
         generated.push_str(&format!(
-            "pub(crate) const {prefix}_SIZE: usize = {size};\n"
+            "#[allow(dead_code)]\npub(crate) const {prefix}_SIZE: usize = {size};\n"
         ));
         for field in spec.fields {
             let key = format!("OFF_{}_{}", spec.name, field.c);
@@ -1018,7 +1018,7 @@ fn main() {
                 .get(&key)
                 .unwrap_or_else(|| panic!("forge-sys: ABI probe did not report {key}"));
             generated.push_str(&format!(
-                "pub(crate) const {prefix}_{}_OFF: usize = {value};\n",
+                "#[allow(dead_code)]\npub(crate) const {prefix}_{}_OFF: usize = {value};\n",
                 rust_const(field.c)
             ));
         }
@@ -1029,7 +1029,9 @@ fn main() {
         let value = values
             .get(&key)
             .unwrap_or_else(|| panic!("forge-sys: ABI probe did not report {key}"));
-        generated.push_str(&format!("pub(crate) const {suffix}: i64 = {value};\n"));
+        generated.push_str(&format!(
+            "#[allow(dead_code)]\npub(crate) const {suffix}: i64 = {value};\n"
+        ));
     }
     generated.push_str("\nconst _: () = {\n");
     for spec in STRUCTS {
