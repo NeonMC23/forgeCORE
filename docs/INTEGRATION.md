@@ -1,0 +1,139 @@
+# forgeCORE ecosystem integration assessment
+
+**Date:** 2026-12-16
+**Status:** current assessment (read-only audit of RAMforge and Studio docs; no
+other repository was modified).
+**Companion documents:** [architecture audit](audits/FORGECORE_ARCHITECTURE_AUDIT.md),
+[development roadmap](roadmap/FORGECORE_DEVELOPMENT_ROADMAP.md).
+
+## 1. Ecosystem identities and dependency direction
+
+```text
+RAMforge Studio  →  RAMforge  →  forgeCORE  →  llama.cpp/ggml  →  hardware
+```
+
+| Repository | URL | Role |
+|---|---|---|
+| RAMforge Studio | <https://github.com/NeonMC23/RAMforge-Studio> | Future model-engineering environment; orchestrates tools/workflows; consumes RAMforge only |
+| RAMforge | <https://github.com/NeonMC23/RAMforge> | Main runtime product and source of truth for inference policy/lifecycle/CLI/interfaces |
+| forgeCORE | <https://github.com/NeonMC23/forgeCORE> | Independent foundational native abstraction over pinned llama.cpp/ggml |
+
+Non-negotiable rules:
+
+- forgeCORE must not depend on RAMforge or Studio (verified: no such Cargo,
+  build or source dependency exists in the audited tree).
+- RAMforge must not call `forge-sys`/llama.cpp/ggml FFI directly; it consumes
+  `forge-core`'s safe API through its adapter (`RAMforge/crates/ramforge-runtime/src/forgecore.rs`).
+- Studio must not depend on forgeCORE directly; Studio reaches execution through
+  RAMforge's stable interfaces (CLI JSON, local `serve --stdio` JSON-lines,
+  future versioned API). Studio-side integration strategy is documented in
+  `RAMforge-Studio/docs/studio/INTEGRATION_CONTRACT.md`; canonical ecosystem map
+  is `RAMforge-Studio/docs/ECOSYSTEM.md`.
+
+## 2. Responsibility matrix
+
+| Responsibility | forgeCORE | RAMforge | Studio |
+|---|---|---|---|
+| Safe FFI/ABI boundary; native handle ownership; model/context/batch/graph/device/buffer primitives | **Owns** | Consumes | No |
+| llama.cpp/ggml loading/execution/tokenizer/sampler/KV/state primitives and device capability facts | **Owns** | Consumes | No |
+| Native pin, protected residency patch, layout/ABI validation, native error translation | **Owns** | Must not duplicate/patch | No |
+| Runtime planning, memory budgets, residency/eviction/cache/placement/prefetch/scheduling policy, calibration, supervision, CLI, stable interfaces | No | **Owns** | Consumes via RAMforge |
+| Model-engineering UI/workflows, pipelines, plugins, datasets/checkpoints, experiment tracking, tool orchestration | No | No | **Owns** |
+| Upstream GGUF/native model execution and kernels | Wraps via pinned native API | Owns separate richer GGUF model parser (see §4) | No |
+
+forgeCORE explicitly does **not** own: RAMforge budgets/accounting policy,
+residency/eviction scheduling, placement/device-selection policy, generation
+loops/chat templates, logging/diagnostics presentation, process supervision, or
+Studio workflows/plugins.
+
+## 3. Interfaces forgeCORE provides to RAMforge
+
+RAMforge's adapter currently consumes the following safe surfaces (audited
+read-only at RAMforge `6f7d46d`):
+
+| Surface | API / purpose | Stability recommendation |
+|---|---|---|
+| Model lifecycle & metadata | `Model::{load, load_with_options}`, `ModelOptions` (check tensors, GPU layers, split mode/devices/tensor split, `load_mode`, `use_extra_bufts`), metadata getters, `effective_gpu_layers`, `layer_device_type`, `output_device_type`, `memory_breakdown`, `tensor_storage`, `layer_staging_plan`, `read_tensor_bytes` | Stable core (additive `#[non_exhaustive]` options) |
+| Context & decoding | `Context::{open, decode, logits, embeddings, embeddings_seq, set_n_threads, set_causal_attn, synchronize, state_size, export_state, import_state, seq_state_size, export_seq_state, import_seq_state}`; `ContextOptions`; `BatchBuilder`/`Batch`; `Logits`/`Embeddings` | Stable core |
+| KV/memory surgery | `Context::memory`, `Memory` sequence removal/copy/keep/shift/scale/position queries | Stable core |
+| Tokenization/sampling | `Tokenizer`, `EncodeOptions`, `DecodeOptions`, `SpecialTokens`; `SamplerChain`, `SampleConfig` | Stable core (current subset) |
+| Device/backend facts | `enumerate_devices`, `registered_backends`, `supports_gpu_offload`, `DeviceInfo`/`DeviceType`/`DeviceCaps`/`DeviceProps`, `OpSpec`/`supports_op` | Stable core |
+| Tensor/graph/runtime ops | `Backend`, `Tensor`, `Graph`, `runtime::{add,...,concat}`, `DType`, `BufferType`/`Buffer` (facts) | Stable core for documented subset; `Buffer` placement is not yet wired |
+| Residency/lifetime facts | `Model::{instance_id,lifetime_state,residency_contract_version,release_mapping_pages,tensor_mappings,release_tensor_pages,prefetch_tensor_pages,sample_tensor_pages}`, `Context::lifetime_state`, `ResidencyError`, `PageSample`/`PageReleaseResult` | Stable core Linux contract version 1; platform-unsupported explicit |
+| Observation/diagnostics | `ContextTraceOptions`/`TraceEvent`, `NodeDispatchOptions`/events/summary, `ExpertRoutingOptions`/observations | Experimental/advanced; diagnostics-only, CPU/pin-specific |
+| CUDA staging lifecycle | `Context::{stage_layer_cuda, staged_layer_info, invalidate_graph, evict_layer_cuda, staging_state, stage_layer_pending_cuda, commit_pending_cuda, commit_pending_delta_cuda, discard_pending_cuda, set_staging_pool_limit, set_staging_standby_limit, ...}` and `forge_core::staging` (`Engine`, `StagingBuffer`, direct fd reads, batch H2D) | Experimental/backend-specific; CUDA-driver-specific, requires native patch and recorded GPU validation |
+| GGUF inspection / quant geometry | `forge_core::gguf` (`inspect*`), `QuantFormat`, `block_spec`, `row_bytes`, `tensor_bytes` | Stable strict contract; RAMforge has separate richer parser |
+
+## 4. Deliberate overlap and current boundary decisions
+
+- **GGUF readers:** RAMforge `ramforge-core::gguf` remains its richer
+  metadata/tokenizer parser (accepts v1, serde-friendly model info);
+  forgeCORE `forge_core::gguf` is a strict payload-lazy v2/v3 structural
+  inspector aligned to the pinned native contract. The split is documented in
+  [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md); neither delegates silently to the
+  other. Follow-up decision on RAMforge adopting `forge_core::gguf` descriptor
+  validation remains open and should be resolved with shared fixture parity.
+- **Legacy numerical path in RAMforge:** RAMforge retains its own legacy
+  executor/reference math (`ramforge-core`/earlier `ramforge-runtime`) for its
+  legacy backend and validation; that is runtime-owned historical behavior,
+  not a duplicate native abstraction. forgeCORE's frozen `reference/` oracles
+  are validation-only.
+- **Advanced residency/staging:** the native residency patch, page release,
+  sampling, node-dispatch and CUDA staging primitives live in forgeCORE because
+  they require native API access; policy/decision-making remains in RAMforge.
+  This is correct by dependency direction, but these APIs are experimental and
+  must not silently become part of a stable API guarantee without consumer
+  contract tests and backend generalization.
+
+## 5. Dependency pin and compatibility state
+
+- RAMforge pins `forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "631cbae" }`.
+- forgeCORE audited HEAD is `f78b690`. The range `631cbae..f78b690` has four
+  commits: device-capability documentation, diagnostic examples, validation
+  status notes and README ecosystem text; **no Rust API change**. RAMforge is
+  therefore API-compatible with HEAD at present.
+- forgeCORE has no tags/releases and all crates are `0.1.0`; raw git revision
+  pinning is the current integration mechanism. This is workable but exposes
+  RAMforge to unreviewed API drift; versioned tags plus a small compatibility
+  test would be a safer future contract.
+- `RESIDENCY_CONTRACT_VERSION` (currently 1) is the only explicit native
+  contract version; it is checked with a `debug_assert_eq!` in
+  `Model::residency_contract_version`. No general API/backend capability
+  negotiation exists yet.
+
+## 6. Required interface discipline for future work
+
+1. **No reverse dependencies** from forgeCORE into RAMforge or Studio.
+2. **Stable vs experimental classification** in docs/API: core model/context/
+   batch/tokenizer/sampler/device/tensor/residency primitives vs CUDA staging/
+   observation/research utilities.
+3. **Versioned releases and compatibility checks:** semver tags, CHANGELOG,
+   MSRV, feature flags (at minimum optional CUDA staging/C++ build), and a
+   downstream contract test against the RAMforge-consumed surface.
+4. **Structured errors:** either typed error categories or documented stable
+   error-domain codes; preserve existing string behavior for compatibility until
+   a versioned change.
+5. **Backend-neutral boundaries:** do not add new generic features as
+   CUDA-only names on `Context`; introduce explicit backend-specific extension
+   modules/traits when a second backend or consumer requires it.
+6. **Reproducible native contract:** build-time ABI/header verification,
+   tracked patch update procedure, and reproducible native setup for any
+   recorded backend validation (including Vulkan if that validation is cited).
+7. **GGUF ownership follow-up:** decide whether RAMforge adopts
+   `forge_core::gguf` for structural descriptor validation; require shared
+   fixture parity before any consolidation.
+8. **No premature policy migration:** keep planning/selection/budgets/eviction
+   policy in RAMforge; add forgeCORE primitives only with a concrete consumer
+   design.
+
+## 7. Cross-repository references
+
+- RAMforge README ecosystem role:
+  <https://github.com/NeonMC23/RAMforge/blob/main/README.md>
+- RAMforge adapter implementation:
+  <https://github.com/NeonMC23/RAMforge/blob/main/crates/ramforge-runtime/src/forgecore.rs>
+- RAMforge Studio ecosystem map:
+  <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/ECOSYSTEM.md>
+- RAMforge Studio integration contract:
+  <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>
+- forgeCORE native runbook: [`docs/NATIVE.md`](NATIVE.md)
