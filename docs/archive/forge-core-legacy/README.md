@@ -6,6 +6,9 @@ supported production APIs.
 
 - `attention.rs` — legacy scalar single-token attention implementation.
 - `kv.rs` — legacy pure-Rust per-layer KV-cache implementation.
+- `checkpoint.rs`, `shape.rs`, `ops.rs` — earlier pre-pivot copies of the
+  scalar validation helpers; the active frozen versions live under
+  `crates/forge-core/src/reference/`.
 - `tests/attention_gqa.rs` — integration tests for the archived attention API.
 - `tests/kv_cache.rs` — integration tests for the archived KV-cache API.
 - `tests/tiny_model.rs` — integration tests for the archived pure-Rust model,
