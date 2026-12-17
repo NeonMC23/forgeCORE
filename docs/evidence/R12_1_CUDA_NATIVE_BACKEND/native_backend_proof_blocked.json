@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "proof": "r12_1_native_cuda_backend",
+  "timestamp_unix_secs": 1797522211,
+  "status": "blocked",
+  "executed_on_gpu": false,
+  "blocker": "native ggml CUDA backend is not mapped/available: status=driver_runtime_only (R12.0 CUDA driver runtime discovered 1 device(s), but ggml backend registry has no CUDA GPU device; loaded backends: CPU (1)); implementation=ggml backend registry exposes no CUDA device (CPU-only native build or CUDA backend not loaded)",
+  "runtime": {"driver_available": true, "driver_version": 13050, "cuda_device_count": 1, "devices": [{"device_index":0,"backend":"Cpu","name":"cpu","initialized":true,"available":true},{"device_index":1,"backend":"Cuda","name":"NVIDIA GeForce RTX 3050 Laptop GPU","initialized":false,"available":true}]},
+  "ggml_integration": {"status": "driver_runtime_only", "detail": "R12.0 CUDA driver runtime discovered 1 device(s), but ggml backend registry has no CUDA GPU device; loaded backends: CPU (1)", "ggml_device_count": 1, "ggml_cuda_device_count": 0, "runtime_cuda_device_count": 1},
+  "unmapped": ["ordinal 0: ggml backend registry exposes no CUDA GPU device (CPU-only native build or CUDA backend not loaded)"],
+  "artifact": {"path": "/home/neon/Documents/CODE LOCAL/forge/native/build-cuda/bin/libggml-cuda.so", "present": true, "load_verified_by_this_example": false},
+  "notes": [
+    "This JSON is an explicit blocked result. No native ggml CUDA backend execution was attempted or claimed.",
+    "Use scripts/setup-native-cuda.sh --inspect/--verify-artifact/--verify-load for separated build/load diagnostics.",
+    "R12.0 driver-runtime validation is separate (docs/R12_0_GPU_ARCHITECTURE.md); it does not imply ggml backend execution."
+  ]
+}
