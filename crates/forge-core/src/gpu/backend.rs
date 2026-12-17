@@ -70,8 +70,13 @@ pub struct GpuGgmlResourceContract {
     pub forgecore_external_host_registration: bool,
     /// The ggml CUDA device exposes a dedicated host buffer type.
     pub ggml_host_buffer_type_available: bool,
-    /// Whether an R12.0 device allocation can be consumed by ggml as-is.
+    /// Whether the original R12.1 path could hand an R12.0 device allocation
+    /// directly to ggml without an explicit wrapper. Kept `false` for the
+    /// generic path; R12.2 adds the explicit non-owning wrapper below.
     pub external_device_pointer_import: bool,
+    /// Whether the native CUDA backend exposes the R12.2 non-owning
+    /// `ggml_backend_cuda_buffer_from_device_ptr` registration proc (no copy).
+    pub explicit_non_owning_device_buffer_wrap: bool,
     /// Whether an external host pointer can be wrapped by ggml's CUDA backend.
     pub external_host_pointer_import: bool,
     /// Whether R12.0 and ggml share a stream object.
@@ -91,6 +96,9 @@ impl GpuGgmlResourceContract {
             .iter()
             .filter(|device| is_cuda_backend(device) && is_gpu_type(device.info.device_type))
             .any(|device| device.info.caps.host_buffer);
+        let cuda_gpu_present = ggml_devices
+            .iter()
+            .any(|device| is_cuda_backend(device) && is_gpu_type(device.info.device_type));
         let cuda_host_pointer_import = ggml_devices
             .iter()
             .filter(|device| is_cuda_backend(device) && is_gpu_type(device.info.device_type))
@@ -100,10 +108,12 @@ impl GpuGgmlResourceContract {
             ggml_owned_device_buffers: true,
             forgecore_external_host_registration: true,
             ggml_host_buffer_type_available: cuda_host_buffer,
-            // The pinned ggml CUDA device interface (`ggml-cuda.cu`) sets
-            // `buffer_from_host_ptr = false`, has no external device-pointer
-            // buffer constructor, and exposes no stream/event adoption API.
+            // The base pinned ggml CUDA device interface still reports
+            // `buffer_from_host_ptr = false`; R12.2's patch 0009 adds an
+            // explicit non-owning device-buffer wrap proc (not implicit
+            // host-pointer/stream/event adoption).
             external_device_pointer_import: false,
+            explicit_non_owning_device_buffer_wrap: cuda_gpu_present,
             external_host_pointer_import: cuda_host_pointer_import,
             shared_stream: false,
             shared_event_or_fence: false,
@@ -350,6 +360,14 @@ impl GpuGgmlSession {
         self.backend.synchronize();
         let wait_ns = start.elapsed().as_nanos() as u64;
         Ok(GpuGgmlSynchronization { wait_ns })
+    }
+
+    pub(crate) fn ensure_session_open(&self) -> Result<(), GpuError> {
+        self.ensure_runtime_open()
+    }
+
+    pub(crate) fn shares_runtime(&self, buffer: &GpuBuffer) -> bool {
+        Arc::ptr_eq(&self.inner, &buffer.inner)
     }
 }
 

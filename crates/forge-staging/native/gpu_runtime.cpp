@@ -2080,6 +2080,38 @@ int32_t fgpu_buffer_read_host(uint64_t runtime_handle, uint64_t id, uint64_t gen
     return FGPU_OK;
 }
 
+int32_t fgpu_buffer_device_ptr(uint64_t runtime_handle, uint64_t id, uint64_t generation,
+        uint64_t * out_ptr, uint64_t * out_bytes, uint32_t * out_device_index) {
+    if (out_ptr == nullptr || out_bytes == nullptr || out_device_index == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "device pointer output is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    Resource * resource = find_resource_locked(*runtime, id, generation, error);
+    if (resource == nullptr) {
+        return error;
+    }
+    if (resource->drop_requested) {
+        return fail(FGPU_ALREADY_RELEASED, "buffer is dropping");
+    }
+    Resolved resolved;
+    if (!resolve_resource(*runtime, *resource, resolved, error)) {
+        return error;
+    }
+    if (resolved.memory_kind != FGPU_MEMORY_DEVICE_LOCAL || resolved.device_ptr == 0) {
+        return fail(FGPU_NOT_DEVICE_ACCESSIBLE, "buffer is not device-local CUDA memory");
+    }
+    *out_ptr = static_cast<uint64_t>(resolved.device_ptr);
+    *out_bytes = resource->byte_length;
+    *out_device_index = resource->device_index;
+    g_last_error.clear();
+    return FGPU_OK;
+}
+
 int32_t fgpu_buffer_release(uint64_t runtime_handle, uint64_t id, uint64_t generation) {
     std::lock_guard<std::mutex> lock(g_mutex);
     Runtime * runtime = find_runtime_locked(runtime_handle);

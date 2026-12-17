@@ -19,6 +19,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::os::raw::c_char;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use forge_staging::gpu_driver as raw;
@@ -26,6 +27,7 @@ use forge_staging::gpu_driver as raw;
 use crate::streaming::StreamingResourceKind;
 
 pub mod backend;
+pub mod streaming;
 
 /// Version of the provider-neutral GPU runtime contract.
 pub const GPU_RUNTIME_CONTRACT_VERSION: u32 = 1;
@@ -209,6 +211,7 @@ fn unknown_enum(kind: &str, value: u32) -> GpuError {
 struct RuntimeInner {
     handle: u64,
     alive: RwLock<bool>,
+    external_streaming_guards: AtomicUsize,
 }
 
 impl RuntimeInner {
@@ -243,6 +246,12 @@ impl RuntimeInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !*alive {
             return Ok(());
+        }
+        if self.external_streaming_guards.load(Ordering::Acquire) > 0 {
+            return Err(GpuError::Busy(
+                "runtime has live external native streaming resources; release them before shutdown"
+                    .to_string(),
+            ));
         }
         let handle = self.handle;
         // SAFETY: the write lock excludes every other use of this runtime
@@ -1009,6 +1018,7 @@ impl GpuRuntime {
             inner: Arc::new(RuntimeInner {
                 handle,
                 alive: RwLock::new(true),
+                external_streaming_guards: AtomicUsize::new(0),
             }),
         })
     }
@@ -1603,6 +1613,21 @@ impl Drop for GpuRuntime {
     }
 }
 
+/// Keeps an R12.0 runtime alive and prevents explicit shutdown while an
+/// external native engine (for example an external CUDA weight tensor) still
+/// holds a raw view of one of its device allocations.
+pub(crate) struct RuntimeStreamingKeepalive {
+    inner: Arc<RuntimeInner>,
+}
+
+impl Drop for RuntimeStreamingKeepalive {
+    fn drop(&mut self) {
+        self.inner
+            .external_streaming_guards
+            .fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// A runtime-minted buffer handle. Dropping the handle requests deferred
 /// release; native memory is freed once active access drains.
 pub struct GpuBuffer {
@@ -1732,6 +1757,54 @@ impl GpuBuffer {
     /// Acquire an explicit exclusive-write lease on this buffer.
     pub fn lease_write(&self) -> Result<GpuResourceLease, GpuError> {
         self.lease(GpuLeaseMode::ExclusiveWrite)
+    }
+
+    /// Internal native engine helper: take a keepalive guard that blocks
+    /// explicit runtime shutdown while an external resource retains native
+    /// access to this allocation/view.
+    pub(crate) fn runtime_streaming_keepalive(
+        &self,
+    ) -> Result<RuntimeStreamingKeepalive, GpuError> {
+        self.ensure_active()?;
+        self.inner
+            .external_streaming_guards
+            .fetch_add(1, Ordering::AcqRel);
+        Ok(RuntimeStreamingKeepalive {
+            inner: Arc::clone(&self.inner),
+        })
+    }
+
+    /// Internal native engine helper: retrieve the non-owning CUDA device
+    /// pointer and byte length for a device-local allocation or device view.
+    /// This never escapes the safe Rust boundary.
+    pub(crate) fn native_device_pointer(
+        &self,
+    ) -> Result<(*mut std::ffi::c_void, u64, u32), GpuError> {
+        self.ensure_active()?;
+        let (ptr, bytes, device, generation) = self.inner.with_handle(|handle| {
+            let mut ptr = 0u64;
+            let mut bytes = 0u64;
+            let mut device = 0u32;
+            // SAFETY: all outputs are valid writable memory; native validates
+            // runtime/resource/generation and device-local placement.
+            let code = unsafe {
+                raw::fgpu_buffer_device_ptr(
+                    handle,
+                    self.id,
+                    self.generation,
+                    &mut ptr,
+                    &mut bytes,
+                    &mut device,
+                )
+            };
+            (code, (ptr, bytes, device, self.generation))
+        })?;
+        if generation != self.generation {
+            return Err(GpuError::StaleGeneration(
+                "buffer generation changed".to_string(),
+            ));
+        }
+        Ok((ptr as usize as *mut std::ffi::c_void, bytes, device))
     }
 
     fn lease(&self, mode: GpuLeaseMode) -> Result<GpuResourceLease, GpuError> {

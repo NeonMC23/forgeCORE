@@ -287,6 +287,12 @@ FGPU_API int32_t fgpu_buffer_register_device_view(uint64_t runtime,
         uint64_t owner_id, uint64_t owner_generation, uint64_t offset, uint64_t bytes,
         uint32_t access, uint64_t * out_id, uint64_t * out_generation);
 FGPU_API int32_t fgpu_buffer_get_info(uint64_t runtime, uint64_t id, uint64_t generation, fgpu_buffer_info * out);
+// Returns the effective non-owning device pointer/size for a live device-local
+// buffer or device view. This is an internal FFI for native engines (for
+// example wrapping the allocation in a ggml CUDA buffer); safe Rust handles do
+// not expose the raw pointer.
+FGPU_API int32_t fgpu_buffer_device_ptr(uint64_t runtime, uint64_t id, uint64_t generation,
+        uint64_t * out_ptr, uint64_t * out_bytes, uint32_t * out_device_index);
 FGPU_API int32_t fgpu_buffer_write_host(uint64_t runtime, uint64_t id, uint64_t generation,
         uint64_t offset, const void * data, uint64_t bytes);
 FGPU_API int32_t fgpu_buffer_read_host(uint64_t runtime, uint64_t id, uint64_t generation,

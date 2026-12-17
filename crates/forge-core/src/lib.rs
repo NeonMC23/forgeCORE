@@ -40,6 +40,7 @@ pub mod gpu;
 pub mod graph;
 pub mod memory;
 pub mod model;
+pub mod native_streaming;
 pub mod paged_kv;
 pub mod quant;
 pub mod reference;
@@ -86,6 +87,7 @@ pub use gpu::backend::{
     GpuGgmlIdentityMatch, GpuGgmlIntegration, GpuGgmlIntegrationStatus, GpuGgmlResourceContract,
     GpuGgmlSession, GpuGgmlSynchronization,
 };
+pub use gpu::streaming::{GpuDenseBufferDescriptor, GpuDenseStreaming};
 pub use gpu::{
     GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,
     GpuDeviceCapabilities, GpuDeviceId, GpuDeviceInfo, GpuDeviceKind, GpuDeviceState,
@@ -101,6 +103,12 @@ pub use memory::{Memory, SeqState, State};
 pub use model::{
     GpuLayers, LayerStagingPlan, Model, ModelLoadMode, ModelOptions, PageReleaseResult, PageSample,
     PageSampleStatus, SplitMode, TensorMappingInfo, TensorStorageInfo,
+};
+pub use native_streaming::{
+    NativeStreamingLease, NativeStreamingLeaseMode, NativeStreamingObservation,
+    NativeStreamingOperationLease, NativeStreamingOwnership, NativeStreamingPlacement,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceDescriptor, NativeStreamingResourceRef,
+    NativeStreamingState, NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION,
 };
 pub use paged_kv::{
     PagedKvBlockId, PagedKvBlockMapping, PagedKvBlockMut, PagedKvBlockRef, PagedKvBlockTable,

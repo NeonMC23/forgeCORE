@@ -358,6 +358,14 @@ extern "C" {
         generation: u64,
         out: *mut FgpuBufferInfo,
     ) -> c_int;
+    pub fn fgpu_buffer_device_ptr(
+        runtime: u64,
+        id: u64,
+        generation: u64,
+        out_ptr: *mut u64,
+        out_bytes: *mut u64,
+        out_device_index: *mut u32,
+    ) -> c_int;
     pub fn fgpu_buffer_write_host(
         runtime: u64,
         id: u64,

@@ -36,6 +36,10 @@ pub const MAX_DIMS: usize = 4;
 /// last downstream tensor.
 struct Allocation {
     buffer: *mut forge_sys::ggml_backend_buffer,
+    /// Optional native streaming resource retention. Dropping the allocation
+    /// is the last point at which ggml metadata can still reference external
+    /// resource data held by the shared streaming registry.
+    _retention: Option<crate::native_streaming::NativeStreamingRetention>,
 }
 
 impl Drop for Allocation {
@@ -318,7 +322,10 @@ impl Tensor {
             }
             let tensor = Self {
                 history: Rc::new(History {
-                    alloc: Rc::new(Allocation { buffer }),
+                    alloc: Rc::new(Allocation {
+                        buffer,
+                        _retention: None,
+                    }),
                     ctx: Rc::new(CtxAlloc { ctx }),
                     parents: Vec::new(),
                 }),
@@ -372,6 +379,96 @@ impl Tensor {
         Ok(tensor)
     }
 
+    /// Create a tensor whose storage is an already-created native backend
+    /// buffer wrapping external CUDA memory. Takes ownership of `buffer`
+    /// (its wrapper context is freed on drop; the external device allocation
+    /// itself is non-owned by the ggml buffer). The `retention` handle keeps
+    /// the shared streaming payload alive until this tensor and every
+    /// downstream graph result are dropped.
+    pub(crate) fn from_external_device_buffer(
+        backend: &Backend,
+        dtype: DType,
+        shape: &[usize],
+        buffer: *mut forge_sys::ggml_backend_buffer,
+        retention: crate::native_streaming::NativeStreamingRetention,
+    ) -> Result<Self> {
+        if buffer.is_null() {
+            return Err(Error::backend("external device buffer is null"));
+        }
+        let shape = normalize_shape(shape);
+        let (ne, _) = match checked_ne(dtype, &shape) {
+            Ok(value) => value,
+            Err(error) => {
+                // SAFETY: caller transferred ownership of the unbound wrapper.
+                unsafe { forge_sys::ggml_backend_buffer_free(buffer) };
+                return Err(error);
+            }
+        };
+        let ctx = match new_ctx(1) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                // SAFETY: caller transferred ownership of the unbound wrapper.
+                unsafe { forge_sys::ggml_backend_buffer_free(buffer) };
+                return Err(error);
+            }
+        };
+        let rank = match i32::try_from(ne.len()) {
+            Ok(rank) => rank,
+            Err(_) => {
+                // SAFETY: newly-created live context and owned buffer wrapper.
+                unsafe {
+                    forge_sys::ggml_free(ctx);
+                    forge_sys::ggml_backend_buffer_free(buffer);
+                }
+                return Err(Error::invalid("rank exceeds i32 range"));
+            }
+        };
+        // SAFETY: ctx is live; ne points to shape.len() valid i64s; dtype and
+        // rank are validated; NUll returns unwind both allocations.
+        unsafe {
+            let raw = forge_sys::ggml_new_tensor(ctx, dtype.ggml_type(), rank, ne.as_ptr());
+            if raw.is_null() {
+                forge_sys::ggml_free(ctx);
+                forge_sys::ggml_backend_buffer_free(buffer);
+                return Err(Error::backend("ggml tensor creation failed"));
+            }
+            let base = forge_sys::ggml_backend_buffer_get_base(buffer);
+            if base.is_null() {
+                forge_sys::ggml_free(ctx);
+                forge_sys::ggml_backend_buffer_free(buffer);
+                return Err(Error::backend(
+                    "external device buffer has a null base pointer",
+                ));
+            }
+            let status = forge_sys::ggml_backend_tensor_alloc(buffer, raw, base);
+            if status != forge_sys::status::SUCCESS {
+                forge_sys::ggml_free(ctx);
+                forge_sys::ggml_backend_buffer_free(buffer);
+                return Err(Error::backend(format!(
+                    "external device tensor allocation failed: {}",
+                    Backend::status_message(status)
+                )));
+            }
+            let tensor = Self {
+                history: Rc::new(History {
+                    alloc: Rc::new(Allocation {
+                        buffer,
+                        _retention: Some(retention),
+                    }),
+                    ctx: Rc::new(CtxAlloc { ctx }),
+                    parents: Vec::new(),
+                }),
+                backend: Rc::clone(backend.inner()),
+                raw,
+                dtype,
+                shape,
+                graph_size: 1,
+            };
+            tensor.debug_cross_check(true);
+            Ok(tensor)
+        }
+    }
+
     /// Wrap a tensor produced by a ggml op plus its owned allocations.
     /// The result retains `inputs`' storage (see [`History`]).
     // Private constructor: eight heterogeneous, all-used parameters; a
@@ -389,7 +486,10 @@ impl Tensor {
     ) -> Self {
         let tensor = Self {
             history: Rc::new(History {
-                alloc: Rc::new(Allocation { buffer }),
+                alloc: Rc::new(Allocation {
+                    buffer,
+                    _retention: None,
+                }),
                 ctx: Rc::new(CtxAlloc { ctx }),
                 parents: inputs.iter().map(|t| Rc::clone(&t.history)).collect(),
             }),

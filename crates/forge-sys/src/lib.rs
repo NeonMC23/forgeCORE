@@ -1208,6 +1208,10 @@ unsafe extern "C" {
     pub fn ggml_backend_reg_get(index: usize) -> ggml_backend_reg_t;
     pub fn ggml_backend_reg_name(reg: ggml_backend_reg_t) -> *const c_char;
     pub fn ggml_backend_reg_dev_count(reg: ggml_backend_reg_t) -> usize;
+    pub fn ggml_backend_reg_get_proc_address(
+        reg: ggml_backend_reg_t,
+        name: *const c_char,
+    ) -> *mut c_void;
     pub fn ggml_backend_dev_count() -> usize;
     pub fn ggml_backend_dev_get(index: usize) -> ggml_backend_dev_t;
     pub fn ggml_backend_dev_name(device: ggml_backend_dev_t) -> *const c_char;
@@ -1278,6 +1282,8 @@ unsafe extern "C" {
     ) -> usize;
     pub fn ggml_backend_buft_is_host(buft: ggml_backend_buffer_type_t) -> bool;
     pub fn ggml_backend_buffer_name(buffer: *mut ggml_backend_buffer) -> *const c_char;
+    pub fn ggml_backend_buffer_get_base(buffer: *mut ggml_backend_buffer) -> *mut c_void;
+    pub fn ggml_backend_buffer_set_usage(buffer: *mut ggml_backend_buffer, usage: c_int);
     pub fn ggml_backend_buffer_get_size(buffer: *mut ggml_backend_buffer) -> usize;
     pub fn ggml_backend_buffer_get_alignment(buffer: *mut ggml_backend_buffer) -> usize;
     pub fn ggml_backend_buffer_get_max_size(buffer: *mut ggml_backend_buffer) -> usize;
@@ -1305,6 +1311,11 @@ unsafe extern "C" {
         ctx: *mut ggml_context,
         buft: ggml_backend_buffer_type_t,
     ) -> *mut ggml_backend_buffer;
+    pub fn ggml_backend_tensor_alloc(
+        buffer: *mut ggml_backend_buffer,
+        tensor: *mut ggml_tensor,
+        addr: *mut c_void,
+    ) -> c_int;
 
     // -- ggml-cpu.h: CPU backend controls ------------------------------------
     pub fn ggml_backend_cpu_init() -> ggml_backend_t;
