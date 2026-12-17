@@ -223,12 +223,12 @@ two paths over the pinned llama.cpp/ggml backend:
    host paged blocks via `llama_state_seq_*`; it is not used by R11.7 native
    paged attention during decode.
 
-Supported validated native scope is CPU-only `llama`/`qwen2` standard-
-attention models with homogeneous geometry, F32/F16/BF16 host blocks, and no
+Supported validated native scope is CPU-only `llama`/`qwen2`/`qwen2moe`
+standard-attention models with homogeneous geometry, F32/F16/BF16 host blocks, and no
 quantized KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap, device KV
 tier or GPU/CUDA paged claim; unsupported configurations fail explicitly.
 Native changes are isolated in the tracked ordered patch series
-(`patches/0001..0007` + `patches/native-manifest.json`) with maintenance
+(`patches/0001..0008` + `patches/native-manifest.json`) with maintenance
 procedures in [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md).
 See [`docs/PAGED_KV.md`](docs/PAGED_KV.md),
 [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md),
@@ -282,6 +282,39 @@ DeepSeek-Coder-V2-Lite-Instruct Q4_K_M validated dynamic expert streaming parity
 and evidence under
 [`docs/evidence/R11_8_STREAMING_EXECUTION/`](docs/evidence/R11_8_STREAMING_EXECUTION/).
 
+## Complete CPU streaming execution (R11.9)
+
+R11.9 finishes the CPU streaming foundation without changing the upstream pin
+or adding GPU code. Patch `0008` extends validated external CPU paged-KV
+eligibility to standard-attention `qwen2moe` (standard GQA attention + MoE
+FFNs; MLA/SWA/PLE/multi-position/format/homogeneity checks remain). A new
+deterministic fixture `tiny-qwen2moe.gguf` exercises **all three resource
+categories simultaneously** through genuine native operations in one
+model/context/session: external dense layer matrix via `MUL_MAT`, dynamically
+bound external routed-expert slices via `MUL_MAT_ID`, and external paged KV
+blocks via native paged attention. All seven combinations (dense, experts,
+paged KV, dense+experts, dense+paged, experts+paged, all three) pass parity,
+native-consumption, zero-copied-bytes and cleanup checks.
+
+Lifecycle tests cover atomic replacement with failed-replacement preservation,
+resource identifier reuse/stale generations, shared model-owned buffers across
+multiple contexts, in-flight busy rejection with concurrent reads, context
+shutdown with bound/paged state, callback/release failure cleanup and retry,
+raw native cancellation after demand binding (`Cancelled` release/retry), and
+repeated all-three sessions with zero leaks. Real-model evidence: preserved
+Qwen2.5-1.5B dense+paged (`0.000000000` four cases) and new
+DeepSeek-Coder-V2-Lite dense+dynamic-experts (`0.000000000`, dense consume 2,
+expert consume 1290, 52 windows, zero copied bytes, independent corruption
+diffs `1.831229687` / `15.349809647`). Real all-three remains blocked because
+the only local real MoE model (`deepseek2`) uses MLA, which current validated
+paged-KV scope rejects explicitly; no model was downloaded and the
+deterministic Qwen2MoE fixture is not represented as a real-model result.
+
+See [`docs/R11_9_CPU_COMPLETION.md`](docs/R11_9_CPU_COMPLETION.md),
+[`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) and
+[`docs/evidence/R11_9_CPU_COMPLETION/`](docs/evidence/R11_9_CPU_COMPLETION/).
+
+## Controlled residency validation
 ## Controlled residency validation
 
 `forge_core::residency_experiment` provides an isolated Linux validation
@@ -323,6 +356,12 @@ and invalidation assumptions.
 - [`docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
   — read-only RAMforge adapter contract for dense, expert and paged-KV unified
   streaming.
+- [`docs/R11_9_CPU_COMPLETION.md`](docs/R11_9_CPU_COMPLETION.md) — R11.9 complete
+  CPU architecture, seven-combination matrix, all-three fixture, lifecycle
+  guarantees, real-model limits, benchmarks and CUDA-remaining boundary.
+- [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
+  modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
+  callback resources) and lifecycle.
 - [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md) —
   tracked native patch series, manifest, verification and upgrade/porting rules.
 - [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)
@@ -334,7 +373,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -346,11 +385,16 @@ and invalidation assumptions.
   explicit synchronous native sequence-state copy/repack bridge, the R11.7
   native CPU external paged-KV execution path (direct external-block attention
   through per-sequence block tables; no internal contiguous KV allocation/copy
-  in paged mode; CPU llama/qwen2 F32/F16/BF16 scope), and the R11.8 unified
-  CPU streaming execution contract (model-owned external host buffers for
-  dynamic routed experts and dense matrices with direct native consumption,
+  in paged mode; CPU llama/qwen2/qwen2moe F32/F16/BF16 scope), the R11.8
+  unified CPU streaming execution contract (model-owned external host buffers
+  for dynamic routed experts and dense matrices with direct native consumption,
   `copied_bytes = 0`, unified observations over expert/dense/paged-KV
-  resources, callback rollback/cleanup and generation/busy enforcement).
+  resources, callback rollback/cleanup and generation/busy enforcement), and
+  R11.9 complete CPU streaming execution (all seven combinations and
+  simultaneous dense+expert+paged-KV deterministic Qwen2MoE validation, real
+  DeepSeek dense+dynamic-experts validation, lifecycle/cancellation hardening;
+  real all-three blocked only by absence of a local standard-attention MoE
+  model / MLA paged limitation).
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
   observation, scheduler trace and expert-routing observation. Recorded
@@ -371,12 +415,13 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **477 passed, 0 failed, 40 ignored**; ignored tests are explicit
+  **492 passed, 0 failed, 41 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` and
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass.
-- Deterministic fixtures execute real validation by default: four committed
-  synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`) and 28
+- Deterministic fixtures execute real validation by default: five committed
+  synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
+  R11.9 `tiny-qwen2moe.gguf`) and 28
   structural/malformed GGUF fixtures
   (`crates/forge-core/tests/fixtures/gguf/structural/`); missing prerequisites
   are reported explicitly and never pass silently.
@@ -387,8 +432,10 @@ and invalidation assumptions.
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
 - Remaining deferred work is recorded honestly in the roadmap: no GPU/VRAM
   expert or dense streaming tier, no GPU/CUDA paged execution or device/
-  quantized KV tier, no async completion/overlap scheduler or all-three
-  single-model validation (paged-KV and expert-demand model scopes are
-  disjoint in the validated set), no generic backend-neutral staging
-  abstraction yet (FC-5), no async/multi-backend scheduler (FC-7+), and no
-  release tag/published crates.
+  quantized KV tier, no async completion/overlap scheduler, and no real-model
+  all-three validation (only local real MoE uses MLA rejected by validated
+  paged-KV scope; deterministic `tiny-qwen2moe.gguf` covers all three and real
+  dense+paged Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are
+  validated separately), no generic backend-neutral staging abstraction yet
+  (FC-5), no async/multi-backend scheduler (FC-7+), and no release tag/published
+  crates.

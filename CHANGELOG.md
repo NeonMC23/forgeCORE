@@ -5,6 +5,51 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R11.9 complete CPU unified streaming execution (2026-12-17)
+
+### Added
+
+- Native patch `0008-paged-kv-qwen2moe.patch` (manifest updated to eight
+  ordered patches) extending validated CPU external paged-KV eligibility to
+  standard-attention `qwen2moe` while preserving MLA/SWA/PLE/multi-position/
+  homogeneity/format/CPU rejections.
+- Deterministic `tiny-qwen2moe.gguf` fixture (`scripts/make-tiny-gguf.py
+  --qwen2moe`) and R11.9 combination/lifecycle test suite
+  `crates/forge-core/tests/r11_9_cpu_completion.rs` (14 tests) plus
+  `crates/forge-core/tests/r11_9_native_cancel.rs` raw cancellation test.
+- Seven-combination CPU validation (dense, experts, paged KV, dense+experts,
+  dense+paged, experts+paged, dense+experts+paged) with prompt + two
+  autoregressive steps, native consumption counters, parity, zero copied bytes
+  and cleanup. All-three fixture validation covers F32/no-flash, F16/flash and
+  BF16/no-flash; independent dense/expert/KV zeroing diffs are
+  `0.011239100` / `0.000008058` / `0.020414352`.
+- Real-model dense + dynamic-experts validation on
+  DeepSeek-Coder-V2-Lite-Instruct Q4_K_M (parity `0.000000000`, dense consume
+  2, expert consume 1290, 52 windows, copied 0, independent zeroing diffs
+  `1.831229687` / `15.349809647`); preserved real Qwen2.5-1.5B dense+paged
+  validation.
+- Lifecycle/concurrency tests: atomic replacement/failed replacement, resource
+  ID reuse/stale generations, shared model-owned resources across contexts,
+  in-flight busy rejection and concurrent reads, context shutdown with bound/
+  paged state, callback/release failure cleanup/retry, cancellation cleanup/
+  retry, repeated all-three sessions without leaks.
+- Extended `streaming_native_bench` with all-three Qwen2MoE decode-next vs
+  contiguous baseline, observation-query overhead, replacement bind and
+  lifecycle metrics; R11.9 evidence under
+  `docs/evidence/R11_9_CPU_COMPLETION/`.
+- Documentation: new `docs/R11_9_CPU_COMPLETION.md`,
+  `docs/EXPERT_PLACEMENT.md`; updated streaming/paged/expert/API/integration/
+  project-state/verification/native-maintenance/roadmap/readme docs.
+
+### Validation / limitations
+
+- All existing R11.4/R11.6/R11.7/R11.8 regressions remain green; CPU only.
+- Real all-three remains blocked by local model set (only real MoE,
+  DeepSeek-Coder-V2-Lite, uses MLA rejected by validated paged-KV scope; no
+  model downloads). Real dense+paged Qwen and real dense+experts DeepSeek are
+  validated; all-three proof is deterministic Qwen2MoE and not represented as
+  a real-model result.
+
 ## Unreleased — R11.8 unified native streaming execution (2026-12-17)
 
 ### Added

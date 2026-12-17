@@ -1,6 +1,6 @@
-# Unified native streaming execution (R11.8)
+# Unified native streaming execution (R11.8/R11.9)
 
-Status: **current reference** (R11.8, 2026-12-17). Native pin remains
+Status: **current reference** (R11.8, extended by R11.9 on 2026-12-17). Native pin remains
 `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; all native changes are
 in the ordered patch series plus machine-readable manifest under `patches/`
 (see [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)).
@@ -23,6 +23,13 @@ resources consumed by native inference:
   explicitly as unsupported; no GPU/CUDA/VRAM streaming, device transfer,
   asynchronous completion tokens or overlap/fence guarantees are implemented
   or claimed.
+- R11.9 extends paged-KV eligibility (patch `0008`) to standard-attention
+  `qwen2moe` models and adds the deterministic all-three
+  `tiny-qwen2moe.gguf` fixture where dense external matrices, dynamic
+  external routed experts and external paged KV are consumed together in one
+  native context/session. Real dense+dynamic-experts is additionally validated
+  on DeepSeek-Coder-V2-Lite. Details and matrix:
+  [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md).
 - Dense external buffers are supported for CPU-placed, host-buffer-backed,
   contiguous, unrepacked (`tensor->extra == nullptr`), rank-2 model matrices
   named `blk.N.*.weight` or `output.weight`. `token_embd.weight` (consumed by
@@ -36,36 +43,43 @@ resources consumed by native inference:
   The callback callback-scoped mutation path is authorized only for the sole
   active and in-flight context; other contexts/layouts return typed busy or
   layout errors atomically.
-- Paged KV preserves the validated R11.7 scope: CPU-only `llama`/`qwen2`
-  standard-attention models, homogeneous geometry, F32/F16/BF16 external host
-  blocks (equal K/V format in the safe Rust API), multi-sequence tables,
-  shared-prefix/COW, partial blocks, truncation, generations and busy/release
-  lifecycle. GPU/device KV, quantized KV and unsupported architectures remain
-  explicit non-claims.
+- Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
+  `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
+  F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),
+  multi-sequence tables, shared-prefix/COW, partial blocks, truncation,
+  generations and busy/release lifecycle. GPU/device KV, quantized KV, MLA and
+  other unsupported architectures remain explicit non-claims.
 
-A single locally available model cannot exercise all three categories at once:
-native paged-KV execution supports dense `llama`/`qwen2` models, while dynamic
-expert demand requires a MoE model. This is an honest architecture scope
-limitation, not a silent fallback. The contract/tests validate the
-architecture-permitted combinations:
+R11.9 validates **all seven CPU resource combinations** deterministically on
+`tiny-qwen2moe.gguf` (Qwen2MoE 2-layer fixture), including **all three
+categories simultaneously** through genuine native `MUL_MAT`, `MUL_MAT_ID` and
+paged-attention operations. Real-model evidence remains architecture-limited:
 
 - **Real dense + real paged KV:** Qwen2.5-1.5B-Instruct Q4_0, layer matrix
   `blk.0.attn_q.weight` bound externally with external paged blocks, four
   flash/no-flash × F16/F32 cases, prompt/next logits max abs diff
   `0.000000000`;
-- **Real dynamic experts:** DeepSeek-Coder-V2-Lite-Instruct Q4_K_M (MoE),
-  selected routed slices dynamically registered/bound per layer in the demand
-  callback and released in the release callback, prompt/next logits max abs
-  diff `0.000000000`; zeroing the first MoE layer's external slices changed
-  logits by `15.349809647`;
-- **Combined expert + dense:** deterministic `tiny-dsv4.gguf` MoE fixture,
-  parity `0.0` with both categories' native consume counters positive;
-- **Combined dense + paged KV:** deterministic `tiny-llama.gguf` fixture plus
-  the real Qwen2.5-1.5B validation above;
+- **Real dense + dynamic experts:** DeepSeek-Coder-V2-Lite-Instruct Q4_K_M,
+  external dense layer matrix `blk.1.attn_q.weight` plus callback-scoped
+  dynamic routed-expert slices, prompt/next logits max abs diff
+  `0.000000000`, dense consume 2, expert consume 1290, 52 windows, copied 0;
+  independent dense/expert zeroing changed logits by `1.831229687` /
+  `15.349809647`;
+- **Real dynamic experts only:** preserved R11.8 DeepSeek evidence, parity
+  `0.000000000`, zeroed first MoE layer diff `15.349809647`;
+- **Deterministic all-three / expert+dense / experts+paged / dense+paged:**
+  `tiny-qwen2moe.gguf`, parity `0.000000000` across F32/no-flash, F16/flash
+  and BF16/no-flash all-three cases; independent dense/expert/KV zeroing diffs
+  `0.011239100` / `0.000008058` / `0.020414352`; zero copied bytes;
 - **Paged KV alone:** R11.7 deterministic and real Qwen2.5-1.5B evidence
-  remains valid and is preserved under `docs/evidence/R11_7_PAGED_KV/`.
+  remains valid under `docs/evidence/R11_7_PAGED_KV/`.
 
-## 2. Native architecture (patch 0007)
+No local real model supports all three categories at once: the only local MoE
+LLM (DeepSeek-Coder-V2-Lite) uses MLA (`kv_lora_rank=512`), which native
+paged-KV execution rejects explicitly; model downloading is out of scope. The
+deterministic Qwen2MoE fixture is not represented as a real-model validation.
+
+## 2. Native architecture (patch 0007 + R11.9 patch 0008)
 
 `patches/0007-streaming-execution-resources.patch` adds to the pinned native
 checkout:
@@ -106,7 +120,10 @@ and consume it; explicit unbind/unregister retires it).
   and binding conflict is checked in both directions.
 - **Paged KV:** `llama_kv_cache` adds per-block atomic read/write counters and
   exposes them through the unified resource query; direct external-block
-  store/attention behavior from R11.7 is unchanged.
+  store/attention behavior from R11.7 is unchanged. R11.9 patch `0008` extends
+  the paged-KV architecture gate in `src/llama-model.cpp` and
+  `src/llama-kv-cache.cpp` to `LLM_ARCH_QWEN2MOE` while retaining all
+  standard-attention, homogeneity, CPU-placement and F32/F16/BF16 checks.
 
 ### 2.3 Validation and synchronization gate
 
@@ -319,6 +336,10 @@ Existing R11.4 behavior and tests are unchanged.
 
 ## 5. Validation evidence
 
+R11.9 matrix/lifecycle/real evidence is documented in
+[`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) with JSON under
+`docs/evidence/R11_9_CPU_COMPLETION/`. R11.8 baseline coverage:
+
 Commands and machine-readable evidence are in
 [`VERIFICATION.md`](VERIFICATION.md) and
 [`evidence/R11_8_STREAMING_EXECUTION/`](evidence/R11_8_STREAMING_EXECUTION/):
@@ -365,10 +386,12 @@ Commands and machine-readable evidence are in
   Repacked/quantized-transformed layouts, embeddings/`GET_ROWS` and 1-D tensors
   reject with `UnsupportedLayout`; they are not silently converted.
 - Paged KV retains all R11.7 model/format/architecture constraints and does not
-  support quantized KV, GPU/device KV or non-`llama`/`qwen2` attention
-  families; expert streaming supports routed MoE tensors with the native
-  `ffn_moe_topk`/`ffn_moe_out` boundary names, not arbitrary architectures.
-- Combined all-three validation on one real model is not possible with the
-  available validated model scope (paged-KV models are dense; domain expert
-  model is MoE). No fabricated claim is made; deterministic combinations and
-  separate real validations are reported honestly.
+  support quantized KV, GPU/device KV, MLA or non-`llama`/`qwen2`/`qwen2moe`
+  attention families; expert streaming supports routed MoE tensors with the
+  native `ffn_moe_topk`/`ffn_moe_out` boundary names, not arbitrary
+  architectures.
+- Combined all-three is validated deterministically on `tiny-qwen2moe.gguf`
+  (R11.9) and all real feasible combinations are validated on Qwen2.5-1.5B
+  (dense+paged) and DeepSeek-Coder-V2-Lite (dense+experts); real all-three is
+  blocked by the absence of a local standard-attention MoE model / MLA paged
+  limitation. No fabricated real-model claim is made.

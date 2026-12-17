@@ -1,12 +1,13 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8/R11.9, 2026-12-17). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
-[`PAGED_KV.md`](PAGED_KV.md) for the R11.7 paged-KV contract and
-[`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) for the R11.8 unified
-streaming execution contract.
+[`PAGED_KV.md`](PAGED_KV.md) for the paged-KV contract,
+[`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) for the unified streaming
+contract and [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) for the
+complete CPU combination matrix and evidence.
 
 ## 1. Pin and source-of-truth layout
 
@@ -14,7 +15,7 @@ streaming execution contract.
 - Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0007-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0008-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -36,6 +37,7 @@ with ordered subsystem patches:
 | 5 | `0005-llama-public-api-contracts.patch` | Public C ABI declarations/structs for the above contracts |
 | 6 | `0006-paged-kv-native-execution.patch` | R11.7 opt-in external paged-KV registry, per-sequence block tables, direct paged K/V store + attention custom ops, metadata-only KV cache, C ABI |
 | 7 | `0007-streaming-execution-resources.patch` | R11.8 model-scoped external expert/dense resource registry, direct CPU `MUL_MAT`/`MUL_MAT_ID` pointer consumption, callback-scoped expert gate, dense layout validation, unified streaming C ABI and per-block paged-KV read/write counters |
+| 8 | `0008-paged-kv-qwen2moe.patch` | R11.9 extend validated CPU external paged-KV architecture eligibility to standard-attention `qwen2moe` (keeps MLA/SWA/PLE/multi-position/format/homogeneity rejections) |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -129,6 +131,19 @@ bindings/layout probes are in `crates/forge-sys`; safe API is in
   safe API is in `crates/forge-core/src/streaming.rs` and
   `context/streaming.rs`.
 
+### R11.9 paged-KV Qwen2MoE eligibility (patch 0008)
+
+Patch `0008-paged-kv-qwen2moe.patch` changes only the architecture gates in
+`src/llama-model.cpp` (`llama_model::create_memory`) and
+`src/llama-kv-cache.cpp` (`llama_kv_cache` constructor) from `llama`/`qwen2`
+to `llama`/`qwen2`/`qwen2moe`. All existing paged checks remain: CPU
+layer/output placement, homogeneous non-zero GQA geometry, no SWA/MLA/PLE/
+multi-position embeddings, F32/F16/BF16 KV only, no ALiBi/soft-cap. Qwen2MoE's
+generic `build_attn_inp_kv`/`build_attn` path emits the same direct external
+K/V store and paged-attention custom ops, while its routed MoE graph uses the
+existing R11.8 external expert/dense overrides. This enables the deterministic
+`tiny-qwen2moe.gguf` all-three fixture; no upstream pin or GPU path changed.
+
 ## 4. Reproducing the native build
 
 ```sh
@@ -177,13 +192,15 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
    - port behavior into the new upstream structure rather than replacing
      upstream files wholesale;
    - preserve R11.7 external-block/no-internal-cache guarantees, R11.8
-     direct external dense/expert pointer consumption with zero hidden copies
-     and the explicit unsupported-feature rejections;
+     direct external dense/expert pointer consumption with zero hidden copies,
+     R11.9 standard-attention `qwen2moe` paged eligibility and the explicit
+     unsupported-feature rejections;
    - refresh each patch diff and manifest hashes.
 4. Rebuild `forge-sys` (its build script compiles a C ABI probe against the
    actual headers and fails on layout/symbol drift).
 5. Validate native integrity with a fresh `setup-native.sh` and
-   `verify-series`, then run the full CPU/R11.7/expert/residency suites,
+   `verify-series`, then run the full CPU/R11.4/R11.6/R11.7/R11.8/R11.9/
+   expert/residency suites,
    optional real-model validation, benchmarks, MSRV, docs and CI.
 6. Record the pin bump and conflict-porting decisions in `CHANGELOG.md` and the
    verification evidence. Do not claim unchanged upstream behavior where the
@@ -196,10 +213,10 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
 - Keep upstream layering: public C API (`include/llama.h`) + `src/llama-context.cpp`
   wrappers; model/cache logic in `src/`; generic GGML hooks in `ggml/`.
 - Preserve existing contracts: R11.2 residency/lifetime, R11.3/R11.4 expert
-  boundary and concurrency guarantees, R11.6 copy bridge, R11.7 native paged
-  execution, and R11.8 unified streaming resources/observations. If an upstream
-  API forces a contract change, bump the native contract version and document
-  the breaking change.
+  boundary and concurrency guarantees, R11.6 copy bridge, R11.7/R11.9 native
+  paged execution and R11.8 unified streaming resources/observations. If an
+  upstream API forces a contract change, bump the native contract version and
+  document the breaking change.
 - Never add hidden fallback from paged to contiguous attention; keep explicit
   status/error returns (`LLAMA_PAGED_KV_*`).
 - For unsupported CPU SIMD/architecture paths, keep the documented scalar/ggml
@@ -212,6 +229,8 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
 sh scripts/verify-native-pin.sh
 sh scripts/verify.sh
 cargo test -p forge-core --test streaming_execution --locked
+cargo test -p forge-core --test r11_9_cpu_completion --locked
+cargo test -p forge-core --test r11_9_native_cancel --locked
 FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
   cargo test -p forge-core --test paged_kv_native_real --locked -- --ignored --nocapture
 FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \

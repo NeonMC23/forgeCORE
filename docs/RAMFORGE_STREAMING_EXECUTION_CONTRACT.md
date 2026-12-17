@@ -1,8 +1,9 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, 2026-12-17). This document defines the
-provider-neutral adapter boundary RAMforge may consume for unified CPU native
-streaming execution. No RAMforge file was modified while producing R11.8;
+Status: **current contract** (R11.8, extended by R11.9 on 2026-12-17). This
+document defines the provider-neutral adapter boundary RAMforge may consume
+for unified CPU native streaming execution. No RAMforge file was modified
+while producing R11.8/R11.9;
 RAMforge owns budgets, placement/eviction/scheduling policy, async demand
 planning and cache managers. ForgeCORE owns validation, native lifetime and
 synchronization gates, direct host-buffer consumption and truthful
@@ -20,10 +21,11 @@ observations. Implementation details: [`STREAMING_EXECUTION.md`](STREAMING_EXECU
   registration/binding/generation enforcement, callback-scoped expert
   authorization, native busy/quiescence enforcement, direct native CPU
   consumption and unified resource/state observations.
-- **Pinned llama.cpp/ggml (patched series through patch 0007):** performs CPU
+- **Pinned llama.cpp/ggml (patched series through patch 0008):** performs CPU
   `MUL_MAT` over external dense host pointers, CPU `MUL_MAT_ID` over bound
   routed-expert slots, and R11.7 direct paged attention over external host K/V
-  blocks; no hidden weight copy or contiguous KV allocation occurs on these
+  blocks; patch 0008 extends paged-KV eligibility to standard-attention
+  Qwen2MoE. No hidden weight copy or contiguous KV allocation occurs on these
   validated paths.
 - **Dependency direction is fixed:** `RAMforge → forge-core → forge-sys →
   native`. RAMforge must not call `forge-sys` or llama.cpp/ggml FFI directly.
@@ -46,9 +48,10 @@ observations. Implementation details: [`STREAMING_EXECUTION.md`](STREAMING_EXECU
 - Expert external resources require a CPU MoE model with bindable routed
   `*_exps` tensors; callback-scoped binding is authorized only when the
   calling context is the sole active and sole in-flight context.
-- Paged KV retains the R11.7 requirements (CPU `llama`/`qwen2` standard
-  attention, homogeneous geometry, F32/F16/BF16 host blocks, equal safe-API
-  K/V format; see [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)).
+- Paged KV retains the R11.7 requirements extended by R11.9 to standard
+  non-MLA `llama`/`qwen2`/`qwen2moe` attention, homogeneous geometry,
+  F32/F16/BF16 host blocks, equal safe-API K/V format; see
+  [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md).
 
 ## 3. Adapter flows
 
@@ -133,15 +136,20 @@ observations. Implementation details: [`STREAMING_EXECUTION.md`](STREAMING_EXECU
    binding generation, execution generation, in-flight/synchronized state,
    active expert windows and `total_copy_bytes = 0`.
 3. Dense external buffers and paged KV blocks may be used together on a
-   supported dense model (validated on real Qwen2.5-1.5B Q4_0; four
-   flash/no-flash × F16/F32 cases matched contiguous logits bitwise with both
-   counters positive). Dynamic expert streaming plus dense external buffers may
-   be used together on a supported MoE model (validated deterministically on
-   `tiny-dsv4.gguf`, and dynamic experts validated on real
-   DeepSeek-Coder-V2-Lite). No single validated model supports all three at
-   once because paged-KV execution is restricted to dense `llama`/`qwen2`
-   attention while native expert demand is a MoE boundary; the adapter must
-   not claim a combined all-three model path outside that scope.
+   supported model (validated deterministically on `tiny-qwen2moe.gguf` and
+   real Qwen2.5-1.5B Q4_0; four flash/no-flash × F16/F32 cases matched
+   contiguous logits bitwise with both counters positive). Dynamic expert
+   streaming plus dense external buffers may be used together (validated
+   deterministically on `tiny-qwen2moe.gguf` and real DeepSeek-Coder-V2-Lite
+   Q4_K_M with parity `0.0`, dense consume 2, expert consume 1290, copied 0).
+   All three categories simultaneously are validated deterministically on
+   `tiny-qwen2moe.gguf` (F32/no-flash, F16/flash, BF16/no-flash parity `0.0`;
+   dense/expert/paged native counters positive; copied 0; independent zeroing
+   diffs `0.011239100`/`0.000008058`/`0.020414352`). No local real model
+   supports all three at once: validated paged-KV requires standard non-MLA
+   attention while the local real MoE DeepSeek-Coder-V2-Lite uses MLA
+   (`kv_lora_rank=512`); downloading models is out of scope. Adapters must not
+   claim a real all-three validation outside that scope.
 
 ## 4. Error mapping and lifecycle guarantees
 
@@ -170,7 +178,12 @@ Native safety invariants enforced at the FFI boundary:
   model-owned buffers valid; model drop frees native state before store drop.
 - Validation failures are atomic; native bind map updates and Rust callback
   resource rollback prevent partial bindings after allocation errors, handler
-  errors or panics.
+  errors or panics. R11.9 lifecycle tests cover failed replacement preserving
+  the old binding, resource-id reuse with new generations, multiple contexts
+  sharing a model-owned buffer with in-flight busy rejection and concurrent
+  reads, context shutdown with active bindings/paged state, release-callback
+  failure cleanup, raw native cancellation cleanup/retry, and repeated
+  all-three sessions with zero leaks.
 
 ## 5. Evidence and verification commands
 
@@ -178,6 +191,8 @@ Deterministic CPU tests (default workspace suite):
 
 ```sh
 cargo test -p forge-core --test streaming_execution --locked
+cargo test -p forge-core --test r11_9_cpu_completion --locked
+cargo test -p forge-core --test r11_9_native_cancel --locked
 cargo test -p forge-core --test public_api_contract --locked
 cargo test -p forge-core --test expert_boundary --locked
 cargo test -p forge-core --test expert_boundary_cancel --locked
@@ -193,6 +208,8 @@ FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
   cargo test -p forge-core --test streaming_native_real --locked -- --ignored --nocapture
 FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf \
   cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
+# dense + dynamic experts real-model test in the same binary; evidence env:
+# FORGE_STREAMING_DENSE_EXPERT_EVIDENCE_OUT=...
 FORGE_PAGED_KV_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
   cargo test -p forge-core --test paged_kv_native_real --locked -- --ignored --nocapture
 ```
@@ -206,9 +223,16 @@ Machine-readable evidence:
   proof);
 - `docs/evidence/R11_8_STREAMING_EXECUTION/real_deepseek_coder_v2_lite_dynamic_experts.json`
   (dynamic expert parity, 1290 native consumptions, corruption proof);
-- R11.7 paged evidence remains under `docs/evidence/R11_7_PAGED_KV/`.
+- R11.7 paged evidence remains under `docs/evidence/R11_7_PAGED_KV/`;
+- R11.9:
+  `docs/evidence/R11_9_CPU_COMPLETION/streaming_native_benchmark.json`
+  (all-three deterministic Qwen2MoE, observations/lifecycle/replacement) and
+  `docs/evidence/R11_9_CPU_COMPLETION/real_deepseek_coder_v2_lite_dense_experts.json`.
 
 Honest limitations: CPU only; no GPU/CUDA/device tier; no async completion/
-overlap/prefetch/eviction policy in forgeCORE; no all-three single-model
-validation with available validated model scopes; exact supported tensor/model
-scopes and rejection rules are listed in [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).
+overlap/prefetch/eviction policy in forgeCORE; real all-three single-model
+validation remains unavailable because no local standard-attention MoE model
+exists and DeepSeek-Coder-V2-Lite uses MLA rejected by current paged-KV scope;
+exact supported tensor/model scopes, deterministic all-three evidence and MLA
+work required are in [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) and
+[`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).

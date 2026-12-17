@@ -1,12 +1,15 @@
 # Expert boundary and static MoE placement
 
-Status: **current reference** (R11.3, updated R11.8 on 2026-12-17). Native
+Status: **current reference** (R11.3, updated R11.8/R11.9 on 2026-12-17). Native
 revision pin is unchanged (`v0.5.0`,
 `7fe450e19305b828c199d602c23a8337aaa1f03b`); the extensions live in the
 tracked native patch series (`patches/` + `patches/native-manifest.json`; see
 [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)). R11.4 static
 host-slab APIs remain; R11.8 adds callback-scoped external expert streaming via
-`StreamingExpertHandler`/`StreamingExecution` ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)).
+`StreamingExpertHandler`/`StreamingExecution` ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
+and R11.9 validates dense+dynamic-experts on real DeepSeek-Coder-V2-Lite and
+all-three resources on deterministic `tiny-qwen2moe.gguf`
+([`EXPERT_PLACEMENT.md`](EXPERT_PLACEMENT.md), [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md)).
 
 ## Purpose
 
@@ -166,10 +169,13 @@ generation, effective placement (`HostBoundSlab`) and consume count.
   or mapping state. R11.8 external expert buffers are model-owned aligned host
   allocations consumed directly; they are likewise separate from RAMforge
   budgets and reported as `placement = ExternalHost`, `copied_bytes = 0`.
-- R11.8 dynamic streaming requires CPU placement, bindable routed `*_exps`
-  tensors and the native `ffn_moe_topk`/`ffn_moe_out` boundary nodes; shared
-  experts are not externally bindable. Paged-KV execution supports dense
-  `llama`/`qwen2` models only, so combined all-three validation is not claimed.
+- R11.8/R11.9 dynamic streaming requires CPU placement, bindable routed
+  `*_exps` tensors and the native `ffn_moe_topk`/`ffn_moe_out` boundary nodes;
+  shared experts are not externally bindable. R11.9 deterministic
+  `tiny-qwen2moe.gguf` exercises experts together with dense external buffers
+  and paged KV; real dense+experts is validated on DeepSeek-Coder-V2-Lite.
+  Real all-three remains blocked by the absence of a local standard-attention
+  MoE model (DeepSeek uses MLA rejected by paged-KV scope).
 - Runtime CUDA hardware validation could not be run in this environment
   because CUDA runtime libraries were unavailable.
 
@@ -207,4 +213,7 @@ FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.ggu
 ```
 
 Evidence for both deterministic and real R11.8 expert streaming is under
-`docs/evidence/R11_8_STREAMING_EXECUTION/`.
+`docs/evidence/R11_8_STREAMING_EXECUTION/`. R11.9 dense+dynamic-experts real
+evidence and deterministic all-three matrix are under
+`docs/evidence/R11_9_CPU_COMPLETION/` and
+[`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md).

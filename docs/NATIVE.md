@@ -133,6 +133,11 @@ The tracked series adds several narrow capabilities:
   dense layout/alignment validation, unified resource/state observations and
   per-block paged-KV read/write counters. R11.4 host-slab and R11.7/R11.6
   paged-KV APIs are preserved. See [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).
+- R11.9 complete CPU streaming (patch 0008): paged-KV eligibility extended to
+  standard-attention `qwen2moe` (no MLA/SWA/PLE/multi-position), enabling
+  deterministic all-three execution on `tiny-qwen2moe.gguf`; real dense+experts
+  validation on DeepSeek-Coder-V2-Lite and full seven-combination lifecycle
+  matrix. See [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md).
 - Build-time ABI verification: `forge-sys/build.rs` requires the pinned
   headers unconditionally, checks every bound `llama_*`/`ggml_*` declaration
   against those headers, compiles a small C probe against the actual headers,
@@ -337,6 +342,7 @@ integration tests (no environment variables required):
 | `tiny-tok.gguf` | `FORGE_TEST_MODEL_TOK` | SPM tokenizer fixture (vocab 269, `<0xXX>` byte pieces, BOS+EOS) |
 | `tiny-bpe.gguf` | `FORGE_TEST_MODEL_BPE` | GPT-2-style BPE fixture (vocab 11, explicit merge ranks) |
 | `tiny-dsv4.gguf` | `FORGE_TEST_MODEL_DSV4` | Minimal `deepseek4` KV-cache architecture fixture |
+| `tiny-qwen2moe.gguf` | `FORGE_TEST_MODEL_QWEN2MOE` | Minimal standard-attention Qwen2MoE fixture (2 layers, 4 routed experts / 2 used, shared expert) for R11.9 dense+expert+paged-KV matrix |
 
 An explicit `FORGE_TEST_MODEL*` variable overrides the committed fixture. The
 files are padded to a 4096-byte boundary so page-sampling tests see a

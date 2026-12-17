@@ -69,6 +69,8 @@ cargo test -p forge-core --test expert_boundary_ffi_safety --locked
 cargo test -p forge-core --test paged_kv --locked
 cargo test -p forge-core --test paged_kv_execution --locked
 cargo test -p forge-core --test streaming_execution --locked
+cargo test -p forge-core --test r11_9_cpu_completion --locked
+cargo test -p forge-core --test r11_9_native_cancel --locked
 cargo test -p forge-core --test public_api_contract --locked
 
 # Opt-in real-model paged-KV validation (requires a local standard-attention
@@ -80,13 +82,14 @@ FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
 FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
   cargo test -p forge-core --test paged_kv_real --locked -- --ignored --nocapture
 
-# Opt-in real-model R11.8 dense+paged and dynamic-expert streaming validation
+# Opt-in real-model R11.8/R11.9 dense+paged and dense+dynamic-expert validation
 FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
   cargo test -p forge-core --test streaming_native_real --locked -- --ignored --nocapture
 FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf \
   cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
+# optional evidence output: FORGE_STREAMING_DENSE_EXPERT_EVIDENCE_OUT=/path.json
 
-# Reproducible JSON microbenchmarks: R11.8 streaming, R11.7 native paged and R11.6 bridge
+# Reproducible JSON microbenchmarks: R11.9 streaming, R11.7 native paged and R11.6 bridge
 cargo run --quiet -p forge-core --example streaming_native_bench --locked
 cargo run --quiet -p forge-core --example paged_kv_native_bench --locked
 cargo run --quiet -p forge-core --example paged_kv_bench --locked
@@ -130,12 +133,14 @@ cargo run --quiet -p forge-core --example devices --locked
      `paged_kv_native_real` (R11.7 native external paged execution across
      flash/no-flash F32/F16) and `paged_kv_real` (R11.6 explicit copy/repack
      bridge preservation).
-   - R11.8 streaming real-model validation:
+   - R11.8/R11.9 streaming real-model validation:
      `FORGE_STREAMING_NATIVE_MODEL=<dense GGUF>` (falls back to
      `FORGE_PAGED_KV_NATIVE_MODEL`/`FORGE_PAGED_KV_MODEL`) for
      `streaming_native_real` (dense external buffer + combined dense/paged),
      and `FORGE_STREAMING_EXPERT_MODEL=<MoE GGUF>` for
-     `streaming_expert_native_real` (callback dynamic expert binding).
+     `streaming_expert_native_real` (callback dynamic expert binding and
+     R11.9 dense+dynamic-experts; optional
+     `FORGE_STREAMING_DENSE_EXPERT_EVIDENCE_OUT` writes evidence JSON).
 
    Run them explicitly with `cargo test ... -- --ignored`. If the required
    environment variable is missing, the test fails with a clear prerequisite
@@ -166,11 +171,14 @@ requested.
 ### Committed model fixtures
 
 Location: `crates/forge-core/tests/fixtures/gguf/`:
-`tiny-llama.gguf`, `tiny-tok.gguf`, `tiny-bpe.gguf`, `tiny-dsv4.gguf`, with
-SHA-256 manifest `SHA256SUMS`. They are synthetic, legally redistributable
-MIT-licensed test data (see `docs/LICENSING.md`), generated with fixed seeds
-and padded with trailing zero bytes to a 4096-byte boundary so native page
-sampling sees page-aligned mapping ranges.
+`tiny-llama.gguf`, `tiny-tok.gguf`, `tiny-bpe.gguf`, `tiny-dsv4.gguf`,
+`tiny-qwen2moe.gguf`, with SHA-256 manifest `SHA256SUMS`. They are synthetic,
+legally redistributable MIT-licensed test data (see `docs/LICENSING.md`),
+generated with fixed seeds and padded with trailing zero bytes to a 4096-byte
+boundary so native page sampling sees page-aligned mapping ranges.
+`tiny-qwen2moe.gguf` (`FORGE_TEST_MODEL_QWEN2MOE`) is the R11.9 deterministic
+Qwen2MoE fixture (2 layers, 4 routed experts / 2 used, shared expert) for
+simultaneous dense + dynamic expert + external paged-KV validation.
 
 Regeneration (requires `numpy` and `gguf` installed outside the repo):
 
@@ -319,3 +327,38 @@ Required on a dedicated machine/runner:
   pass. Limitations: CPU only, no GPU/device tier, no async completion, no
   single-model all-three validation because paged-KV and expert-demand model
   scopes are disjoint in the validated set.
+
+
+## R11.9 complete CPU streaming execution verification and evidence
+
+- Default deterministic suite additions: `r11_9_cpu_completion` (14 tests:
+  seven-combination matrix, all-three Qwen2MoE parity with F32/no-flash,
+  F16/flash, BF16/no-flash, independent dense/expert/KV zeroing, atomic
+  replacement, ID reuse/stale handles, shared model resources/multi-context
+  in-flight busy and concurrent reads, context shutdown, callback failure/
+  release failure cleanup, repeated sessions) and `r11_9_native_cancel`
+  (raw native cancellation with `Cancelled` release and retry).
+- Native patch series now has 8 ordered patches (`patches/0001..0008` +
+  manifest); `sh scripts/verify-native-pin.sh` and
+  `python3 scripts/native_patches.py verify-series` clean-replay all eight
+  patches and reproduce 24 changed files; fresh isolated native checkout/build
+  passed. Upstream pin remains `v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`.
+- Real-model validation:
+  - `streaming_native_real` (Qwen2.5-1.5B Q4_0 dense+paged) preserved with
+    four-case parity `0.000000000` and dense/paged counters;
+  - `streaming_expert_native_real` real dense+dynamic-experts on
+    DeepSeek-Coder-V2-Lite Q4_K_M: prompt/next parity `0.000000000`, dense
+    consume 2, expert consume 1290, 52 windows, copied 0; independent dense/
+    expert zeroing diffs `1.831229687` / `15.349809647`;
+  - real all-three remains unavailable: only local MoE model is MLA
+    `deepseek2`, which current validated paged-KV scope rejects explicitly.
+    Deterministic `tiny-qwen2moe.gguf` exercises all three together (not
+    claimed as real-model validation).
+- Evidence: `docs/evidence/R11_9_CPU_COMPLETION/streaming_native_benchmark.json`
+  (includes `unified.all_three_qwen2moe`, observation overhead, replacement
+  and lifecycle timings) and
+  `docs/evidence/R11_9_CPU_COMPLETION/real_deepseek_coder_v2_lite_dense_experts.json`.
+- Full `sh scripts/verify.sh`, strict Clippy, rustdoc `-D warnings`, MSRV
+  1.88, real tests and benchmark reproducibility are run at completion; local
+  workspace result: **492 passed, 0 failed, 41 ignored** (see README for
+  latest verified count).

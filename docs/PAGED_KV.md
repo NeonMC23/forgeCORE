@@ -1,9 +1,11 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7, updated R11.8 on 2026-12-17). Supersedes
-the R11.6 capability blocker while preserving the R11.6 public copy-bridge
-APIs; R11.8 exposes the same external blocks through the unified streaming
-resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)).
+Status: **current reference** (R11.7, updated R11.8/R11.9 on 2026-12-17).
+Supersedes the R11.6 capability blocker while preserving the R11.6 public
+copy-bridge APIs; R11.8 exposes the same external blocks through the unified
+streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
+and R11.9 extends validated architecture eligibility to standard-attention
+Qwen2MoE ([`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md)).
 Native pin remains `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; native
 changes are isolated in the tracked patch series and manifest
 ([`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md),
@@ -20,8 +22,9 @@ remains available separately for migration/checkpoint scenarios.
 
 Validated native scope:
 
-- CPU-only `llama`/`qwen2` standard-attention models with homogeneous
-  geometry and no SWA/MLA/PLE/multi-position/ALiBi/soft-cap extensions;
+- CPU-only `llama`/`qwen2`/`qwen2moe` standard-attention models with
+  homogeneous geometry and no SWA/MLA/PLE/multi-position/ALiBi/soft-cap
+  extensions;
 - host blocks in canonical `[layer][slot][kv_head][head_dim]` layout, F32/F16/
   BF16 equal layout format in the safe Rust API (native accepts separate
   K/V types from the same supported set);
@@ -255,11 +258,26 @@ Evidence is under `docs/evidence/R11_8_STREAMING_EXECUTION/`; R11.7 evidence
 under `docs/evidence/R11_7_PAGED_KV/` remains valid. Paged mutation busy rules
 and R11.6 bridge semantics are unchanged.
 
+## 6c. R11.9 Qwen2MoE paged-KV eligibility
+
+Patch `0008` extends the paged-KV architecture gate in
+`llama_model::create_memory` and `llama_kv_cache` to `LLM_ARCH_QWEN2MOE`
+while retaining every standard-attention/homogeneity/CPU/format check. The
+deterministic `tiny-qwen2moe.gguf` fixture uses Qwen2MoE standard GQA
+attention plus routed/shared MoE FFNs to exercise external dense matrices,
+dynamic external experts and external paged KV blocks simultaneously. Native
+parity on prompt + two autoregressive steps is `0.000000000` for F32/no-flash,
+F16/flash and BF16/no-flash; external KV block swap after prompt changes
+attention logits by `0.020414352`; paged block read/write sums match unified
+state counters; copied bytes are zero. See
+[`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) and
+`docs/evidence/R11_9_CPU_COMPLETION/`.
+
 ## 7. Contract coverage status
 
 | Item | R11.7 status |
 |---|---|
-| P1 native attention consumption of external paged KV | **Achieved** for validated CPU llama/qwen2 standard-attention scope; direct external-block custom store + attention ops, no contiguous cache/repack; bitwise parity on validated F32/F16/BF16 and real Qwen cases. |
+| P1 native attention consumption of external paged KV | **Achieved** for validated CPU llama/qwen2/qwen2moe standard-attention scope; direct external-block custom store + attention ops, no contiguous cache/repack; bitwise parity on validated F32/F16/BF16, real Qwen and deterministic Qwen2MoE all-three cases. |
 | P2 append/read/truncate | **Achieved:** incremental decode writes external blocks dynamically through the bound table; partial final blocks; truncation + table update; stale/generation/capacity failure tests. |
 | P3 sharing/COW/lifecycle | **Achieved:** independent multi-sequence tables, shared prefix refs, explicit COW, immutable rejection, completion/EBUSY gate, refcounted release and double-release rejection. |
 | P4 observation | **Achieved for facts:** execution state reports geometry, registered/active counts, native paged flag and read/write counters; no fabricated VRAM/device residency. |
@@ -271,7 +289,9 @@ and R11.6 bridge semantics are unchanged.
 - CPU paged execution only; GPU/CUDA paged attention, device blocks, async
   completion and cross-device transfer are not implemented or claimed.
 - No quantized KV formats, no hybrid/SWA/MLA/recurrent/DSV4/PLE/MROPE/Alibi/
-  soft-cap models.
+  soft-cap models. DeepSeek-Coder-V2-Lite (`deepseek2`, MLA) remains outside
+  validated paged-KV scope; see [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md)
+  for the exact MLA work required for real all-three validation.
 - Host block management, eviction, prefix deduplication policy, COW decision
   and budgets remain external (RAMforge); forgeCORE validates and executes.
 - No throughput/long-context performance claim; the benchmark is a tiny

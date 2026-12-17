@@ -1,10 +1,11 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, updated R11.8 on 2026-12-17). This
-document defines the paged-KV adapter boundary RAMforge may consume. No
-RAMforge file was modified while producing R11.7/R11.8; RAMforge's manager and
-policies remain RAMforge-owned. R11.8 adds unified resource/state observations
-over the same R11.7 blocks; see
+Status: **current contract** (R11.7, updated R11.8/R11.9 on 2026-12-17).
+This document defines the paged-KV adapter boundary RAMforge may consume. No
+RAMforge file was modified while producing R11.7/R11.8/R11.9; RAMforge's
+manager and policies remain RAMforge-owned. R11.8 adds unified resource/state
+observations over the same R11.7 blocks and R11.9 extends validated
+architecture eligibility to standard-attention Qwen2MoE (patch 0008); see
 [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
 for dense buffers and dynamic expert resources and the combined adapter flow.
 
@@ -20,10 +21,11 @@ for dense buffers and dynamic expert resources and the combined adapter flow.
   exposes unchanged R11.7 blocks through unified
   `streaming_resources`/`streaming_state` observations with per-block native
   read/write counts.
-- **Pinned llama.cpp/ggml (patched series):** performs CPU attention directly
-  against registered external host blocks; it allocates no internal contiguous
-  KV buffers in paged mode and never silently falls back to the contiguous
-  cache.
+- **Pinned llama.cpp/ggml (patched series through patch 0008):** performs CPU
+  attention directly against registered external host blocks for validated
+  `llama`/`qwen2`/`qwen2moe` standard attention; it allocates no internal
+  contiguous KV buffers in paged mode and never silently falls back to the
+  contiguous cache.
 
 Dependency direction remains `RAMforge → forge-core → forge-sys → native`.
 RAMforge must not call `forge-sys`/llama.cpp directly.
@@ -38,11 +40,11 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
   native paged-mode error by itself, but explicit selection is recommended for
   deterministic validation; paged mode works with both enabled and disabled
   flash semantics in the validated CPU path.
-- Supported initial scope: CPU-placed `llama`/`qwen2` standard-attention models
-  with homogeneous geometry/heads/layers, no SWA/MLA/PLE/multi-position/
-  ALiBi/soft-cap, equal paged layout format in `F32`, `F16` or `BF16`, and no
-  quantized KV formats. Unsupported models/KV types fail context creation with
-  an explicit error.
+- Supported scope: CPU-placed `llama`/`qwen2`/`qwen2moe` standard-attention
+  models (R11.9 adds `qwen2moe` via patch 0008) with homogeneous
+  geometry/heads/layers, no SWA/MLA/PLE/multi-position/ALiBi/soft-cap, equal
+  paged layout format in `F32`, `F16` or `BF16`, and no quantized KV formats.
+  Unsupported models/KV types fail context creation with an explicit error.
 - No GPU/CUDA paged execution, async completion, or device KV tier is claimed.
 
 ## 3. Adapter sequence
@@ -143,3 +145,10 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
   `docs/evidence/R11_8_STREAMING_EXECUTION/{streaming_native_benchmark.json,
   real_qwen25_1_5b_dense_paged.json,real_deepseek_coder_v2_lite_dynamic_experts.json}`
   and deterministic `streaming_execution` tests; no RAMforge files modified.
+- R11.9 Qwen2MoE all-three deterministic + lifecycle evidence:
+  `docs/R11_9_CPU_COMPLETION.md`,
+  `docs/evidence/R11_9_CPU_COMPLETION/{streaming_native_benchmark.json,
+  real_deepseek_coder_v2_lite_dense_experts.json}`, `r11_9_cpu_completion` and
+  `r11_9_native_cancel` tests. Real Qwen2.5-1.5B dense+paged evidence remains
+  valid; real all-three remains blocked by no local standard-attention MoE
+  model (DeepSeek uses MLA).

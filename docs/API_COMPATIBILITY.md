@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -101,9 +101,13 @@ lockstep.
   R11.4 host-slab binding and R11.7/R11.6 paged-KV APIs remain available.
   Typed `StreamingError` maps into stable `Error` prefixes (`invalid: `,
   `unsupported: `, `context error: `, `backend error: `). No GPU/VRAM/device
-  streaming, async completion tokens or hidden copies are claimed; see
-  [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) and
-  [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md).
+  streaming, async completion tokens or hidden copies are claimed. R11.9
+  keeps this public API compatible while validating all seven CPU resource
+  combinations and simultaneous dense+expert+paged-KV execution deterministically
+  on `tiny-qwen2moe.gguf` plus real dense+experts on DeepSeek-Coder-V2-Lite;
+  see [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md),
+  [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
+  and [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md).
 - **Paged KV boundary (contract version 1, R11.7):**
   `forge_core::paged_kv::{PagedKvFormat, PagedKvLayout, PagedKvBlockId,
   PagedKvBlockTable, PagedKvBlockMut, PagedKvBlockRef, PagedKvCapabilities,
@@ -119,14 +123,15 @@ lockstep.
   bound per-sequence block table (`native_attention_external_blocks = true`),
   with no contiguous KV allocation/copy during decode. The R11.6 explicit
   synchronous host copy/repack bridge remains available with its original
-  semantics. Supported validated scope: CPU-only `llama`/`qwen2` standard
-  single-attention homogeneous caches, F32/F16/BF16 host blocks, multiple
-  sequences, shared prefix/COW, truncation and lifecycle validation; quantized
-  KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap models and
-  GPU/CUDA paged execution are explicit unsupported/non-claims. See
-  R11.8 exposes paged blocks through the unified `streaming_resources`/
+  semantics. Supported validated scope: CPU-only
+  `llama`/`qwen2`/`qwen2moe` standard single-attention homogeneous caches,
+  F32/F16/BF16 host blocks, multiple sequences, shared prefix/COW, truncation
+  and lifecycle validation; quantized KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/
+  MROPE/Alibi/soft-cap models and GPU/CUDA paged execution are explicit
+  unsupported/non-claims. R11.9 patch 0008 adds `qwen2moe` eligibility. R11.8
+  exposes paged blocks through the unified `streaming_resources`/
   `streaming_state` observation surface with per-block native read/write
-  counters. See `docs/PAGED_KV.md` and
+  counters. See `docs/PAGED_KV.md`, `docs/R11_9_CPU_COMPLETION.md` and
   `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`.
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
@@ -245,5 +250,7 @@ lockstep.
 re-exports, option/error contracts, contract-version constants, model/context
 lifetime basics, buffer facts, expert-boundary and paged-KV type surfaces, and
 the R11.8 streaming surface/version/host-buffer validation using the committed
-deterministic fixtures. It runs in the default CPU test suite and must remain
-green when notification/version changes are made.
+deterministic fixtures. R11.9 adds `r11_9_cpu_completion` (seven combination
+matrix + lifecycle/concurrency) and `r11_9_native_cancel` without changing the
+public surface. They run in the default CPU test suite and must remain green
+when notification/version changes are made.

@@ -1,6 +1,6 @@
 # forgeCORE ecosystem integration assessment
 
-**Date:** 2026-12-16 (updated for R11.8 on 2026-12-17)
+**Date:** 2026-12-16 (updated for R11.8/R11.9 on 2026-12-17)
 **Status:** current assessment (read-only audit of RAMforge and Studio docs; no
 other repository was modified).
 **Companion documents:** [architecture audit](audits/FORGECORE_ARCHITECTURE_AUDIT.md),
@@ -66,7 +66,7 @@ and [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CO
 | Observation/diagnostics | `ContextTraceOptions`/`TraceEvent`, `NodeDispatchOptions`/events/summary, `ExpertRoutingOptions`/observations | Experimental/advanced; diagnostics-only, CPU/pin-specific |
 | Expert boundary (R11.3) | `Model::{expert_info, expert_tensors}`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, expert_boundary_events, expert_lifecycle_state}`, `ExpertDemandHandler` and `expert` types | Advanced contract version 1, CPU host-slab static placement and actual-demand windows; no GPU/VRAM/async/prefetch claim |
 | Paged KV boundary (R11.7, preserving R11.6) | `forge_core::paged_kv` descriptors/table/errors/execution types and `Context::{paged_kv_capabilities, export_paged_kv, import_paged_kv, observe_paged_kv, paged_kv_enabled, paged_kv_configure, paged_kv_register_blocks, paged_kv_unregister_block, paged_kv_set_sequence, paged_kv_remove_sequence, paged_kv_sequence_info, paged_kv_copy_block, paged_kv_execution_state}` plus `ContextOptions::paged_kv` | Advanced contract version 1: native CPU attention directly consumes external host blocks through per-sequence block tables (no contiguous KV allocation/copy/repack in paged mode), with F32/F16/BF16, multi-sequence/prefix/COW/truncation/lifecycle validation; R11.6 synchronous copy/repack bridge retained. CPU only, no quantized KV/device KV/GPU claims (`PAGED_KV.md`, `RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`) |
-| Unified streaming execution (R11.8) | `forge_core::streaming::{StreamingHostBuffer, StreamingError, StreamingResourceKind, StreamingPlacement, StreamingResourceObservation, StreamingBindOutcome, StreamingExecutionState, StreamingExpertHandler, StreamingExecution, STREAMING_CONTRACT_VERSION}` and `Context::{streaming_register_resource, streaming_register_dense_buffer, streaming_register_expert_buffer, streaming_bind_resource, streaming_bind_dense_buffer, streaming_bind_expert_resource, streaming_unbind_resource, streaming_unregister_resource, streaming_resources, streaming_state, streaming_resource_bytes, set_streaming_expert_demand_handler, clear_streaming_expert_demand_handler}` | Advanced contract version 1: unified CPU-only external host-buffer lifecycle for dynamic routed experts, dense unrepacked matrices and R11.7 paged-KV observations; direct native consumption with `copied_bytes = 0`, generation/busy checks, callback rollback/cleanup and honest model-architecture limits. No GPU/VRAM/async claims (`STREAMING_EXECUTION.md`, `RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`) |
+| Unified streaming execution (R11.8/R11.9) | `forge_core::streaming::{StreamingHostBuffer, StreamingError, StreamingResourceKind, StreamingPlacement, StreamingResourceObservation, StreamingBindOutcome, StreamingExecutionState, StreamingExpertHandler, StreamingExecution, STREAMING_CONTRACT_VERSION}` and `Context::{streaming_register_resource, streaming_register_dense_buffer, streaming_register_expert_buffer, streaming_bind_resource, streaming_bind_dense_buffer, streaming_bind_expert_resource, streaming_unbind_resource, streaming_unregister_resource, streaming_resources, streaming_state, streaming_resource_bytes, set_streaming_expert_demand_handler, clear_streaming_expert_demand_handler}` | Advanced contract version 1: unified CPU-only external host-buffer lifecycle for dynamic routed experts, dense unrepacked matrices and R11.7/R11.9 paged-KV observations; direct native consumption with `copied_bytes = 0`, generation/busy checks, callback rollback/cleanup. R11.9 validates all seven CPU combinations and simultaneous dense+expert+paged-KV deterministically on `tiny-qwen2moe.gguf`, plus real dense+experts on DeepSeek-Coder-V2-Lite and preserved real dense+paged on Qwen2.5-1.5B. No GPU/VRAM/async claims (`STREAMING_EXECUTION.md`, `RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`, `R11_9_CPU_COMPLETION.md`) |
 | CUDA staging lifecycle | `Context::{stage_layer_cuda, staged_layer_info, invalidate_graph, evict_layer_cuda, staging_state, stage_layer_pending_cuda, commit_pending_cuda, commit_pending_delta_cuda, discard_pending_cuda, set_staging_pool_limit, set_staging_standby_limit, ...}` and `forge_core::staging` (`Engine`, `StagingBuffer`, direct fd reads, batch H2D) | Experimental/backend-specific; CUDA-driver-specific, requires native patch and recorded GPU validation |
 | GGUF inspection / quant geometry | `forge_core::gguf` (`inspect*`), `QuantFormat`, `block_spec`, `row_bytes`, `tensor_bytes` | Stable strict contract; RAMforge has separate richer parser |
 
@@ -108,10 +108,11 @@ and [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CO
 - Explicit contract versions are `RESIDENCY_CONTRACT_VERSION = 1`,
   `EXPERT_CONTRACT_VERSION = 1`, `PAGED_KV_CONTRACT_VERSION = 1` and
   `STREAMING_CONTRACT_VERSION = 1` (paged covers the R11.6 copy/repack
-  boundary and R11.7 native CPU external paged execution; streaming covers the
-  R11.8 unified external weight/KV lifecycle and observations; native paged
-  capability is truthfully reported by `PagedKvCapabilities`). No general
-  API/backend capability negotiation exists yet.
+  boundary and R11.7/R11.9 native CPU external paged execution including
+  `qwen2moe`; streaming covers the R11.8/R11.9 unified external weight/KV
+  lifecycle and observations; native paged capability is truthfully reported
+  by `PagedKvCapabilities`). No general API/backend capability negotiation
+  exists yet.
 
 ## 6. Required interface discipline for future work
 

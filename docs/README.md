@@ -27,7 +27,9 @@ after each milestone.
 | [`docs/RESIDENCY_VALIDATION.md`](RESIDENCY_VALIDATION.md) | Current reference | Controlled page-residency experiment method and caveats |
 | [`docs/EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md) | Current reference | Static routed-expert host-slab binding, pre-layer actual-demand boundary, and R11.8 callback-scoped dynamic external expert streaming |
 | [`docs/PAGED_KV.md`](PAGED_KV.md) | Current reference | R11.7 native external paged-KV execution, R11.6 copy/repack bridge, R11.8 unified observations, validation and non-claims |
-| [`docs/STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) | Current reference | R11.8 unified CPU streaming execution architecture/API, lifecycle, validation evidence and limitations |
+| [`docs/STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) | Current reference | R11.8/R11.9 unified CPU streaming execution architecture/API, lifecycle, validation evidence and limitations |
+| [`docs/R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) | Current reference | R11.9 complete CPU architecture, seven-combination matrix, all-three Qwen2MoE fixture, lifecycle/cancellation guarantees, benchmarks and real-model limits |
+| [`docs/EXPERT_PLACEMENT.md`](EXPERT_PLACEMENT.md) | Current reference | Expert placement modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external callback resources) and lifecycle |
 | [`docs/NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) | Current reference | Native patch series, manifest, verification, upgrade/conflict/porting procedures |
 | [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md) | Current reference | Read-only RAMforge adapter contract for native paged-KV execution and R11.8 unified observations |
 | [`docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md) | Current reference | Read-only RAMforge adapter contract for R11.8 dense/expert/KV unified streaming lifecycle |
@@ -53,6 +55,7 @@ record instead.
 | [`docs/evidence/R11_6_PAGED_KV/`](evidence/R11_6_PAGED_KV/) | R11.6 paged-KV copy-bridge benchmark and real Qwen2.5-1.5B validation JSON |
 | [`docs/evidence/R11_7_PAGED_KV/`](evidence/R11_7_PAGED_KV/) | R11.7 native paged-KV benchmark and real Qwen2.5-1.5B validation JSON |
 | [`docs/evidence/R11_8_STREAMING_EXECUTION/`](evidence/R11_8_STREAMING_EXECUTION/) | R11.8 unified streaming benchmark and real Qwen2.5-1.5B dense+paged / DeepSeek-Coder-V2-Lite dynamic-expert JSON |
+| [`docs/evidence/R11_9_CPU_COMPLETION/`](evidence/R11_9_CPU_COMPLETION/) | R11.9 all-three Qwen2MoE benchmark and real DeepSeek-Coder-V2-Lite dense+dynamic-experts JSON |
 | [`docs/handoff/`](handoff/README.md) | Imported historical RAMforge V3.0.2 handoff package |
 | [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) | Archived pre-pivot source/tests (not compiled) |
 
