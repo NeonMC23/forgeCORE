@@ -1,0 +1,79 @@
+{
+  "artifact": {
+    "is_symlink": true,
+    "ldd_error": "",
+    "ldd_found_count": 10,
+    "link_dependencies_complete": false,
+    "missing_runtime_libraries": [
+      "libcublas.so.13",
+      "libcublasLt.so.13",
+      "libcudart.so.13"
+    ],
+    "mtime_unix_secs": 1795260449,
+    "mtime_utc": "2026-11-21T11:27:29Z",
+    "needed": [
+      "libc.so.6",
+      "libcublas.so.13",
+      "libcublasLt.so.13",
+      "libcuda.so.1",
+      "libcudart.so.13",
+      "libgcc_s.so.1",
+      "libggml-base.so.0",
+      "libm.so.6",
+      "libstdc++.so.6"
+    ],
+    "path": "/home/neon/Documents/CODE LOCAL/forge/native/build-cuda/bin/libggml-cuda.so",
+    "present": true,
+    "real_path": "/home/neon/Documents/CODE LOCAL/forge/native/build-cuda/bin/libggml-cuda.so.0.25.1",
+    "sha256": "2145d762fb7be3b0cbc8b021ce48cefebfdab332be1d8da5bb1444024b227a8a",
+    "size_bytes": 44704440
+  },
+  "artifact_discovery": {
+    "path": "/home/neon/Documents/CODE LOCAL/forge/native/build-cuda/bin/libggml-cuda.so",
+    "status": "found"
+  },
+  "build_dir": "/home/neon/Documents/CODE LOCAL/forge/native/build-cuda",
+  "command": "verify-load",
+  "detail": "libcudart.so.13: cannot open shared object file: No such file or directory",
+  "exit_code": 4,
+  "missing_runtime_libraries": [
+    "libcudart.so.13"
+  ],
+  "probe": {
+    "backend_devices": [],
+    "error": "libcudart.so.13: cannot open shared object file: No such file or directory",
+    "load_target": "/home/neon/Documents/CODE LOCAL/forge/native/build-cuda/bin/libggml.so",
+    "loaded": false,
+    "missing_libraries": [
+      "libcudart.so.13"
+    ],
+    "stage": "dynamic_load"
+  },
+  "probe_process": {
+    "returncode": 0,
+    "stderr": "",
+    "stdout": "{\"stage\": \"dynamic_load\", \"loaded\": false, \"error\": \"libcudart.so.13: cannot open shared object file: No such file or directory\", \"missing_libraries\": [\"libcudart.so.13\"], \"backend_devices\": [], \"load_target\": \"/home/neon/Documents/CODE LOCAL/forge/native/build-cuda/bin/libggml.so\"}\n"
+  },
+  "schema_version": 1,
+  "source_pin": {
+    "llama_dir": "/home/neon/Documents/CODE LOCAL/forge/native",
+    "manifest_expected_commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "manifest_patch_count": 8,
+    "native_patch_hash_check": {
+      "output": "native-patches: 8 patch hashes verified",
+      "returncode": 0
+    },
+    "native_patch_verify_applied": {
+      "output": "native-patches: applied series verified: all 24 patched files match manifest hashes",
+      "returncode": 0
+    },
+    "root": "/home/neon/Documents/CODE LOCAL/forge/forgeCORE",
+    "src": "/home/neon/Documents/CODE LOCAL/forge/native/src",
+    "src_head": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "src_present": true,
+    "status": "ok"
+  },
+  "stage": "dynamic_load",
+  "status": "load_failed",
+  "timestamp_utc": "2026-12-17T15:43:31Z"
+}
