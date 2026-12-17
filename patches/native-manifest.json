@@ -110,11 +110,22 @@
         "src/llama-model.cpp"
       ],
       "summary": "R11.9 extend validated external CPU paged-KV execution eligibility to standard-attention qwen2moe architectures (homogeneous GQA geometry, no MLA/SWA/PLE/multi-position); dense and dynamic expert streaming remain available on the same model for simultaneous three-resource deterministic validation."
+    },
+    {
+      "order": 9,
+      "path": "patches/0009-cuda-non-owning-external-device-buffer.patch",
+      "sha256": "f66e4aafb0c4873259809c538a0b41993b641f918b306a85e014a3572a3f4345",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/src/ggml-cuda/ggml-cuda.cu"
+      ],
+      "summary": "R12.2 non-owning CUDA device buffer wrapper (`ggml_backend_cuda_buffer_from_device_ptr`) exposed through the CUDA backend registry proc-address table; wraps a caller-owned external device pointer without copying or freeing it."
     }
   ],
   "applied_state": {
     "changed_files": [
       "ggml/include/ggml-cpu.h",
+      "ggml/include/ggml-cuda.h",
       "ggml/include/ggml.h",
       "ggml/src/ggml-backend-meta.cpp",
       "ggml/src/ggml-backend.cpp",
@@ -122,6 +133,7 @@
       "ggml/src/ggml-cpu/ggml-cpu.cpp",
       "ggml/src/ggml-cpu/iqp.cpp",
       "ggml/src/ggml-cpu/repack.cpp",
+      "ggml/src/ggml-cuda/ggml-cuda.cu",
       "ggml/src/ggml.c",
       "include/llama.h",
       "src/llama-context.cpp",
@@ -141,6 +153,7 @@
     ],
     "files_sha256": {
       "ggml/include/ggml-cpu.h": "0c51b7a78469d84c93b2a685d1a101ae77f142cabc997a8bb5e6acd9d9c559a5",
+      "ggml/include/ggml-cuda.h": "074f70e83883498130dd7e7f02d7edf5e25cacc2dd26ea0822ff9c5cc186d209",
       "ggml/include/ggml.h": "a2d3aaa5bebfa82c25813b0e8c617e61be0cefc61020e27f9d4efc8cbe533b51",
       "ggml/src/ggml-backend-meta.cpp": "04227b1e207271996344ee768427cb05f8b8b53755ce84af74b708f599ea2725",
       "ggml/src/ggml-backend.cpp": "016fde8311c22103f11dad9d04ccbd3305573dd31f552a7bde961aeddfb21bc3",
@@ -148,6 +161,7 @@
       "ggml/src/ggml-cpu/ggml-cpu.cpp": "3cdd66b376df4716cfd4dfc682cca71e7897f1d8ea4588399d24d16aa5f0e92a",
       "ggml/src/ggml-cpu/iqp.cpp": "6cd91a64d51c847ec02cbc167c178439c3ec3b708dd8e4ecc2398396753301ee",
       "ggml/src/ggml-cpu/repack.cpp": "d40d26b97e2b5035eb706b6610d787fbf0e855517979a177649c91bd9a9c51c0",
+      "ggml/src/ggml-cuda/ggml-cuda.cu": "a37faf14af90626d7d95fb9eb73740b961c5931373aeffe34c377e5ee49986a7",
       "ggml/src/ggml.c": "3174a85ecf896e6d400c3320bb3857662c9ac1e8930fecf3827bd789f854b74c",
       "include/llama.h": "441d4e012ce6dd5772af48bc63c3a4a973795fa5572783a0febb3295716b7ff6",
       "src/llama-context.cpp": "eb0a2cde317f02f8777cbbe0c01266e23f066a1e41c95722b0870b3b13ece3c9",

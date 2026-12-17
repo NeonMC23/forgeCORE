@@ -1,0 +1,74 @@
+diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
+index 1cd81ee..bd1eb51 100644
+--- a/ggml/include/ggml-cuda.h
++++ b/ggml/include/ggml-cuda.h
+@@ -27,6 +27,14 @@ GGML_BACKEND_API bool ggml_backend_is_cuda(ggml_backend_t backend);
+ // device buffer
+ GGML_BACKEND_API ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device);
+ 
++// Non-owning CUDA device buffer wrapping a caller-owned device pointer. The
++// caller must keep the allocation valid and idle until the returned buffer is
++// freed (the buffer only releases its wrapper context, never the device
++// allocation). Also exposed by the CUDA backend registry as
++// "ggml_backend_cuda_buffer_from_device_ptr".
++GGML_BACKEND_API ggml_backend_buffer_t ggml_backend_cuda_buffer_from_device_ptr(
++        int device, void * dev_ptr, size_t size);
++
+ // conduct allreduce operation between devices
+ GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
+ 
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 27b8350..9790c98 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -726,15 +726,18 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+ struct ggml_backend_cuda_buffer_context {
+     int device;
+     void * dev_ptr = nullptr;
++    bool owns_device_ptr = true;
+     std::string name;
+ 
+-    ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
+-        device(device), dev_ptr(dev_ptr),
++    ggml_backend_cuda_buffer_context(int device, void * dev_ptr, bool owns_device_ptr = true) :
++        device(device), dev_ptr(dev_ptr), owns_device_ptr(owns_device_ptr),
+         name(GGML_CUDA_NAME + std::to_string(device)) {
+     }
+ 
+     ~ggml_backend_cuda_buffer_context() {
+-        CUDA_CHECK(cudaFree(dev_ptr));
++        if (owns_device_ptr) {
++            CUDA_CHECK(cudaFree(dev_ptr));
++        }
+     }
+ };
+ 
+@@ -899,6 +902,18 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
+     return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
+ }
+ 
++ggml_backend_buffer_t ggml_backend_cuda_buffer_from_device_ptr(int device, void * dev_ptr, size_t size) {
++    if (device < 0 || device >= ggml_backend_cuda_get_device_count() || dev_ptr == nullptr || size == 0) {
++        return nullptr;
++    }
++    ggml_backend_buffer_type_t buft = ggml_backend_cuda_buffer_type(device);
++    if (buft == nullptr) {
++        return nullptr;
++    }
++    ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(device, dev_ptr, false);
++    return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
++}
++
+ static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
+     return 128;
+ 
+@@ -5762,6 +5777,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+     if (strcmp(name, "ggml_backend_unregister_host_buffer") == 0) {
+         return (void *)ggml_backend_cuda_unregister_host_buffer;
+     }
++    if (strcmp(name, "ggml_backend_cuda_buffer_from_device_ptr") == 0) {
++        return (void *)ggml_backend_cuda_buffer_from_device_ptr;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_cuda_get_features;
+     }
