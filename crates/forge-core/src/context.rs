@@ -37,6 +37,7 @@ use crate::expert::ExpertObserverState;
 use crate::memory::{Memory, SeqState, State};
 use crate::model::{Model, ModelInner, TensorMappingInfo};
 use crate::residency::ContextLifetimeState;
+use crate::streaming::StreamingObserverState;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
@@ -46,6 +47,7 @@ mod dispatch;
 mod expert;
 mod paged_kv;
 mod staging;
+mod streaming;
 mod trace;
 
 pub use dispatch::{
@@ -409,13 +411,14 @@ pub struct Context {
     model_mappings: BTreeMap<String, TensorMappingInfo>,
     dispatch: Option<Box<DispatchState>>,
     expert_observer: Option<Box<ExpertObserverState>>,
+    streaming_observer: Option<Box<StreamingObserverState>>,
     paged_kv_enabled: bool,
     paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
 }
 
 impl Drop for Context {
     fn drop(&mut self) {
-        if self.expert_observer.is_some() {
+        if self.expert_observer.is_some() || self.streaming_observer.is_some() {
             // SAFETY: the context is exclusively borrowed and no decode is
             // running. Clear the native observer while its Rust state is
             // still alive, then free the native context.
@@ -606,6 +609,7 @@ impl Context {
                     .collect(),
                 dispatch: None,
                 expert_observer: None,
+                streaming_observer: None,
                 paged_kv_enabled: options.paged_kv,
                 paged_kv_state: None,
             })

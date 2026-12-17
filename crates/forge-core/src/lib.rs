@@ -46,6 +46,7 @@ pub mod residency;
 pub mod residency_experiment;
 pub mod runtime;
 pub mod sampler;
+pub mod streaming;
 pub mod tensor;
 pub mod tokenizer;
 
@@ -106,5 +107,10 @@ pub use runtime::{
     soft_max_ext, sqr, sqrt, sub, RopeMode, RopeParams,
 };
 pub use sampler::{SampleConfig, SamplerChain};
+pub use streaming::{
+    StreamingBindOutcome, StreamingError, StreamingExecution, StreamingExecutionState,
+    StreamingExpertHandler, StreamingHostBuffer, StreamingPlacement, StreamingResourceKind,
+    StreamingResourceObservation, STREAMING_CONTRACT_VERSION,
+};
 pub use tensor::{Tensor, MAX_DIMS};
 pub use tokenizer::{DecodeOptions, EncodeOptions, SpecialTokens, TokenAttr, Tokenizer, VocabType};

@@ -48,6 +48,7 @@ pub fn set_log_quiet(quiet: bool) {
 /// Shared ownership of one native model behind [`Model`] and [`Context`](crate::context::Context).
 pub(crate) struct ModelInner {
     raw: *mut forge_sys::llama_model,
+    pub(crate) streaming: std::cell::RefCell<crate::streaming::ModelStreamingStore>,
 }
 
 impl Drop for ModelInner {
@@ -511,7 +512,12 @@ impl Model {
                 return Err(Error::model(format!("failed to load model from {path}")));
             }
             Ok(Self {
-                inner: Rc::new(ModelInner { raw }),
+                inner: Rc::new(ModelInner {
+                    raw,
+                    streaming: std::cell::RefCell::new(
+                        crate::streaming::ModelStreamingStore::default(),
+                    ),
+                }),
             })
         }
     }

@@ -13,8 +13,10 @@ use forge_core::{
     ExpertDemandRequest, ExpertLifecycleState, ExpertPlacement, ExpertReleaseRequest, ExpertSlice,
     ExpertSliceId, ExpertTensorInfo, ExpertTensorKind, ExpertWindowOutcome, Model, ModelExpertInfo,
     PagedKvBlockId, PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat, PagedKvLayout,
-    ResidencyError, Result, EXPERT_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
-    PAGED_KV_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION,
+    ResidencyError, Result, StreamingBindOutcome, StreamingError, StreamingExecutionState,
+    StreamingHostBuffer, StreamingPlacement, StreamingResourceKind, StreamingResourceObservation,
+    EXPERT_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS, PAGED_KV_CONTRACT_VERSION,
+    RESIDENCY_CONTRACT_VERSION, STREAMING_CONTRACT_VERSION,
 };
 use std::path::PathBuf;
 
@@ -268,4 +270,95 @@ fn paged_kv_public_surface_is_truthful_and_validating() {
     assert_eq!(table.token_slot(4), Some((PagedKvBlockId::new(11), 0)));
     assert_eq!(table.token_slot(5), None);
     assert!(PagedKvBlockTable::new(7, 0, 3, 4, 5, &[PagedKvBlockId::new(10)]).is_err());
+}
+
+#[test]
+fn streaming_execution_public_surface_is_versioned_and_validating() {
+    assert_eq!(STREAMING_CONTRACT_VERSION, 1);
+    // SAFETY: pure native contract-version getter with no arguments.
+    let native_version = unsafe { forge_sys::llama_streaming_contract_version() };
+    assert_eq!(native_version, STREAMING_CONTRACT_VERSION);
+    let buffer = StreamingHostBuffer::from_bytes(b"stream-bytes").expect("aligned buffer");
+    assert_eq!(buffer.alignment(), 64);
+    assert_eq!(buffer.len(), 12);
+    assert!((buffer.as_slice().as_ptr() as usize).is_multiple_of(64));
+    assert_eq!(buffer.clone(), buffer);
+    assert!(StreamingHostBuffer::zeroed(0).is_err());
+
+    let outcome = StreamingBindOutcome {
+        binding_generation: 2,
+        bound_count: 1,
+        replaced_count: 0,
+        removed_count: 0,
+        copied_bytes: 0,
+        released_bytes: 0,
+    };
+    assert_eq!(outcome.binding_generation, 2);
+    let observation = StreamingResourceObservation {
+        kind: StreamingResourceKind::Dense,
+        resource_id: 1,
+        resource_generation: 1,
+        binding_generation: 2,
+        tensor_name: "output.weight".to_string(),
+        expert: None,
+        layer: None,
+        byte_size: 12,
+        consume_count: 1,
+        read_count: 1,
+        write_count: 0,
+        copied_bytes: 0,
+        bound: true,
+        immutable: true,
+        placement: StreamingPlacement::ExternalHost,
+        ref_count: 1,
+    };
+    assert_eq!(observation.placement, StreamingPlacement::ExternalHost);
+    assert_ne!(
+        StreamingResourceKind::Expert,
+        StreamingResourceKind::PagedKv
+    );
+    let state = StreamingExecutionState {
+        contract_version: 1,
+        context_id: 1,
+        execution_generation: 1,
+        model_binding_generation: 2,
+        inflight: false,
+        synchronized: true,
+        active_windows: 0,
+        registered_expert_resources: 0,
+        bound_expert_resources: 0,
+        registered_dense_resources: 1,
+        bound_dense_resources: 1,
+        paged_registered_blocks: 0,
+        paged_active_sequences: 0,
+        total_expert_consumptions: 0,
+        total_dense_consumptions: 1,
+        paged_block_reads: 0,
+        paged_token_writes: 0,
+        last_table_generation: 0,
+        total_copy_bytes: 0,
+    };
+    assert_eq!(state.total_copy_bytes, 0);
+    for (error, prefix) in [
+        (
+            StreamingError::InvalidArgument("x".to_string()),
+            "invalid: ",
+        ),
+        (
+            StreamingError::Unsupported("x".to_string()),
+            "unsupported: ",
+        ),
+        (StreamingError::Busy, "context error: "),
+        (StreamingError::StaleGeneration, "context error: "),
+        (
+            StreamingError::Native {
+                operation: "x",
+                status: -1,
+            },
+            "backend error: ",
+        ),
+    ] {
+        let converted: Error = error.into();
+        assert!(converted.to_string().starts_with(prefix));
+    }
 }
