@@ -100,6 +100,16 @@
         "src/llama-model.h"
       ],
       "summary": "R11.8 unified native streaming execution: model-scoped external expert/dense host resource registry and direct CPU MUL_MAT/MUL_MAT_ID pointer consumption, callback-scoped expert mutation gate, dense rank-2 layout validation, unified resource/state queries, and paged-KV per-block read/write counters."
+    },
+    {
+      "order": 8,
+      "path": "patches/0008-paged-kv-qwen2moe.patch",
+      "sha256": "4ef009c4a4418b9e7605ba10c3aa4ae2e92aabb2ba4faa2c3bc446d9b8465c37",
+      "files": [
+        "src/llama-kv-cache.cpp",
+        "src/llama-model.cpp"
+      ],
+      "summary": "R11.9 extend validated external CPU paged-KV execution eligibility to standard-attention qwen2moe architectures (homogeneous GQA geometry, no MLA/SWA/PLE/multi-position); dense and dynamic expert streaming remain available on the same model for simultaneous three-resource deterministic validation."
     }
   ],
   "applied_state": {
@@ -145,13 +155,13 @@
       "src/llama-cparams.h": "1e88fe1221c0303596e3dd1598edaacf1469f9ad98cdee809e2e9c2fcea122e6",
       "src/llama-graph.cpp": "986136f7543e53afc052ccc39000fed017365ef1fb1240bcb37e673eb8887a79",
       "src/llama-graph.h": "9506ab960b4f9cef5a30dc4b392827b57271c98831700c7f7a2cac4c25078688",
-      "src/llama-kv-cache.cpp": "d58347ff07fd1e325e7d36b35befcf4de60a074e5fbc1690924818569319622a",
+      "src/llama-kv-cache.cpp": "206f3e5208265943daf58770df2c83b9a554ddfa7cfaebe9f19ba49421099970",
       "src/llama-kv-cache.h": "73515287eb143f019cd6831fa33cc0196d5c6aa547913700c9e4718328c318f0",
       "src/llama-memory.h": "f54e2291235196de573d2ebdc44e36e112fead1432bfad5c98f381d37d1ff0bf",
       "src/llama-mmap.cpp": "32efffbead71ec7f5cd7675ab197ae39430b3b6c9a3aa2b1af60845ebf76c0dc",
       "src/llama-mmap.h": "1a0edd7ab5fc2943df78a349c06db0c45d71bb2866c409c781dc21186a33ecce",
       "src/llama-model-loader.cpp": "5a51deb41407c0fae3d95125d29727d2f28402c1bbe3d9f7c9741a2c51148751",
-      "src/llama-model.cpp": "9c9dcd33cdc29a47550d08631893591a35af33c5a58b81fff484214384dc215f",
+      "src/llama-model.cpp": "33681b8a3f3e681a43c28142591e8faac9bc674eb28494bd3ca0bbad568e9c2a",
       "src/llama-model.h": "7e0a8ded4198b582bf9a574c46043920494bf7a960e2549f61f26d6c5dab584e",
       "src/llama.cpp": "7c4c9dbf1d3b4258155e91467cca546319bc6464ee1e9f5c481e4887329f7bf7"
     },
