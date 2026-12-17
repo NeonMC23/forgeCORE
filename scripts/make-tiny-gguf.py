@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate minimal loadable LLAMA GGUFs for ForgeCore testing.
 
-Deterministic (seed 7/8). Default mode writes the decode-path fixture:
+Deterministic (seeds 7/8/9/10/11). Default mode writes the decode-path fixture:
 tiny dims vocab=32, embd=8, heads=2, kv=2, layers=1, ff=16, ctx=64 —
 about 7 KB. `--tok` mode writes the SPM tokenizer fixture instead: same
 dims except vocab=269 (`<unk> <s> </s>`, ten `tokN` pieces, full
@@ -9,6 +9,9 @@ dims except vocab=269 (`<unk> <s> </s>`, ten `tokN` pieces, full
 add_bos/add_eos both true. `--bpe` mode writes a GPT-2-style BPE
 fixture (vocab 11: `<unk> <s> </s>`, `h e l o`, `he lo hel hello`)
 with no add_bos/add_eos. `--dsv4` writes the DeepSeek-V4 KV fixture.
+`--qwen2moe` writes a standard-attention Qwen2MoE fixture with routed and
+shared experts, dense layer matrices and paged-KV geometry for the R11.9
+three-resource CPU combination matrix.
 The committed test fixtures under `crates/forge-core/tests/fixtures/gguf/`
 are generated with this script (padded to a 4096-byte boundary); an explicit
 output path can also be used for ad-hoc fixtures (e.g. under
@@ -23,6 +26,8 @@ Usage:
         "$FORGE_LLAMA_DIR/models/tiny-tok.gguf"
     PYTHONPATH="$FORGE_LLAMA_DIR/py" python3 scripts/make-tiny-gguf.py --bpe \
         "$FORGE_LLAMA_DIR/models/tiny-bpe.gguf"
+    PYTHONPATH="$FORGE_LLAMA_DIR/py" python3 scripts/make-tiny-gguf.py --qwen2moe \
+        "$FORGE_LLAMA_DIR/models/tiny-qwen2moe.gguf"
 """
 import sys
 
@@ -211,6 +216,92 @@ def main_bpe(path):
     print(f"wrote {path}")
 
 
+# Qwen2MoE fixture: minimal standard-attention MoE model that exercises all
+# three R11.9 external streaming resources in one context: a dense external
+# layer matrix (native MUL_MAT), dynamically bound routed expert slices
+# (native MUL_MAT_ID) and external paged KV blocks (native paged attention).
+# Deterministic (seed 11). The shared expert branch is required by the loader
+# and graph; only routed experts are externally bindable.
+Q2MOE_VOCAB, Q2MOE_EMBD, Q2MOE_HEAD, Q2MOE_KV_HEAD = 32, 16, 2, 2
+Q2MOE_LAYER, Q2MOE_FF, Q2MOE_EXPERT, Q2MOE_EXPERT_USED = 2, 16, 4, 2
+Q2MOE_FF_EXP, Q2MOE_FF_SHEXP = 8, 4
+Q2MOE_HEAD_DIM = Q2MOE_EMBD // Q2MOE_HEAD
+Q2MOE_KV_DIM = Q2MOE_KV_HEAD * Q2MOE_HEAD_DIM
+
+
+def main_qwen2moe(path):
+    local_rng = np.random.default_rng(11)
+
+    def qrand(*shape):
+        return (local_rng.standard_normal(shape) * 0.1).astype(np.float32)
+
+    arch = "qwen2moe"
+    writer = gguf.GGUFWriter(path, arch=arch, use_temp_file=False)
+    writer.add_vocab_size(Q2MOE_VOCAB)
+    writer.add_context_length(N_CTX)
+    writer.add_embedding_length(Q2MOE_EMBD)
+    writer.add_block_count(Q2MOE_LAYER)
+    writer.add_feed_forward_length(Q2MOE_FF)
+    writer.add_head_count(Q2MOE_HEAD)
+    writer.add_head_count_kv(Q2MOE_KV_HEAD)
+    writer.add_rope_freq_base(10000.0)
+    writer.add_layer_norm_rms_eps(1e-5)
+    writer.add_uint32(f"{arch}.expert_feed_forward_length", Q2MOE_FF_EXP)
+    writer.add_uint32(f"{arch}.expert_shared_feed_forward_length", Q2MOE_FF_SHEXP)
+    writer.add_uint32(f"{arch}.expert_count", Q2MOE_EXPERT)
+    writer.add_uint32(f"{arch}.expert_used_count", Q2MOE_EXPERT_USED)
+    writer.add_uint32(f"{arch}.expert_shared_count", 1)
+    writer.add_float32(f"{arch}.expert_weights_scale", 1.0)
+    writer.add_bool(f"{arch}.expert_weights_norm", False)
+
+    writer.add_tokenizer_model("llama")
+    tokens = [f"tok{i}" for i in range(Q2MOE_VOCAB)]
+    tokens[0], tokens[1], tokens[2] = "<unk>", "<s>", "</s>"
+    writer.add_token_list(tokens)
+    writer.add_token_scores([0.0] * Q2MOE_VOCAB)
+    writer.add_token_types([2, 3, 3] + [1] * (Q2MOE_VOCAB - 3))
+    writer.add_token_merges(["t o", "k e", "t o k"])
+    writer.add_bos_token_id(1)
+    writer.add_eos_token_id(2)
+    writer.add_unk_token_id(0)
+
+    E, V = Q2MOE_EMBD, Q2MOE_VOCAB
+    writer.add_tensor("token_embd.weight", qrand(V, E))
+    writer.add_tensor("output_norm.weight", qrand(E))
+    writer.add_tensor("output.weight", qrand(V, E))
+    for i in range(Q2MOE_LAYER):
+        p = f"blk.{i}."
+        writer.add_tensor(p + "attn_norm.weight", qrand(E))
+        writer.add_tensor(p + "attn_q.weight", qrand(E, E))
+        writer.add_tensor(p + "attn_k.weight", qrand(Q2MOE_KV_DIM, E))
+        writer.add_tensor(p + "attn_v.weight", qrand(Q2MOE_KV_DIM, E))
+        writer.add_tensor(p + "attn_q.bias", qrand(E))
+        writer.add_tensor(p + "attn_k.bias", qrand(Q2MOE_KV_DIM))
+        writer.add_tensor(p + "attn_v.bias", qrand(Q2MOE_KV_DIM))
+        writer.add_tensor(p + "attn_output.weight", qrand(E, E))
+        writer.add_tensor(p + "ffn_norm.weight", qrand(E))
+        writer.add_tensor(p + "ffn_gate_inp.weight", qrand(Q2MOE_EXPERT, E))
+        writer.add_tensor(
+            p + "ffn_gate_exps.weight", qrand(Q2MOE_EXPERT, Q2MOE_FF_EXP, E)
+        )
+        writer.add_tensor(
+            p + "ffn_up_exps.weight", qrand(Q2MOE_EXPERT, Q2MOE_FF_EXP, E)
+        )
+        writer.add_tensor(
+            p + "ffn_down_exps.weight", qrand(Q2MOE_EXPERT, E, Q2MOE_FF_EXP)
+        )
+        writer.add_tensor(p + "ffn_gate_inp_shexp.weight", qrand(E))
+        writer.add_tensor(p + "ffn_gate_shexp.weight", qrand(Q2MOE_FF_SHEXP, E))
+        writer.add_tensor(p + "ffn_up_shexp.weight", qrand(Q2MOE_FF_SHEXP, E))
+        writer.add_tensor(p + "ffn_down_shexp.weight", qrand(E, Q2MOE_FF_SHEXP))
+
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    print(f"wrote {path}")
+
+
 # DSV4 fixture: minimal loadable DeepSeek-V4 GGUF exercising the
 # llama_kv_cache_dsv4 memory class (arch-gated seq < n_seq_max
 # invariant). Two layers (ratios 4 and 128: every compressor cache
@@ -381,6 +472,10 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "--dsv4":
         target = sys.argv[2]
         main_dsv4(target)
+        pad_to_page(target)
+    elif len(sys.argv) == 3 and sys.argv[1] == "--qwen2moe":
+        target = sys.argv[2]
+        main_qwen2moe(target)
         pad_to_page(target)
     elif len(sys.argv) == 3 and sys.argv[1] == "--bpe":
         target = sys.argv[2]

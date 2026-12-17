@@ -22,11 +22,12 @@ python3 "$ROOT/scripts/make-tiny-gguf.py" "$OUT/tiny-llama.gguf"
 python3 "$ROOT/scripts/make-tiny-gguf.py" --tok "$OUT/tiny-tok.gguf"
 python3 "$ROOT/scripts/make-tiny-gguf.py" --bpe "$OUT/tiny-bpe.gguf"
 python3 "$ROOT/scripts/make-tiny-gguf.py" --dsv4 "$OUT/tiny-dsv4.gguf"
+python3 "$ROOT/scripts/make-tiny-gguf.py" --qwen2moe "$OUT/tiny-qwen2moe.gguf"
 
 if [ "$OUT" = "$ROOT/crates/forge-core/tests/fixtures/gguf" ]; then
     (
         cd "$OUT"
-        sha256sum tiny-llama.gguf tiny-tok.gguf tiny-bpe.gguf tiny-dsv4.gguf > SHA256SUMS
+        sha256sum tiny-llama.gguf tiny-tok.gguf tiny-bpe.gguf tiny-dsv4.gguf tiny-qwen2moe.gguf > SHA256SUMS
     )
 fi
 echo "regenerated model fixtures in $OUT"
