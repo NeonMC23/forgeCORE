@@ -14,6 +14,7 @@
 #   sh scripts/setup-native-cuda.sh --clean-build [--json FILE]
 #   sh scripts/setup-native-cuda.sh --verify-artifact [--json FILE] [--expected-sha256 HEX]
 #   sh scripts/setup-native-cuda.sh --verify-load [--json FILE]
+#   sh scripts/setup-native-cuda.sh --runtime-smoke [--json FILE]
 #
 # The CPU build in $FORGE_LLAMA_DIR/build is left untouched. The CUDA build tree
 # defaults to $FORGE_LLAMA_DIR/build-cuda (override with FORGE_CUDA_BUILD_DIR).
@@ -49,6 +50,7 @@ while [ $# -gt 0 ]; do
         --clean-build) MODE=clean-build ;;
         --verify-artifact) MODE=verify-artifact ;;
         --verify-load) MODE=verify-load ;;
+        --runtime-smoke) MODE=runtime-smoke ;;
         --json)
             shift
             [ $# -gt 0 ] || fail "--json requires a file path"
@@ -114,6 +116,19 @@ case "$MODE" in
                 --build-dir "$BUILD" --json "$JSON_OUT"
         else
             python3 "$CHECKER" verify-load --root "$ROOT" --llama-dir "$FORGE_LLAMA_DIR" \
+                --build-dir "$BUILD"
+        fi
+        rc=$?
+        set -e
+        exit "$rc"
+        ;;
+    runtime-smoke)
+        set +e
+        if [ -n "$JSON_OUT" ]; then
+            python3 "$CHECKER" runtime-smoke --root "$ROOT" --llama-dir "$FORGE_LLAMA_DIR" \
+                --build-dir "$BUILD" --json "$JSON_OUT"
+        else
+            python3 "$CHECKER" runtime-smoke --root "$ROOT" --llama-dir "$FORGE_LLAMA_DIR" \
                 --build-dir "$BUILD"
         fi
         rc=$?

@@ -913,6 +913,112 @@ def environment_inspection(root: pathlib.Path, llama_dir: pathlib.Path, build_di
     return report
 
 
+def runtime_smoke(root: pathlib.Path, llama_dir: pathlib.Path, build_dir: pathlib.Path) -> dict[str, Any]:
+    report: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "command": "runtime-smoke",
+        "timestamp_utc": now_utc(),
+        "status": "failed",
+        "stage": "prerequisite_check",
+        "exit_code": 2,
+    }
+    tools = tool_snapshot()
+    driver = driver_probe()
+    report["driver"] = {
+        "driver_api_available": driver.get("driver_api_available"),
+        "driver_api_version": driver.get("driver_api_version"),
+        "nvidia_smi": driver.get("nvidia_smi"),
+    }
+    nvcc_path = tools.get("nvcc", {}).get("path")
+    if not nvcc_path:
+        report["detail"] = "nvcc not found on PATH; CUDA toolkit is required for runtime smoke"
+        return report
+    source = root / "scripts" / "cuda_runtime_smoke.cu"
+    report["source"] = str(source)
+    if not source.is_file():
+        report["detail"] = f"smoke source not found: {source}"
+        return report
+    toolkit_roots: list[pathlib.Path] = []
+    for key in ("CUDA_HOME", "CUDA_PATH", "CUDA_ROOT", "CUDAToolkit_ROOT"):
+        value = os.environ.get(key)
+        if value:
+            toolkit_roots.append(pathlib.Path(value))
+    toolkit_roots.append(pathlib.Path(nvcc_path).resolve().parent.parent)
+    lib_dirs: list[str] = []
+    for toolkit_root in toolkit_roots:
+        for subdir in ("lib64", "lib", "targets/x86_64-linux/lib"):
+            candidate = toolkit_root / subdir
+            if candidate.is_dir() and str(candidate.resolve()) not in lib_dirs:
+                lib_dirs.append(str(candidate.resolve()))
+    report["toolkit_lib_dirs"] = lib_dirs
+    host_compiler = os.environ.get("NVCC_CCBIN") or os.environ.get("CMAKE_CUDA_HOST_COMPILER")
+    if not host_compiler:
+        for candidate in ("g++-15", "g++", "clang++"):
+            found = shutil.which(candidate)
+            if found:
+                host_compiler = found
+                break
+    if not host_compiler:
+        report["detail"] = "no host C++ compiler found for nvcc -ccbin"
+        return report
+    report["host_compiler"] = host_compiler
+
+    with tempfile.TemporaryDirectory(prefix="forge-cuda-smoke-") as temp:
+        binary = pathlib.Path(temp) / "cuda_runtime_smoke"
+        compile_cmd = [
+            nvcc_path,
+            "-ccbin",
+            host_compiler,
+            "-O2",
+            str(source),
+            "-o",
+            str(binary),
+        ]
+        for lib_dir in lib_dirs:
+            compile_cmd += ["-L", lib_dir]
+        compile_cmd += ["-lcudart"]
+        compile_result = run_command(compile_cmd, env=os.environ.copy(), timeout=300)
+        report["compile"] = {
+            "command": compile_cmd,
+            "returncode": compile_result["returncode"],
+            "stdout": compile_result["stdout"][-2000:],
+            "stderr": compile_result["stderr"][-4000:],
+        }
+        if compile_result["returncode"] != 0 or not binary.exists():
+            report["stage"] = "compile"
+            report["detail"] = "nvcc failed to compile CUDA runtime smoke program"
+            report["exit_code"] = 4
+            return report
+        report["stage"] = "runtime_execution"
+        env = os.environ.copy()
+        existing = env.get("LD_LIBRARY_PATH", "")
+        prefix = ":".join(lib_dirs)
+        env["LD_LIBRARY_PATH"] = prefix + ((":" + existing) if existing else "")
+        run_result = run_command([str(binary)], env=env, timeout=120)
+        report["run"] = {
+            "command": [str(binary)],
+            "returncode": run_result["returncode"],
+            "stdout": run_result["stdout"][-4000:],
+            "stderr": run_result["stderr"][-4000:],
+        }
+        parsed: dict[str, str] = {}
+        for line in run_result["stdout"].splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                parsed[key.strip()] = value.strip()
+        report["measurements"] = parsed
+    if run_result["returncode"] != 0 or parsed.get("allocation_transfer_sync_ok") != "true":
+        report["stage"] = "runtime_execution"
+        report["detail"] = "CUDA runtime smoke execution failed or transfer verification failed"
+        report["exit_code"] = 4
+        return report
+    report["status"] = "ok"
+    report["stage"] = "complete"
+    report["detail"] = "CUDA Runtime API compiled and executed a real allocation/transfer/synchronization probe"
+    report["exit_code"] = 0
+    return report
+
+
 def human_summary(mode: str, report: dict[str, Any]) -> None:
     print(f"cuda-backend {mode}: status={report.get('status')} stage={report.get('stage', mode)}")
     if "prerequisites" in report:
@@ -961,6 +1067,10 @@ def human_summary(mode: str, report: dict[str, Any]) -> None:
         )
         if report.get("detail"):
             print(f"  detail: {report['detail']}")
+    if "measurements" in report:
+        print(f"  measurements={report['measurements']}")
+        if report.get("detail"):
+            print(f"  detail: {report['detail']}")
     if "probe" in report:
         probe = report["probe"]
         print(f"  probe_stage={probe.get('stage')} error={probe.get('error')}")
@@ -980,7 +1090,7 @@ def write_json(path: str | None, report: dict[str, Any]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["inspect", "verify-artifact", "verify-load"])
+    parser.add_argument("command", choices=["inspect", "verify-artifact", "verify-load", "runtime-smoke"])
     parser.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parent.parent))
     parser.add_argument("--llama-dir", default=os.environ.get("FORGE_LLAMA_DIR", "/var/tmp/forge-native"))
     parser.add_argument("--build-dir", default=None)
@@ -1014,6 +1124,11 @@ def main() -> int:
         artifact_path = pathlib.Path(args.artifact).resolve() if args.artifact else None
         report = load_verification(root, llama_dir, build_dir, artifact_path)
         human_summary("verify-load", report)
+        write_json(args.json, report)
+        return int(report.get("exit_code", 0))
+    if args.command == "runtime-smoke":
+        report = runtime_smoke(root, llama_dir, build_dir)
+        human_summary("runtime-smoke", report)
         write_json(args.json, report)
         return int(report.get("exit_code", 0))
     return 2
