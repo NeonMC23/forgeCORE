@@ -762,6 +762,146 @@ pub type llama_node_dispatch_callback = Option<
 /// [`llama_context_params`], never installed from Rust.
 pub type ggml_abort_callback = Option<unsafe extern "C" fn(data: *mut c_void) -> bool>;
 
+/// `llama_stream_resource_kind` / `llama_stream_resource_access` /
+/// `llama_stream_placement` values (`llama.h`, R11.8 contract version 1).
+pub mod stream {
+    pub const RESOURCE_NONE: u32 = 0;
+    pub const RESOURCE_EXPERT: u32 = 1;
+    pub const RESOURCE_DENSE: u32 = 2;
+    pub const RESOURCE_PAGED_KV: u32 = 3;
+
+    pub const ACCESS_READ: u32 = 1;
+    pub const ACCESS_WRITE: u32 = 2;
+
+    pub const PLACEMENT_MODEL_STORAGE: u32 = 0;
+    pub const PLACEMENT_EXTERNAL_HOST: u32 = 1;
+
+    pub const OK: i32 = 0;
+    pub const INVALID_ARGUMENT: i32 = -1;
+    pub const UNSUPPORTED: i32 = -2;
+    pub const BUSY: i32 = -3;
+    pub const STALE_GENERATION: i32 = -4;
+    pub const DUPLICATE: i32 = -5;
+    pub const NOT_FOUND: i32 = -6;
+    pub const SIZE_MISMATCH: i32 = -7;
+    pub const UNSUPPORTED_LAYOUT: i32 = -8;
+    pub const ALLOCATION_FAILED: i32 = -9;
+    pub const NOT_BOUND: i32 = -10;
+    pub const CONFLICT: i32 = -11;
+}
+
+/// `struct llama_stream_resource_desc` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_stream_resource_desc {
+    pub resource_id: u64,
+    pub generation: u64,
+    pub byte_size: u64,
+    pub alignment: u64,
+    pub tensor_name: *const c_char,
+    pub data: *const c_void,
+    pub expert: i32,
+    pub layer: i32,
+    pub kind: u32,
+    pub access: u32,
+    pub reserved: u64,
+}
+
+/// `struct llama_stream_resource_ref` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_stream_resource_ref {
+    pub resource_id: u64,
+    pub generation: u64,
+    pub kind: u32,
+    pub reserved: u32,
+}
+
+/// `struct llama_stream_bind_result` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_stream_bind_result {
+    pub binding_generation: u64,
+    pub bound_count: u64,
+    pub replaced_count: u64,
+    pub removed_count: u64,
+    pub copied_bytes: u64,
+    pub released_bytes: u64,
+}
+
+/// `struct llama_stream_resource_info` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_stream_resource_info {
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub binding_generation: u64,
+    pub byte_size: u64,
+    pub consume_count: u64,
+    pub copied_bytes: u64,
+    pub read_count: u64,
+    pub write_count: u64,
+    pub kind: u32,
+    pub bound: u32,
+    pub immutable: u32,
+    pub placement: u32,
+    pub expert: i32,
+    pub layer: i32,
+    pub ref_count: u32,
+    pub reserved: u32,
+    pub tensor_name: [c_char; 160],
+}
+
+impl Default for llama_stream_resource_info {
+    fn default() -> Self {
+        Self {
+            resource_id: 0,
+            resource_generation: 0,
+            binding_generation: 0,
+            byte_size: 0,
+            consume_count: 0,
+            copied_bytes: 0,
+            read_count: 0,
+            write_count: 0,
+            kind: 0,
+            bound: 0,
+            immutable: 0,
+            placement: 0,
+            expert: -1,
+            layer: -1,
+            ref_count: 0,
+            reserved: 0,
+            tensor_name: [0; 160],
+        }
+    }
+}
+
+/// `struct llama_streaming_state` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_streaming_state {
+    pub context_id: u64,
+    pub execution_generation: u64,
+    pub model_binding_generation: u64,
+    pub total_expert_consumptions: u64,
+    pub total_dense_consumptions: u64,
+    pub paged_block_reads: u64,
+    pub paged_token_writes: u64,
+    pub last_table_generation: u64,
+    pub total_copy_bytes: u64,
+    pub reserved: u64,
+    pub contract_version: u32,
+    pub inflight: u32,
+    pub synchronized: u32,
+    pub active_windows: u32,
+    pub registered_expert_resources: u32,
+    pub bound_expert_resources: u32,
+    pub registered_dense_resources: u32,
+    pub bound_dense_resources: u32,
+    pub paged_registered_blocks: u32,
+    pub paged_active_sequences: u32,
+}
+
 /// `struct llama_batch` (`llama.h`).
 ///
 /// Always built by `forge-core` from owned `Vec`s whose storage
@@ -1279,6 +1419,40 @@ unsafe extern "C" {
         expected_generation: u64,
         out: *mut llama_expert_bind_result,
     ) -> c_int;
+    pub fn llama_streaming_contract_version() -> u32;
+    pub fn llama_context_stream_register_resource(
+        ctx: *mut llama_context,
+        desc: *const llama_stream_resource_desc,
+    ) -> i32;
+    pub fn llama_context_stream_unregister_resource(
+        ctx: *mut llama_context,
+        reference: *const llama_stream_resource_ref,
+        expected_binding_generation: u64,
+        out: *mut llama_stream_bind_result,
+    ) -> i32;
+    pub fn llama_context_stream_bind_resource(
+        ctx: *mut llama_context,
+        reference: *const llama_stream_resource_ref,
+        expected_binding_generation: u64,
+        out: *mut llama_stream_bind_result,
+    ) -> i32;
+    pub fn llama_context_stream_unbind_resource(
+        ctx: *mut llama_context,
+        reference: *const llama_stream_resource_ref,
+        expected_binding_generation: u64,
+        out: *mut llama_stream_bind_result,
+    ) -> i32;
+    pub fn llama_context_streaming_resource_count(ctx: *const llama_context, kind: u32) -> i32;
+    pub fn llama_context_streaming_resource_info(
+        ctx: *const llama_context,
+        kind: u32,
+        index: u32,
+        out: *mut llama_stream_resource_info,
+    ) -> i32;
+    pub fn llama_context_streaming_state(
+        ctx: *const llama_context,
+        out: *mut llama_streaming_state,
+    ) -> i32;
     pub fn llama_paged_kv_contract_version() -> u32;
     pub fn llama_context_paged_kv_configure(ctx: *mut llama_context, block_tokens: u32) -> i32;
     pub fn llama_context_paged_kv_register_blocks(
@@ -1744,6 +1918,38 @@ mod layout_tests {
         assert_eq!(offset_of!(llama_model_params, no_host), 75);
         assert_eq!(offset_of!(llama_model_params, no_alloc), 76);
         assert_eq!(offset_of!(llama_model_params, load_mtp), 77);
+    }
+
+    #[test]
+    fn llama_streaming_layout() {
+        assert_eq!(size_of::<llama_stream_resource_desc>(), 72);
+        assert_eq!(offset_of!(llama_stream_resource_desc, resource_id), 0);
+        assert_eq!(offset_of!(llama_stream_resource_desc, generation), 8);
+        assert_eq!(offset_of!(llama_stream_resource_desc, byte_size), 16);
+        assert_eq!(offset_of!(llama_stream_resource_desc, alignment), 24);
+        assert_eq!(offset_of!(llama_stream_resource_desc, tensor_name), 32);
+        assert_eq!(offset_of!(llama_stream_resource_desc, data), 40);
+        assert_eq!(offset_of!(llama_stream_resource_desc, expert), 48);
+        assert_eq!(offset_of!(llama_stream_resource_desc, layer), 52);
+        assert_eq!(offset_of!(llama_stream_resource_desc, kind), 56);
+        assert_eq!(offset_of!(llama_stream_resource_desc, access), 60);
+        assert_eq!(offset_of!(llama_stream_resource_desc, reserved), 64);
+        assert_eq!(size_of::<llama_stream_resource_ref>(), 24);
+        assert_eq!(offset_of!(llama_stream_resource_ref, kind), 16);
+        assert_eq!(size_of::<llama_stream_bind_result>(), 48);
+        assert_eq!(size_of::<llama_stream_resource_info>(), 256);
+        assert_eq!(offset_of!(llama_stream_resource_info, kind), 64);
+        assert_eq!(offset_of!(llama_stream_resource_info, expert), 80);
+        assert_eq!(offset_of!(llama_stream_resource_info, layer), 84);
+        assert_eq!(offset_of!(llama_stream_resource_info, ref_count), 88);
+        assert_eq!(offset_of!(llama_stream_resource_info, tensor_name), 96);
+        assert_eq!(size_of::<llama_streaming_state>(), 120);
+        assert_eq!(offset_of!(llama_streaming_state, context_id), 0);
+        assert_eq!(offset_of!(llama_streaming_state, contract_version), 80);
+        assert_eq!(
+            offset_of!(llama_streaming_state, paged_active_sequences),
+            116
+        );
     }
 
     #[test]

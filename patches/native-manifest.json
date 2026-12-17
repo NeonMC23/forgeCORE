@@ -82,6 +82,24 @@
         "src/llama-model.cpp"
       ],
       "summary": "R11.7 opt-in native CPU paged-KV execution: external block registry, per-sequence block tables, direct paged K/V store and attention graph ops, C ABI, and metadata-only KV cache."
+    },
+    {
+      "order": 7,
+      "path": "patches/0007-streaming-execution-resources.patch",
+      "sha256": "d51b6bc4d2206fce7b630b7964ed49445d47f5ac470edd902af83bf1c3e7c711",
+      "files": [
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/iqp.cpp",
+        "include/llama.h",
+        "src/llama-context.cpp",
+        "src/llama-context.h",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h",
+        "src/llama-memory.h",
+        "src/llama-model.cpp",
+        "src/llama-model.h"
+      ],
+      "summary": "R11.8 unified native streaming execution: model-scoped external expert/dense host resource registry and direct CPU MUL_MAT/MUL_MAT_ID pointer consumption, callback-scoped expert mutation gate, dense rank-2 layout validation, unified resource/state queries, and paged-KV per-block read/write counters."
     }
   ],
   "applied_state": {
@@ -116,25 +134,25 @@
       "ggml/include/ggml.h": "a2d3aaa5bebfa82c25813b0e8c617e61be0cefc61020e27f9d4efc8cbe533b51",
       "ggml/src/ggml-backend-meta.cpp": "04227b1e207271996344ee768427cb05f8b8b53755ce84af74b708f599ea2725",
       "ggml/src/ggml-backend.cpp": "016fde8311c22103f11dad9d04ccbd3305573dd31f552a7bde961aeddfb21bc3",
-      "ggml/src/ggml-cpu/ggml-cpu.c": "48279e083ddb705d0fc366c7ebeee63f3b6b47d9f0419348d4f0817b62d8694a",
+      "ggml/src/ggml-cpu/ggml-cpu.c": "1b26530a2bce1ebd1c0e37850df54fb53b1af0f2d02bef90b94d4787fb374eb6",
       "ggml/src/ggml-cpu/ggml-cpu.cpp": "3cdd66b376df4716cfd4dfc682cca71e7897f1d8ea4588399d24d16aa5f0e92a",
-      "ggml/src/ggml-cpu/iqp.cpp": "9f964fb3583429271f7a60385c3e677ca552f856020c398f19b456a2ac8e5c9b",
+      "ggml/src/ggml-cpu/iqp.cpp": "6cd91a64d51c847ec02cbc167c178439c3ec3b708dd8e4ecc2398396753301ee",
       "ggml/src/ggml-cpu/repack.cpp": "d40d26b97e2b5035eb706b6610d787fbf0e855517979a177649c91bd9a9c51c0",
       "ggml/src/ggml.c": "3174a85ecf896e6d400c3320bb3857662c9ac1e8930fecf3827bd789f854b74c",
-      "include/llama.h": "09f240e0a87e24ed975f632413141e8db362719df8ef73a773af6f7b059d1fa2",
-      "src/llama-context.cpp": "8cb3ae2935b95dc389c7642e78165da351aa5a9c210c6f5c1a88d1d671e9b683",
-      "src/llama-context.h": "f7dd37bec68056f3f14fe9a9a51d07b450319bf47484b3d50d1410f36390a718",
+      "include/llama.h": "441d4e012ce6dd5772af48bc63c3a4a973795fa5572783a0febb3295716b7ff6",
+      "src/llama-context.cpp": "eb0a2cde317f02f8777cbbe0c01266e23f066a1e41c95722b0870b3b13ece3c9",
+      "src/llama-context.h": "5287fd455db7f9f93fd1b8c65ad65576cbe15f1ccef7b41fc85d256be2760866",
       "src/llama-cparams.h": "1e88fe1221c0303596e3dd1598edaacf1469f9ad98cdee809e2e9c2fcea122e6",
       "src/llama-graph.cpp": "986136f7543e53afc052ccc39000fed017365ef1fb1240bcb37e673eb8887a79",
       "src/llama-graph.h": "9506ab960b4f9cef5a30dc4b392827b57271c98831700c7f7a2cac4c25078688",
-      "src/llama-kv-cache.cpp": "aa1d206387b4aa9461dbbe05995e303c78dd8fb6c4902b74f6e6a2ef9c9a1af5",
-      "src/llama-kv-cache.h": "4a8d93f1d4e881f2cbab044f360ab0fad2ac2b4810a52678bbee573c097f1fb5",
-      "src/llama-memory.h": "d9b829c52444322c158e21d4415b3c17c04a50edf8df0dc54f5594a747344a73",
+      "src/llama-kv-cache.cpp": "d58347ff07fd1e325e7d36b35befcf4de60a074e5fbc1690924818569319622a",
+      "src/llama-kv-cache.h": "73515287eb143f019cd6831fa33cc0196d5c6aa547913700c9e4718328c318f0",
+      "src/llama-memory.h": "f54e2291235196de573d2ebdc44e36e112fead1432bfad5c98f381d37d1ff0bf",
       "src/llama-mmap.cpp": "32efffbead71ec7f5cd7675ab197ae39430b3b6c9a3aa2b1af60845ebf76c0dc",
       "src/llama-mmap.h": "1a0edd7ab5fc2943df78a349c06db0c45d71bb2866c409c781dc21186a33ecce",
       "src/llama-model-loader.cpp": "5a51deb41407c0fae3d95125d29727d2f28402c1bbe3d9f7c9741a2c51148751",
-      "src/llama-model.cpp": "f9d4471aaf85aa8632b6b7f553add5fd9ac8aeb4dade9b2fb8a9fc323ccfd949",
-      "src/llama-model.h": "ee68b75ca3a59e7cda2fdd4583604237fc1d02cd554e9be87564a2c39411d7cf",
+      "src/llama-model.cpp": "9c9dcd33cdc29a47550d08631893591a35af33c5a58b81fff484214384dc215f",
+      "src/llama-model.h": "7e0a8ded4198b582bf9a574c46043920494bf7a960e2549f61f26d6c5dab584e",
       "src/llama.cpp": "7c4c9dbf1d3b4258155e91467cca546319bc6464ee1e9f5c481e4887329f7bf7"
     },
     "note": "Hashes are for the pinned upstream checkout with every series patch applied in order."

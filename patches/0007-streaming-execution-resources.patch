@@ -1,0 +1,1327 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 58d0f3f..f7759e8 100755
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1166,6 +1166,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+     const struct ggml_compute_params * params,
+     struct ggml_tensor * dst,
+     const enum ggml_type type,
++    const void * src0_data,
+     const int64_t num_rows_per_vec_dot,
+     const int64_t ir0_start,
+     const int64_t ir0_end,
+@@ -1224,7 +1225,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+                 const int64_t i2 = i12;
+                 const int64_t i3 = i13;
+ 
+-                const char * src0_row = (const char*)src0->data + (0 + i02 * nb02 + i03 * nb03);
++                const char * src0_row = (const char*)src0_data + (0 + i02 * nb02 + i03 * nb03);
+ 
+                 // desc: when src1 is not a contiguous memory block we have to calculate the offset using the strides
+                 //       if it is, then we have either copied the data to params->wdata and made it contiguous or we are using
+@@ -1270,6 +1271,14 @@ void ggml_compute_forward_mul_mat(
+     const int ith = params->ith;
+     const int nth = params->nth;
+ 
++    const void * src0_data = src0->data;
++    if (src0->expert_data != NULL && src0->expert_data[0].data != NULL) {
++        src0_data = src0->expert_data[0].data;
++        if (ith == 0 && src0->expert_data[0].consume_counter != NULL) {
++            __atomic_fetch_add(src0->expert_data[0].consume_counter, 1, __ATOMIC_RELAXED);
++        }
++    }
++
+     enum ggml_type           const vec_dot_type         = type_traits_cpu[src0->type].vec_dot_type;
+     ggml_from_float_t        const from_float           = type_traits_cpu[vec_dot_type].from_float;
+     int64_t                  const vec_dot_num_rows     = type_traits_cpu[src0->type].nrows;
+@@ -1305,7 +1314,7 @@ void ggml_compute_forward_mul_mat(
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+                                      ne01, ne11, ne00/ggml_blck_size(src0->type),
+-                                     (const char *)src0->data + i12/r2*nb02 + i13/r3*nb03,
++                                     (const char *)src0_data + i12/r2*nb02 + i13/r3*nb03,
+                                      nb01/ggml_type_size(src0->type),
+                                      (const char *)src1->data + i12*nb12 + i13*nb13,
+                                      nb11/ggml_type_size(src1->type),
+@@ -1388,7 +1397,7 @@ UseGgmlGemm1:;
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+                                      ne01, ne11, ne00/ggml_blck_size(src0->type),
+-                                     (const char *)src0->data + i12/r2*nb02 + i13/r3*nb03,
++                                     (const char *)src0_data + i12/r2*nb02 + i13/r3*nb03,
+                                      nb01/ggml_type_size(src0->type),
+                                      (const char *)wdata + (i12*ne11 + i13*ne12*ne11)*row_size,
+                                      row_size/ggml_type_size(vec_dot_type),
+@@ -1457,7 +1466,7 @@ UseGgmlGemm2:;
+         if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
+             num_rows_per_vec_dot = 1;
+         }
+-        ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
++        ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, src0_data, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
+ 
+         if (nth >= nchunk0 * nchunk1) {
+             break;
+diff --git a/ggml/src/ggml-cpu/iqp.cpp b/ggml/src/ggml-cpu/iqp.cpp
+index 6f86b89..433e3db 100755
+--- a/ggml/src/ggml-cpu/iqp.cpp
++++ b/ggml/src/ggml-cpu/iqp.cpp
+@@ -1207,6 +1207,11 @@ void ggml_compute_forward_mul_mat_iqp(const struct ggml_compute_params * params,
+ 
+     const int64_t nblocks = ne00 / QK_K;
+ 
++    const char * src0_cur = (const char *) src0->data;
++    if (src0->expert_data != NULL && src0->expert_data[0].data != NULL) {
++        src0_cur = (const char *) src0->expert_data[0].data;
++    }
++
+     const size_t nbw1 = ggml_row_size(GGML_TYPE_Q8_K, ne10);
+     const size_t nbw2 = nbw1 * ne11;
+ 
+@@ -1237,7 +1242,7 @@ void ggml_compute_forward_mul_mat_iqp(const struct ggml_compute_params * params,
+         for (int64_t g = g0; g < g1; g++) {
+             const int64_t r = g * IQP_NB_ROWS;
+ 
+-            iqp_decode_panel_8(src0->type, (const char *) src0->data + r * nb01, nb01, nblocks, panel);
++            iqp_decode_panel_8(src0->type, src0_cur + r * nb01, nb01, nblocks, panel);
+ 
+             for (int64_t i12 = 0; i12 < ne12; i12++) {
+                 const char * src1_ptr = (const char *) params->wdata + i12 * nbw2;
+diff --git a/include/llama.h b/include/llama.h
+index a51ba9b..9d9b7bf 100755
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1059,6 +1059,154 @@ extern "C" {
+             uint64_t expected_generation,
+             struct llama_expert_bind_result * out);
+ 
++    //
++    // Unified native streaming execution resources (R11.8 contract version 1)
++    //
++    // Weight resources (expert slices and dense tensors) are registered as
++    // caller-owned read-only host buffers. Registration stores metadata and a
++    // stable pointer; native CPU kernels consume those bytes directly with no
++    // hidden copy. Any mutation/binding change requires the context execution
++    // gate to be quiescent, except callback-scoped expert mutation from the
++    // sole in-flight context's expert demand callback. Paged-KV blocks remain
++    // governed by the R11.7 paged-KV contract and are exposed in the same
++    // observation/state queries.
++
++    enum llama_stream_resource_kind {
++        LLAMA_STREAM_RESOURCE_NONE     = 0,
++        LLAMA_STREAM_RESOURCE_EXPERT   = 1,
++        LLAMA_STREAM_RESOURCE_DENSE    = 2,
++        LLAMA_STREAM_RESOURCE_PAGED_KV = 3,
++    };
++
++    enum llama_stream_resource_access {
++        LLAMA_STREAM_ACCESS_READ  = 1,
++        LLAMA_STREAM_ACCESS_WRITE = 2,
++    };
++
++    enum llama_stream_placement {
++        LLAMA_STREAM_PLACEMENT_MODEL_STORAGE = 0,
++        LLAMA_STREAM_PLACEMENT_EXTERNAL_HOST = 1,
++    };
++
++    enum llama_stream_status {
++        LLAMA_STREAM_OK                  = 0,
++        LLAMA_STREAM_INVALID_ARGUMENT    = -1,
++        LLAMA_STREAM_UNSUPPORTED         = -2,
++        LLAMA_STREAM_BUSY                = -3,
++        LLAMA_STREAM_STALE_GENERATION    = -4,
++        LLAMA_STREAM_DUPLICATE           = -5,
++        LLAMA_STREAM_NOT_FOUND           = -6,
++        LLAMA_STREAM_SIZE_MISMATCH       = -7,
++        LLAMA_STREAM_UNSUPPORTED_LAYOUT  = -8,
++        LLAMA_STREAM_ALLOCATION_FAILED   = -9,
++        LLAMA_STREAM_NOT_BOUND           = -10,
++        LLAMA_STREAM_CONFLICT            = -11,
++    };
++
++    struct llama_stream_resource_desc {
++        uint64_t resource_id;
++        uint64_t generation;
++        uint64_t byte_size;
++        uint64_t alignment;
++        const char * tensor_name;
++        const void * data;
++        int32_t expert;
++        int32_t layer;
++        uint32_t kind;
++        uint32_t access;
++        uint64_t reserved;
++    };
++
++    struct llama_stream_resource_ref {
++        uint64_t resource_id;
++        uint64_t generation;
++        uint32_t kind;
++        uint32_t reserved;
++    };
++
++    struct llama_stream_bind_result {
++        uint64_t binding_generation;
++        uint64_t bound_count;
++        uint64_t replaced_count;
++        uint64_t removed_count;
++        uint64_t copied_bytes;
++        uint64_t released_bytes;
++    };
++
++    struct llama_stream_resource_info {
++        uint64_t resource_id;
++        uint64_t resource_generation;
++        uint64_t binding_generation;
++        uint64_t byte_size;
++        uint64_t consume_count;
++        uint64_t copied_bytes;
++        uint64_t read_count;
++        uint64_t write_count;
++        uint32_t kind;
++        uint32_t bound;
++        uint32_t immutable;
++        uint32_t placement;
++        int32_t  expert;
++        int32_t  layer;
++        uint32_t ref_count;
++        uint32_t reserved;
++        char     tensor_name[160];
++    };
++
++    struct llama_streaming_state {
++        uint64_t context_id;
++        uint64_t execution_generation;
++        uint64_t model_binding_generation;
++        uint64_t total_expert_consumptions;
++        uint64_t total_dense_consumptions;
++        uint64_t paged_block_reads;
++        uint64_t paged_token_writes;
++        uint64_t last_table_generation;
++        uint64_t total_copy_bytes;
++        uint64_t reserved;
++        uint32_t contract_version;
++        uint32_t inflight;
++        uint32_t synchronized;
++        uint32_t active_windows;
++        uint32_t registered_expert_resources;
++        uint32_t bound_expert_resources;
++        uint32_t registered_dense_resources;
++        uint32_t bound_dense_resources;
++        uint32_t paged_registered_blocks;
++        uint32_t paged_active_sequences;
++    };
++
++    LLAMA_API uint32_t llama_streaming_contract_version(void);
++    LLAMA_API int32_t llama_context_stream_register_resource(
++            struct llama_context * ctx,
++            const struct llama_stream_resource_desc * desc);
++    LLAMA_API int32_t llama_context_stream_unregister_resource(
++            struct llama_context * ctx,
++            const struct llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation,
++            struct llama_stream_bind_result * out);
++    LLAMA_API int32_t llama_context_stream_bind_resource(
++            struct llama_context * ctx,
++            const struct llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation,
++            struct llama_stream_bind_result * out);
++    LLAMA_API int32_t llama_context_stream_unbind_resource(
++            struct llama_context * ctx,
++            const struct llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation,
++            struct llama_stream_bind_result * out);
++    LLAMA_API int32_t llama_context_streaming_resource_count(
++            const struct llama_context * ctx,
++            uint32_t kind);
++    LLAMA_API int32_t llama_context_streaming_resource_info(
++            const struct llama_context * ctx,
++            uint32_t kind,
++            uint32_t index,
++            struct llama_stream_resource_info * out);
++    LLAMA_API int32_t llama_context_streaming_state(
++            const struct llama_context * ctx,
++            struct llama_streaming_state * out);
++
+     // Independent CUDA-resident layer storage. stage_layer_cuda allocates all
+     // blk.N weight tensors in a dedicated CUDA buffer (via the context's CUDA
+     // backend) and registers name substitutions applied after each new graph
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 0e477c3..e36bf16 100755
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1311,6 +1311,192 @@ int32_t llama_context::unbind_all_experts(
+             nullptr, 0, true, expected_generation, out);
+ }
+ 
++int32_t llama_context::mutate_stream_resource(uint32_t kind,
++        const std::function<int32_t()> & apply) {
++    const bool expert_kind = kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT;
++    if (!expert_kind && kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++    }
++    if (has_inflight_execution()) {
++        if (!expert_kind || !expert_in_callback) {
++            return llama_stream_status::LLAMA_STREAM_BUSY;
++        }
++        if (model.active_contexts() != 1 || model.inflight_contexts() != 1) {
++            return llama_stream_status::LLAMA_STREAM_BUSY;
++        }
++        return apply();
++    }
++    if (model.inflight_contexts() != 0) {
++        return llama_stream_status::LLAMA_STREAM_BUSY;
++    }
++    std::unique_lock<std::shared_mutex> gate(model.execution_gate(), std::try_to_lock);
++    if (!gate.owns_lock()) {
++        return llama_stream_status::LLAMA_STREAM_BUSY;
++    }
++    return apply();
++}
++
++int32_t llama_context::stream_register_resource(const llama_stream_resource_desc * desc) {
++    if (desc == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    const uint32_t kind = desc->kind;
++    if (kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT &&
++        kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++    }
++    return mutate_stream_resource(kind, [&]() {
++        return const_cast<llama_model &>(model).stream_register_resource(desc);
++    });
++}
++
++int32_t llama_context::stream_unregister_resource(const llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (ref == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return mutate_stream_resource(ref->kind, [&]() {
++        return const_cast<llama_model &>(model).stream_unregister_resource(
++                ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context::stream_bind_resource(const llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (ref == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return mutate_stream_resource(ref->kind, [&]() {
++        return const_cast<llama_model &>(model).stream_bind_resource(
++                ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context::stream_unbind_resource(const llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (ref == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return mutate_stream_resource(ref->kind, [&]() {
++        return const_cast<llama_model &>(model).stream_unbind_resource(
++                ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context::streaming_resource_count(uint32_t kind) const {
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_NONE) {
++        int32_t total = model.stream_resource_count(
++                llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, false);
++        if (total < 0) {
++            return total;
++        }
++        int32_t dense = model.stream_resource_count(
++                llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE, false);
++        if (dense < 0) {
++            return dense;
++        }
++        total += dense;
++        if (memory != nullptr) {
++            int32_t kv = memory->streaming_kv_block_count();
++            if (kv > 0) {
++                total += kv;
++            }
++        }
++        return total;
++    }
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT ||
++        kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        return model.stream_resource_count(kind, false);
++    }
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_PAGED_KV) {
++        return memory != nullptr ? memory->streaming_kv_block_count() : 0;
++    }
++    return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++}
++
++int32_t llama_context::streaming_resource_info(uint32_t kind, uint32_t index,
++        llama_stream_resource_info * out) const {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_NONE) {
++        const int32_t n_expert = model.stream_resource_count(
++                llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, false);
++        if (n_expert < 0) {
++            return n_expert;
++        }
++        if (index < static_cast<uint32_t>(n_expert)) {
++            return model.stream_resource_info(
++                    llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, index, out);
++        }
++        const uint32_t dense_index = index - static_cast<uint32_t>(n_expert);
++        const int32_t n_dense = model.stream_resource_count(
++                llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE, false);
++        if (n_dense < 0) {
++            return n_dense;
++        }
++        if (dense_index < static_cast<uint32_t>(n_dense)) {
++            return model.stream_resource_info(
++                    llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE, dense_index, out);
++        }
++        if (memory != nullptr) {
++            return memory->streaming_kv_block_info(
++                    dense_index - static_cast<uint32_t>(n_dense), out);
++        }
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT ||
++        kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        return model.stream_resource_info(kind, index, out);
++    }
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_PAGED_KV) {
++        if (memory == nullptr) {
++            return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++        }
++        return memory->streaming_kv_block_info(index, out);
++    }
++    return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++}
++
++int32_t llama_context::streaming_state(llama_streaming_state * out) const {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    out->contract_version = 1;
++    out->context_id = context_id;
++    out->execution_generation = execution_generation;
++    out->inflight = has_inflight_execution() ? 1u : 0u;
++    out->synchronized = out->inflight ? 0u : 1u;
++    out->active_windows = static_cast<uint32_t>(active_expert_windows.size());
++    out->model_binding_generation = model.streaming_binding_generation();
++    out->registered_expert_resources = static_cast<uint32_t>(model.stream_resource_count(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, false));
++    out->bound_expert_resources = static_cast<uint32_t>(model.stream_resource_count(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, true));
++    out->registered_dense_resources = static_cast<uint32_t>(model.stream_resource_count(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE, false));
++    out->bound_dense_resources = static_cast<uint32_t>(model.stream_resource_count(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE, true));
++    out->total_expert_consumptions = model.stream_total_consumptions(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT);
++    out->total_dense_consumptions = model.stream_total_consumptions(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE);
++    out->total_copy_bytes = model.stream_total_copied_bytes();
++    if (memory != nullptr) {
++        llama_paged_kv_state paged = {};
++        if (memory->paged_kv_get_state(&paged) == LLAMA_PAGED_KV_OK) {
++            out->paged_block_reads = paged.total_block_reads;
++            out->paged_token_writes = paged.total_token_writes;
++            out->last_table_generation = paged.last_table_generation;
++            out->paged_registered_blocks = paged.registered_blocks;
++            out->paged_active_sequences = paged.active_sequences;
++        }
++    }
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
+ uint32_t llama_context::n_ctx() const {
+     return cparams.n_ctx;
+ }
+@@ -5805,6 +5991,107 @@ int32_t llama_context_unbind_all_experts(
+ 
+ #undef LLAMA_CONTEXT_EXPERT_FFI_TRY
+ 
++uint32_t llama_streaming_contract_version(void) {
++    return 1;
++}
++
++static int32_t llama_stream_ffi_guard(const std::function<int32_t()> & fn) {
++    try {
++        return fn();
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (...) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++}
++
++int32_t llama_context_stream_register_resource(
++        struct llama_context * ctx,
++        const struct llama_stream_resource_desc * desc) {
++    if (ctx == nullptr || desc == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->stream_register_resource(desc);
++    });
++}
++
++int32_t llama_context_stream_unregister_resource(
++        struct llama_context * ctx,
++        const struct llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation,
++        struct llama_stream_bind_result * out) {
++    if (ctx == nullptr || ref == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->stream_unregister_resource(ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context_stream_bind_resource(
++        struct llama_context * ctx,
++        const struct llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation,
++        struct llama_stream_bind_result * out) {
++    if (ctx == nullptr || ref == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->stream_bind_resource(ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context_stream_unbind_resource(
++        struct llama_context * ctx,
++        const struct llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation,
++        struct llama_stream_bind_result * out) {
++    if (ctx == nullptr || ref == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->stream_unbind_resource(ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context_streaming_resource_count(
++        const struct llama_context * ctx,
++        uint32_t kind) {
++    if (ctx == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->streaming_resource_count(kind);
++    });
++}
++
++int32_t llama_context_streaming_resource_info(
++        const struct llama_context * ctx,
++        uint32_t kind,
++        uint32_t index,
++        struct llama_stream_resource_info * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->streaming_resource_info(kind, index, out);
++    });
++}
++
++int32_t llama_context_streaming_state(
++        const struct llama_context * ctx,
++        struct llama_streaming_state * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->streaming_state(out);
++    });
++}
++
+ uint32_t llama_paged_kv_contract_version(void) {
+     return 1;
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 6fd22ee..ef743f4 100755
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -97,6 +97,19 @@ struct llama_context {
+     int32_t expert_lifecycle_state(struct llama_context_expert_lifecycle_state * out) const;
+     int32_t bind_expert_slices(const llama_expert_slice_binding * bindings, size_t n_bindings,
+             uint64_t expected_generation, llama_expert_bind_result * out);
++    // R11.8 unified streaming execution resources and completion/observation.
++    int32_t mutate_stream_resource(uint32_t kind, const std::function<int32_t()> & apply);
++    int32_t stream_register_resource(const llama_stream_resource_desc * desc);
++    int32_t stream_unregister_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_bind_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_unbind_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t streaming_resource_count(uint32_t kind) const;
++    int32_t streaming_resource_info(uint32_t kind, uint32_t index,
++            llama_stream_resource_info * out) const;
++    int32_t streaming_state(llama_streaming_state * out) const;
+     int32_t unbind_expert_slices(const llama_expert_slice_ref * refs, size_t n_refs,
+             uint64_t expected_generation, llama_expert_bind_result * out);
+     int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 64243d8..c99569f 100755
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -2961,6 +2961,8 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl
+             block.k_bytes = src.k_bytes;
+             block.v_bytes = src.v_bytes;
+             block.immutable = src.immutable != 0;
++            block.read_count = 0;
++            block.write_count = 0;
+             paged_blocks.emplace(src.id, block);
+         }
+     } catch (const std::bad_alloc &) {
+@@ -3125,6 +3127,60 @@ int32_t llama_kv_cache::paged_kv_get_sequence_info(llama_seq_id seq_id, llama_pa
+     return LLAMA_PAGED_KV_OK;
+ }
+ 
++int32_t llama_kv_cache::streaming_kv_block_count() const {
++    if (!paged) {
++        return 0;
++    }
++    return static_cast<int32_t>(paged_blocks.size());
++}
++
++int32_t llama_kv_cache::streaming_kv_block_info(uint32_t index,
++        llama_stream_resource_info * out) const {
++    if (out == nullptr) {
++        return LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    if (!paged) {
++        return LLAMA_STREAM_UNSUPPORTED;
++    }
++    std::vector<uint64_t> ids;
++    ids.reserve(paged_blocks.size());
++    for (const auto & entry : paged_blocks) {
++        ids.push_back(entry.first);
++    }
++    std::sort(ids.begin(), ids.end());
++    if (index >= ids.size()) {
++        return LLAMA_STREAM_NOT_FOUND;
++    }
++    const auto it = paged_blocks.find(ids[index]);
++    if (it == paged_blocks.end()) {
++        return LLAMA_STREAM_NOT_FOUND;
++    }
++    const auto & block = it->second;
++    uint32_t refs = 0;
++    const auto ref_it = paged_block_refs.find(block.id);
++    if (ref_it != paged_block_refs.end()) {
++        refs = ref_it->second;
++    }
++    out->resource_id = block.id;
++    out->resource_generation = block.generation;
++    out->binding_generation = paged_last_table_generation;
++    out->byte_size = static_cast<uint64_t>(block.k_bytes) + static_cast<uint64_t>(block.v_bytes);
++    out->consume_count = __atomic_load_n(&block.read_count, __ATOMIC_RELAXED);
++    out->read_count = out->consume_count;
++    out->write_count = __atomic_load_n(&block.write_count, __ATOMIC_RELAXED);
++    out->copied_bytes = 0;
++    out->kind = llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_PAGED_KV;
++    out->bound = refs > 0 ? 1u : 0u;
++    out->immutable = block.immutable ? 1u : 0u;
++    out->placement = llama_stream_placement::LLAMA_STREAM_PLACEMENT_EXTERNAL_HOST;
++    out->expert = -1;
++    out->layer = -1;
++    out->ref_count = refs;
++    std::snprintf(out->tensor_name, sizeof(out->tensor_name), "paged_kv_block");
++    return LLAMA_STREAM_OK;
++}
++
+ bool llama_kv_cache::paged_validate_ubatch(const llama_ubatch & ubatch) const {
+     if (!paged || !paged_configured || ubatch.token == nullptr || ubatch.pos == nullptr) {
+         return false;
+@@ -3201,6 +3257,7 @@ void llama_kv_cache::paged_kv_store_layer(
+                 llama_paged_kv_write_elem(v_row, (size_t) h * paged_head_dim_v + d, paged_type_v, value);
+             }
+         }
++        __atomic_fetch_add(&block->write_count, 1, __ATOMIC_RELAXED);
+     }
+     paged_total_token_writes.fetch_add((uint64_t) n_tokens, std::memory_order_relaxed);
+ }
+@@ -3377,6 +3434,7 @@ void llama_kv_cache::paged_kv_attn_layer(
+         uint32_t j;
+         const uint8_t * k_head;
+         const uint8_t * v_head;
++        paged_block * block;
+     };
+ 
+     std::vector<float> q_f32;
+@@ -3415,13 +3473,14 @@ void llama_kv_cache::paged_kv_attn_layer(
+             }
+             const uint64_t logical = (uint64_t) pk / paged_block_tokens;
+             GGML_ASSERT(logical < seq.block_ids.size());
+-            const auto * block = paged_find_block(seq.block_ids[logical]);
++            auto * block = const_cast<paged_block *>(paged_find_block(seq.block_ids[logical]));
+             GGML_ASSERT(block != nullptr);
++            __atomic_fetch_add(&block->read_count, 1, __ATOMIC_RELAXED);
+             const uint32_t slot = (uint32_t) ((uint64_t) pk % paged_block_tokens);
+             const size_t row_index = (size_t) il * paged_block_tokens + slot;
+             const uint8_t * k_row = (const uint8_t *) block->k + row_index * paged_row_bytes_k;
+             const uint8_t * v_row = (const uint8_t *) block->v + row_index * paged_row_bytes_v;
+-            active.push_back({ j, k_row + (size_t) h_kv * k_head_bytes, v_row + (size_t) h_kv * v_head_bytes });
++            active.push_back({ j, k_row + (size_t) h_kv * k_head_bytes, v_row + (size_t) h_kv * v_head_bytes, block });
+         }
+ 
+         if (!active.empty()) {
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 338654a..dd4f46e 100755
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -157,6 +157,8 @@ public:
+     int32_t paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) override;
+     int32_t paged_kv_get_state(llama_paged_kv_state * out) const override;
+     int32_t paged_kv_get_sequence_info(llama_seq_id seq_id, llama_paged_kv_sequence_info * out) const override;
++    int32_t streaming_kv_block_count() const override;
++    int32_t streaming_kv_block_info(uint32_t index, llama_stream_resource_info * out) const override;
+ 
+     bool is_paged() const;
+ 
+@@ -365,6 +367,8 @@ private:
+         size_t k_bytes = 0;
+         size_t v_bytes = 0;
+         bool immutable = false;
++        uint64_t read_count = 0;
++        uint64_t write_count = 0;
+     };
+     struct paged_sequence {
+         uint64_t generation = 0;
+diff --git a/src/llama-memory.h b/src/llama-memory.h
+index 955f32e..87c31f3 100755
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -152,6 +152,11 @@ struct llama_memory_i {
+         GGML_UNUSED(seq_id); GGML_UNUSED(out);
+         return LLAMA_PAGED_KV_UNSUPPORTED;
+     }
++    virtual int32_t streaming_kv_block_count() const { return 0; }
++    virtual int32_t streaming_kv_block_info(uint32_t index, llama_stream_resource_info * out) const {
++        GGML_UNUSED(index); GGML_UNUSED(out);
++        return LLAMA_STREAM_UNSUPPORTED;
++    }
+ 
+     //
+     // state write/read
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index e3c39b0..e34ebf7 100755
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1273,6 +1273,22 @@ struct llama_expert_slot_table_state {
+     std::vector<ggml_expert_data> slots;
+ };
+ 
++struct llama_stream_resource_state {
++    uint64_t resource_id = 0;
++    uint64_t generation = 0;
++    uint32_t kind = llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_NONE;
++    std::string tensor_name;
++    int32_t layer = -1;
++    int32_t expert = -1;
++    ggml_tensor * tensor = nullptr;
++    const void * data = nullptr;
++    size_t bytes = 0;
++    uint64_t consume_count = 0;
++    bool bound = false;
++    uint64_t binding_generation = 0;
++    ggml_expert_data slot{ nullptr, nullptr };
++};
++
+ struct llama_model::impl {
+     impl() = default;
+     ~impl() = default;
+@@ -1321,6 +1337,14 @@ struct llama_model::impl {
+     uint64_t expert_binding_generation = 0;
+     std::vector<std::unique_ptr<llama_expert_bound_slice_state>> expert_bindings;
+     std::map<ggml_tensor *, std::unique_ptr<llama_expert_slot_table_state>> expert_tables;
++
++    // R11.8 external streaming resources (model-scoped metadata + bindings)
++    std::map<uint64_t, std::unique_ptr<llama_stream_resource_state>> stream_resources;
++    std::map<std::pair<ggml_tensor *, int32_t>, uint64_t> stream_expert_bindings;
++    std::map<ggml_tensor *, uint64_t> stream_dense_bindings;
++    uint64_t streaming_binding_generation = 0;
++    uint64_t streaming_retired_expert_consumptions = 0;
++    uint64_t streaming_retired_dense_consumptions = 0;
+ };
+ 
+ llama_model::llama_model(const llama_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
+@@ -3842,6 +3866,11 @@ int32_t llama_model::bind_expert_slices(
+             if (!seen.emplace(request.tensor_name, request.expert).second) {
+                 return llama_expert_error::LLAMA_EXPERT_ERR_DUPLICATE;
+             }
++            if (pimpl->stream_expert_bindings.find(
++                    std::make_pair(const_cast<ggml_tensor *>(tensor), request.expert)) !=
++                    pimpl->stream_expert_bindings.end()) {
++                return llama_expert_error::LLAMA_EXPERT_ERR_BUSY;
++            }
+             auto item = std::make_unique<llama_expert_bound_slice_state>();
+             item->tensor_name = request.tensor_name;
+             item->layer = layer;
+@@ -4009,7 +4038,7 @@ int32_t llama_model::unbind_all_experts(
+     if (expected_generation != 0 && expected_generation != pimpl->expert_binding_generation) {
+         return llama_expert_error::LLAMA_EXPERT_ERR_STALE_GENERATION;
+     }
+-    if (pimpl->expert_bindings.empty()) {
++    if (pimpl->expert_bindings.empty() && pimpl->stream_expert_bindings.empty()) {
+         out->binding_generation = pimpl->expert_binding_generation;
+         return llama_expert_error::LLAMA_EXPERT_OK;
+     }
+@@ -4024,7 +4053,31 @@ int32_t llama_model::unbind_all_experts(
+             table_it->second->slots[static_cast<size_t>(binding->expert)].consume_counter = nullptr;
+         }
+     }
+-    const uint32_t removed = static_cast<uint32_t>(pimpl->expert_bindings.size());
++    uint32_t removed_stream = 0;
++    for (const auto & [key, id] : pimpl->stream_expert_bindings) {
++        auto it_res = pimpl->stream_resources.find(id);
++        if (it_res == pimpl->stream_resources.end() || it_res->second == nullptr) {
++            continue;
++        }
++        auto & state = *it_res->second;
++        released_bytes += state.bytes;
++        auto table_it = pimpl->expert_tables.find(state.tensor);
++        if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
++            state.expert >= 0 &&
++            static_cast<size_t>(state.expert) < table_it->second->slots.size()) {
++            table_it->second->slots[static_cast<size_t>(state.expert)].data = nullptr;
++            table_it->second->slots[static_cast<size_t>(state.expert)].consume_counter = nullptr;
++        }
++        state.bound = false;
++        state.binding_generation = 0;
++        state.slot = { nullptr, nullptr };
++        ++removed_stream;
++    }
++    if (removed_stream > 0) {
++        pimpl->stream_expert_bindings.clear();
++        pimpl->streaming_binding_generation += 1;
++    }
++    const uint32_t removed = static_cast<uint32_t>(pimpl->expert_bindings.size()) + removed_stream;
+     pimpl->expert_bindings.clear();
+     pimpl->expert_binding_generation += 1;
+     out->binding_generation = pimpl->expert_binding_generation;
+@@ -4033,6 +4086,483 @@ int32_t llama_model::unbind_all_experts(
+     return llama_expert_error::LLAMA_EXPERT_OK;
+ }
+ 
++static bool llama_stream_dense_tensor_bindable(const llama_model * model, const ggml_tensor * tensor) {
++    if (model == nullptr || tensor == nullptr || tensor->buffer == nullptr) {
++        return false;
++    }
++    if (!ggml_backend_buffer_is_host(tensor->buffer) || tensor->extra != nullptr) {
++        return false;
++    }
++    if (!ggml_is_contiguous(tensor) || ggml_n_dims(tensor) != 2 ||
++        tensor->ne[2] != 1 || tensor->ne[3] != 1) {
++        return false;
++    }
++    if (ggml_nbytes(tensor) == 0) {
++        return false;
++    }
++    if (llama_model_effective_gpu_layers(model) > 0) {
++        return false;
++    }
++    int32_t layer = -1;
++    int32_t kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++    if (llama_model_expert_classify(model, tensor, &layer, &kind) != llama_expert_error::LLAMA_EXPERT_OK) {
++        return false;
++    }
++    if (kind != llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER) {
++        return false;
++    }
++    // Only rank-2 weight matrices consumed by native MUL_MAT may be bound.
++    // Token embeddings use GET_ROWS and are deliberately excluded.
++    if (tensor->ne[0] <= 0 || tensor->ne[1] <= 0) {
++        return false;
++    }
++    return true;
++}
++
++// Reject names that are not a supported dense weight matrix (layer weights or
++// final output projection). The tensor layout is validated separately.
++static bool llama_stream_dense_tensor_name_bindable(const llama_model * model, const ggml_tensor * tensor,
++        int32_t * out_layer) {
++    if (model == nullptr || tensor == nullptr || out_layer == nullptr) {
++        return false;
++    }
++    int32_t layer = -1;
++    int32_t kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++    if (llama_model_expert_classify(model, tensor, &layer, &kind) != llama_expert_error::LLAMA_EXPERT_OK) {
++        return false;
++    }
++    if (kind == llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED ||
++        kind == llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_SHARED) {
++        return false;
++    }
++    bool supported_name = false;
++    for (const auto & entry : model->tensors_by_name) {
++        if (entry.second != tensor) {
++            continue;
++        }
++        const std::string & name = entry.first;
++        if (name == "output.weight") {
++            layer = -1;
++            supported_name = true;
++        } else {
++            int parsed = -1;
++            if (std::sscanf(name.c_str(), "blk.%d.", &parsed) == 1 &&
++                parsed >= 0 && parsed < (int32_t) model->hparams.n_layer() &&
++                name.size() > 6 &&
++                name.compare(name.size() - 7, 7, ".weight") == 0) {
++                layer = parsed;
++                supported_name = true;
++            }
++        }
++        break;
++    }
++    if (!supported_name) {
++        return false;
++    }
++    *out_layer = layer;
++    return true;
++}
++
++static int32_t llama_stream_validate_ref(const llama_stream_resource_ref * ref) {
++    if (ref == nullptr || ref->resource_id == 0 || ref->generation == 0) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    if (ref->kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT &&
++        ref->kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++    }
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_register_resource(const llama_stream_resource_desc * desc) {
++    if (desc == nullptr || desc->resource_id == 0 || desc->generation == 0 ||
++        desc->tensor_name == nullptr || desc->data == nullptr || desc->byte_size == 0 ||
++        desc->alignment == 0 ||
++        (desc->alignment & (desc->alignment - 1)) != 0 ||
++        desc->alignment > 64) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    if (desc->kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT &&
++        desc->kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++    }
++    if ((desc->access & llama_stream_resource_access::LLAMA_STREAM_ACCESS_WRITE) != 0 ||
++        (desc->access & llama_stream_resource_access::LLAMA_STREAM_ACCESS_READ) == 0) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++    }
++    if ((reinterpret_cast<uintptr_t>(desc->data) % desc->alignment) != 0) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++    }
++    if (llama_model_effective_gpu_layers(this) > 0) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++    }
++    const ggml_tensor * tensor = this->get_tensor(desc->tensor_name);
++    if (tensor == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    int32_t layer = -1;
++    int32_t expert = -1;
++    size_t expected_bytes = 0;
++    if (desc->kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++        if (desc->expert < 0) {
++            return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++        }
++        int32_t tensor_layer = -1;
++        int32_t tensor_kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++        llama_model_expert_classify(this, tensor, &tensor_layer, &tensor_kind);
++        if (tensor_kind != llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED) {
++            return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++        }
++        if (desc->expert >= (int32_t) tensor->ne[2]) {
++            return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++        }
++        if (!llama_model_expert_slice_bindable(this, tensor)) {
++            return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++        }
++        expected_bytes = tensor->nb[2];
++        layer = tensor_layer;
++        expert = desc->expert;
++    } else {
++        if (desc->expert != -1) {
++            return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++        }
++        if (!llama_stream_dense_tensor_name_bindable(this, tensor, &layer) ||
++            !llama_stream_dense_tensor_bindable(this, tensor)) {
++            return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++        }
++        expected_bytes = ggml_nbytes(tensor);
++        expert = -1;
++    }
++    if (desc->layer != -1 && desc->layer != layer) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    if (desc->byte_size != expected_bytes) {
++        return llama_stream_status::LLAMA_STREAM_SIZE_MISMATCH;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (pimpl->stream_resources.find(desc->resource_id) != pimpl->stream_resources.end()) {
++        return llama_stream_status::LLAMA_STREAM_DUPLICATE;
++    }
++    try {
++        auto state = std::make_unique<llama_stream_resource_state>();
++        state->resource_id = desc->resource_id;
++        state->generation = desc->generation;
++        state->kind = desc->kind;
++        state->tensor_name = desc->tensor_name;
++        state->layer = layer;
++        state->expert = expert;
++        state->tensor = const_cast<ggml_tensor *>(tensor);
++        state->data = desc->data;
++        state->bytes = desc->byte_size;
++        state->consume_count = 0;
++        state->bound = false;
++        state->binding_generation = 0;
++        state->slot = { nullptr, nullptr };
++        pimpl->stream_resources.emplace(desc->resource_id, std::move(state));
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_unregister_resource(const llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    const int32_t valid = llama_stream_validate_ref(ref);
++    if (valid != llama_stream_status::LLAMA_STREAM_OK) {
++        return valid;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_binding_generation != 0 &&
++        expected_binding_generation != pimpl->streaming_binding_generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    auto it = pimpl->stream_resources.find(ref->resource_id);
++    if (it == pimpl->stream_resources.end() || it->second == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    const auto & state = *it->second;
++    if (state.kind != ref->kind) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    if (state.generation != ref->generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    if (state.bound) {
++        return llama_stream_status::LLAMA_STREAM_BUSY;
++    }
++    const uint64_t bytes = state.bytes;
++    if (state.kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++        pimpl->streaming_retired_expert_consumptions += __atomic_load_n(
++                &state.consume_count, __ATOMIC_RELAXED);
++    } else if (state.kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        pimpl->streaming_retired_dense_consumptions += __atomic_load_n(
++                &state.consume_count, __ATOMIC_RELAXED);
++    }
++    pimpl->stream_resources.erase(it);
++    pimpl->streaming_binding_generation += 1;
++    out->binding_generation = pimpl->streaming_binding_generation;
++    out->removed_count = 1;
++    out->released_bytes = bytes;
++    out->copied_bytes = 0;
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_bind_resource(const llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    const int32_t valid = llama_stream_validate_ref(ref);
++    if (valid != llama_stream_status::LLAMA_STREAM_OK) {
++        return valid;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_binding_generation != 0 &&
++        expected_binding_generation != pimpl->streaming_binding_generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    auto it = pimpl->stream_resources.find(ref->resource_id);
++    if (it == pimpl->stream_resources.end() || it->second == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    llama_stream_resource_state & state = *it->second;
++    if (state.kind != ref->kind) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    if (state.generation != ref->generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    uint64_t replaced = 0;
++    if (state.bound) {
++        out->binding_generation = pimpl->streaming_binding_generation;
++        out->bound_count = 1;
++        out->replaced_count = 0;
++        out->copied_bytes = 0;
++        return llama_stream_status::LLAMA_STREAM_OK;
++    }
++    try {
++        if (state.kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++            const auto key = std::make_pair(state.tensor, state.expert);
++            for (const auto & legacy : pimpl->expert_bindings) {
++                if (legacy != nullptr && legacy->tensor == state.tensor &&
++                    legacy->expert == state.expert) {
++                    return llama_stream_status::LLAMA_STREAM_CONFLICT;
++                }
++            }
++            auto table_it = pimpl->expert_tables.find(state.tensor);
++            if (table_it == pimpl->expert_tables.end()) {
++                auto table = std::make_unique<llama_expert_slot_table_state>();
++                table->slots.assign(static_cast<size_t>(state.tensor->ne[2]),
++                        ggml_expert_data{ nullptr, nullptr });
++                table_it = pimpl->expert_tables.emplace(state.tensor, std::move(table)).first;
++            }
++            auto old_it = pimpl->stream_expert_bindings.find(key);
++            llama_stream_resource_state * old_state = nullptr;
++            if (old_it != pimpl->stream_expert_bindings.end()) {
++                auto old_res = pimpl->stream_resources.find(old_it->second);
++                if (old_res != pimpl->stream_resources.end()) {
++                    old_state = old_res->second.get();
++                }
++                old_it->second = state.resource_id;
++                replaced = 1;
++            } else {
++                // Reserve all fallible map state before writing any tensor/slot
++                // pointer so an allocation failure cannot leave partial state.
++                pimpl->stream_expert_bindings.emplace(key, state.resource_id);
++            }
++            auto & table = *table_it->second;
++            state.tensor->expert_data = table.slots.data();
++            table.slots[static_cast<size_t>(state.expert)].data = state.data;
++            table.slots[static_cast<size_t>(state.expert)].consume_counter =
++                    &state.consume_count;
++            if (old_state != nullptr) {
++                old_state->bound = false;
++                old_state->slot = { nullptr, nullptr };
++            }
++        } else {
++            auto old_it = pimpl->stream_dense_bindings.find(state.tensor);
++            if (state.tensor->expert_data != nullptr && old_it == pimpl->stream_dense_bindings.end()) {
++                return llama_stream_status::LLAMA_STREAM_CONFLICT;
++            }
++            llama_stream_resource_state * old_state = nullptr;
++            if (old_it != pimpl->stream_dense_bindings.end()) {
++                auto old_res = pimpl->stream_resources.find(old_it->second);
++                if (old_res != pimpl->stream_resources.end()) {
++                    old_state = old_res->second.get();
++                }
++                old_it->second = state.resource_id;
++                replaced = 1;
++            } else {
++                pimpl->stream_dense_bindings.emplace(state.tensor, state.resource_id);
++            }
++            state.slot.data = state.data;
++            state.slot.consume_counter = &state.consume_count;
++            state.tensor->expert_data = &state.slot;
++            if (old_state != nullptr) {
++                old_state->bound = false;
++                old_state->slot = { nullptr, nullptr };
++            }
++        }
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    state.bound = true;
++    state.binding_generation = pimpl->streaming_binding_generation + 1;
++    pimpl->streaming_binding_generation += 1;
++    out->binding_generation = pimpl->streaming_binding_generation;
++    out->bound_count = 1;
++    out->replaced_count = replaced;
++    out->copied_bytes = 0;
++    out->released_bytes = 0;
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_unbind_resource(const llama_stream_resource_ref * ref,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    const int32_t valid = llama_stream_validate_ref(ref);
++    if (valid != llama_stream_status::LLAMA_STREAM_OK) {
++        return valid;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_binding_generation != 0 &&
++        expected_binding_generation != pimpl->streaming_binding_generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    auto it = pimpl->stream_resources.find(ref->resource_id);
++    if (it == pimpl->stream_resources.end() || it->second == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    llama_stream_resource_state & state = *it->second;
++    if (state.kind != ref->kind) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    if (state.generation != ref->generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    if (!state.bound) {
++        return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++    }
++    if (state.kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++        auto table_it = pimpl->expert_tables.find(state.tensor);
++        if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
++            state.expert >= 0 &&
++            static_cast<size_t>(state.expert) < table_it->second->slots.size()) {
++            table_it->second->slots[static_cast<size_t>(state.expert)].data = nullptr;
++            table_it->second->slots[static_cast<size_t>(state.expert)].consume_counter = nullptr;
++        }
++        pimpl->stream_expert_bindings.erase(std::make_pair(state.tensor, state.expert));
++    } else {
++        if (state.tensor->expert_data == &state.slot) {
++            state.tensor->expert_data = nullptr;
++        }
++        auto it_dense = pimpl->stream_dense_bindings.find(state.tensor);
++        if (it_dense != pimpl->stream_dense_bindings.end() &&
++            it_dense->second == state.resource_id) {
++            pimpl->stream_dense_bindings.erase(it_dense);
++        }
++    }
++    state.bound = false;
++    state.binding_generation = 0;
++    state.slot = { nullptr, nullptr };
++    pimpl->streaming_binding_generation += 1;
++    out->binding_generation = pimpl->streaming_binding_generation;
++    out->removed_count = 1;
++    out->released_bytes = state.bytes;
++    out->copied_bytes = 0;
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_resource_count(uint32_t kind, bool bound_only) const {
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    int32_t count = 0;
++    for (const auto & entry : pimpl->stream_resources) {
++        const auto * state = entry.second.get();
++        if (state == nullptr || (kind != 0 && state->kind != kind) ||
++            (bound_only && !state->bound)) {
++            continue;
++        }
++        ++count;
++    }
++    return count;
++}
++
++int32_t llama_model::stream_resource_info(uint32_t kind, uint32_t index,
++        llama_stream_resource_info * out) const {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    uint32_t seen = 0;
++    for (const auto & entry : pimpl->stream_resources) {
++        const auto * state = entry.second.get();
++        if (state == nullptr || (kind != 0 && state->kind != kind)) {
++            continue;
++        }
++        if (seen != index) {
++            ++seen;
++            continue;
++        }
++        out->resource_id = state->resource_id;
++        out->resource_generation = state->generation;
++        out->binding_generation = state->bound ? state->binding_generation : 0;
++        out->byte_size = state->bytes;
++        out->consume_count = __atomic_load_n(&state->consume_count, __ATOMIC_RELAXED);
++        out->read_count = out->consume_count;
++        out->copied_bytes = 0;
++        out->kind = state->kind;
++        out->bound = state->bound ? 1u : 0u;
++        out->immutable = 1;
++        out->placement = llama_stream_placement::LLAMA_STREAM_PLACEMENT_EXTERNAL_HOST;
++        out->expert = state->expert;
++        out->layer = state->layer;
++        out->ref_count = state->bound ? 1u : 0u;
++        std::snprintf(out->tensor_name, sizeof(out->tensor_name), "%s", state->tensor_name.c_str());
++        return llama_stream_status::LLAMA_STREAM_OK;
++    }
++    return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++}
++
++uint64_t llama_model::stream_total_consumptions(uint32_t kind) const {
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    uint64_t total = 0;
++    if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++        total += pimpl->streaming_retired_expert_consumptions;
++    } else if (kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_DENSE) {
++        total += pimpl->streaming_retired_dense_consumptions;
++    }
++    for (const auto & entry : pimpl->stream_resources) {
++        const auto * state = entry.second.get();
++        if (state == nullptr || (kind != 0 && state->kind != kind)) {
++            continue;
++        }
++        total += __atomic_load_n(&state->consume_count, __ATOMIC_RELAXED);
++    }
++    return total;
++}
++
++uint64_t llama_model::stream_total_copied_bytes() const {
++    return 0; // external streaming resources are consumed directly (zero-copy)
++}
++
++uint64_t llama_model::streaming_binding_generation() const {
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    return pimpl->streaming_binding_generation;
++}
++
+ uint32_t llama_model_expert_contract_version(void) {
+     return 1;
+ }
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 90453fc..d0095aa 100755
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -779,6 +779,21 @@ struct llama_model {
+             uint64_t expected_generation, llama_expert_bind_result * out);
+     int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
+ 
++    // R11.8 unified external streaming resources (expert slices and dense tensors)
++    int32_t stream_register_resource(const llama_stream_resource_desc * desc);
++    int32_t stream_unregister_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_bind_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_unbind_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_resource_count(uint32_t kind, bool bound_only) const;
++    int32_t stream_resource_info(uint32_t kind, uint32_t index,
++            llama_stream_resource_info * out) const;
++    uint64_t stream_total_consumptions(uint32_t kind) const;
++    uint64_t stream_total_copied_bytes() const;
++    uint64_t streaming_binding_generation() const;
++
+     // total number of parameters in the model
+     uint64_t n_elements() const;
+ 
