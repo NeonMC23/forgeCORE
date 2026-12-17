@@ -80,6 +80,20 @@ fn max_abs_diff(left: &[f32], right: &[f32]) -> f32 {
         .fold(0.0f32, f32::max)
 }
 
+fn dense_tensor(model: &Model, name: &str) -> (Vec<u8>, String) {
+    let info = model
+        .tensor_storage()
+        .expect("tensor storage")
+        .into_iter()
+        .find(|info| info.name == name)
+        .unwrap_or_else(|| panic!("dense tensor {name} not found"));
+    let mut bytes = vec![0u8; info.tensor_bytes as usize];
+    model
+        .read_tensor_bytes(name, 0, &mut bytes)
+        .unwrap_or_else(|error| panic!("read dense {name}: {error}"));
+    (bytes, info.type_name)
+}
+
 fn argmax(values: &[f32]) -> u32 {
     values
         .iter()
@@ -371,4 +385,222 @@ fn real_moe_model_dynamic_expert_streaming_matches_baseline() {
         std::fs::write(out, evidence).expect("write expert evidence JSON");
     }
     let _ = StreamingError::Busy;
+}
+
+#[test]
+#[ignore = "requires FORGE_STREAMING_EXPERT_MODEL=<local MoE GGUF> for real dense + dynamic expert CPU validation"]
+fn real_moe_model_dense_and_expert_streaming_matches_baseline() {
+    set_log_quiet(true);
+    let path = model_path();
+    let mut model_options = ModelOptions::default().without_cpu_weight_repacking();
+    model_options.load_mode = ModelLoadMode::MmapNoPrefetch;
+    let model = Model::load_with_options(&path, &model_options).expect("load MoE model");
+    let vocab = model.vocab_size().expect("vocab");
+    let tokenizer = forge_core::Tokenizer::open(&model).expect("tokenizer");
+    let prompt = tokenizer
+        .encode("Hi", &forge_core::EncodeOptions::default())
+        .expect("encode prompt");
+    assert!(!prompt.is_empty(), "prompt must have at least one token");
+    let info = model.expert_info().expect("expert info");
+    assert!(info.is_moe && info.n_expert > 1);
+    let first_moe_layer = model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .filter(|tensor| tensor.kind == ExpertTensorKind::Routed && tensor.bindable)
+        .filter_map(|tensor| tensor.layer)
+        .min()
+        .expect("at least one routed expert layer");
+    let dense_name = "blk.1.attn_q.weight";
+    let (dense_bytes, dense_type) = dense_tensor(&model, dense_name);
+    assert!(!dense_bytes.is_empty());
+    let started = Instant::now();
+
+    // Baseline with model storage only.
+    let mut baseline = Context::open(&model, &options()).expect("baseline context");
+    let baseline_prompt = decode_logits(&mut baseline, vocab, &prompt, 0);
+    baseline.synchronize();
+    let next_token = argmax(&baseline_prompt);
+    let baseline_next = decode_logits(&mut baseline, vocab, &[next_token], prompt.len() as u32);
+    baseline.synchronize();
+    drop(baseline);
+
+    // Dense external layer matrix + callback-scoped dynamic routed experts.
+    let mut streamed = Context::open(&model, &options()).expect("streamed context");
+    let dense_id = 800;
+    streamed
+        .streaming_register_dense_buffer(
+            dense_id,
+            1,
+            dense_name,
+            StreamingHostBuffer::from_bytes(&dense_bytes).expect("aligned dense buffer"),
+        )
+        .expect("register dense");
+    streamed
+        .streaming_bind_dense_buffer(dense_id, 1, 0)
+        .expect("bind dense");
+    let (core, _) = install_handler(&mut streamed, &model, None);
+    let streamed_prompt = decode_logits(&mut streamed, vocab, &prompt, 0);
+    streamed.synchronize();
+    let streamed_next = decode_logits(&mut streamed, vocab, &[next_token], prompt.len() as u32);
+    streamed.synchronize();
+    let prompt_diff = max_abs_diff(&baseline_prompt, &streamed_prompt);
+    let next_diff = max_abs_diff(&baseline_next, &streamed_next);
+    assert_eq!(
+        prompt_diff, 0.0,
+        "dense+expert prompt logits differ: {prompt_diff}"
+    );
+    assert_eq!(
+        next_diff, 0.0,
+        "dense+expert next logits differ: {next_diff}"
+    );
+    let state = streamed.streaming_state().expect("streaming state");
+    assert_eq!(state.registered_dense_resources, 1);
+    assert_eq!(state.bound_dense_resources, 1);
+    assert!(state.total_dense_consumptions > 0);
+    assert!(state.total_expert_consumptions > 0);
+    assert_eq!(state.registered_expert_resources, 0);
+    assert_eq!(state.bound_expert_resources, 0);
+    assert_eq!(state.total_copy_bytes, 0);
+    let dense_obs = streamed
+        .streaming_resources(Some(StreamingResourceKind::Dense))
+        .expect("dense resources")
+        .into_iter()
+        .find(|item| item.resource_id == dense_id)
+        .expect("dense observation");
+    assert!(dense_obs.bound);
+    assert!(dense_obs.consume_count > 0);
+    assert_eq!(dense_obs.copied_bytes, 0);
+    assert_eq!(dense_obs.tensor_name, dense_name);
+    let streamed_consume = state.total_expert_consumptions;
+    let dense_consume = dense_obs.consume_count;
+    let window_count = core.borrow().releases.len();
+    assert!(!core.borrow().releases.is_empty());
+    assert!(core.borrow().releases.iter().all(|release| {
+        release.outcome == ExpertWindowOutcome::Completed
+            && release.resources > 0
+            && release.total_consume > 0
+            && release.copied_bytes == 0
+    }));
+    streamed.clear_streaming_expert_demand_handler().unwrap();
+    streamed.synchronize();
+    streamed
+        .streaming_unbind_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    streamed
+        .streaming_unregister_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    drop(core);
+    drop(streamed);
+
+    // Independent dense zeroing: experts stay external and are consumed.
+    let mut dense_zero_ctx = Context::open(&model, &options()).expect("dense zero context");
+    dense_zero_ctx
+        .streaming_register_dense_buffer(
+            dense_id,
+            1,
+            dense_name,
+            StreamingHostBuffer::zeroed(dense_bytes.len()).unwrap(),
+        )
+        .unwrap();
+    dense_zero_ctx
+        .streaming_bind_dense_buffer(dense_id, 1, 0)
+        .unwrap();
+    let (zero_dense_core, _) = install_handler(&mut dense_zero_ctx, &model, None);
+    let dense_zero_logits = decode_logits(&mut dense_zero_ctx, vocab, &prompt, 0);
+    dense_zero_ctx.synchronize();
+    let dense_zero_diff = max_abs_diff(&baseline_prompt, &dense_zero_logits);
+    assert!(
+        dense_zero_diff > 1e-4,
+        "zeroed dense buffer did not change real MoE logits ({dense_zero_diff})"
+    );
+    let dense_zero_state = dense_zero_ctx.streaming_state().unwrap();
+    assert!(dense_zero_state.total_dense_consumptions > 0);
+    assert!(dense_zero_state.total_expert_consumptions > 0);
+    assert_eq!(dense_zero_state.total_copy_bytes, 0);
+    assert_eq!(dense_zero_state.bound_expert_resources, 0);
+    assert!(zero_dense_core
+        .borrow()
+        .releases
+        .iter()
+        .all(|r| { r.total_consume > 0 && r.copied_bytes == 0 }));
+    dense_zero_ctx
+        .clear_streaming_expert_demand_handler()
+        .unwrap();
+    dense_zero_ctx.synchronize();
+    dense_zero_ctx
+        .streaming_unbind_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    dense_zero_ctx
+        .streaming_unregister_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    drop(zero_dense_core);
+    drop(dense_zero_ctx);
+
+    // Independent expert zeroing on the first MoE layer with valid external
+    // dense bytes; native consumption still occurs for both categories.
+    let mut expert_zero_ctx = Context::open(&model, &options()).expect("expert zero context");
+    expert_zero_ctx
+        .streaming_register_dense_buffer(
+            dense_id,
+            1,
+            dense_name,
+            StreamingHostBuffer::from_bytes(&dense_bytes).unwrap(),
+        )
+        .unwrap();
+    expert_zero_ctx
+        .streaming_bind_dense_buffer(dense_id, 1, 0)
+        .unwrap();
+    let (zero_expert_core, _) =
+        install_handler(&mut expert_zero_ctx, &model, Some(first_moe_layer));
+    let expert_zero_logits = decode_logits(&mut expert_zero_ctx, vocab, &prompt, 0);
+    expert_zero_ctx.synchronize();
+    let expert_zero_diff = max_abs_diff(&baseline_prompt, &expert_zero_logits);
+    assert!(
+        expert_zero_diff > 1e-4,
+        "zeroed external expert slices did not change real MoE logits ({expert_zero_diff})"
+    );
+    let expert_zero_state = expert_zero_ctx.streaming_state().unwrap();
+    assert!(expert_zero_state.total_dense_consumptions > 0);
+    assert!(expert_zero_state.total_expert_consumptions > 0);
+    assert_eq!(expert_zero_state.total_copy_bytes, 0);
+    assert_eq!(expert_zero_state.bound_expert_resources, 0);
+    assert!(zero_expert_core
+        .borrow()
+        .releases
+        .iter()
+        .all(|r| { r.total_consume > 0 && r.copied_bytes == 0 }));
+    expert_zero_ctx
+        .clear_streaming_expert_demand_handler()
+        .unwrap();
+    expert_zero_ctx.synchronize();
+    expert_zero_ctx
+        .streaming_unbind_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    expert_zero_ctx
+        .streaming_unregister_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    drop(zero_expert_core);
+    drop(expert_zero_ctx);
+
+    let elapsed_ms = started.elapsed().as_millis();
+    println!(
+        "streaming_expert_native_real dense+experts: prompt_tokens={} dense={dense_name} dense_type={dense_type} prompt_diff={prompt_diff:.9} next_diff={next_diff:.9} dense_consume={dense_consume} expert_consume={streamed_consume} windows={window_count} dense_zero_diff={dense_zero_diff:.9} expert_zero_diff={expert_zero_diff:.9} elapsed_ms={elapsed_ms}",
+        prompt.len()
+    );
+    if let Some(out) = std::env::var_os("FORGE_STREAMING_DENSE_EXPERT_EVIDENCE_OUT") {
+        let model_path = path
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let evidence = format!(
+            "{{\"schema_version\":1,\"backend\":\"CPU\",\"model\":\"{model_path}\",\"architecture\":\"{}\",\"is_moe\":{},\"n_expert\":{},\"n_layer\":{},\"prompt_tokens\":{},\"prompt\":\"Hi\",\"dense_tensor\":\"{dense_name}\",\"dense_tensor_type\":\"{dense_type}\",\"streamed_prompt_max_abs_diff\":{prompt_diff:.9},\"streamed_next_max_abs_diff\":{next_diff:.9},\"dense_consume_count\":{dense_consume},\"native_expert_consumptions\":{streamed_consume},\"expert_windows\":{window_count},\"dense_zero_max_abs_diff\":{dense_zero_diff:.9},\"expert_zero_max_abs_diff\":{expert_zero_diff:.9},\"first_moe_layer\":{first_moe_layer},\"total_copy_bytes\":0,\"elapsed_ms\":{elapsed_ms},\"note\":\"Real DeepSeek-Coder-V2-Lite CPU context simultaneously consumed a model-owned external dense layer matrix (native MUL_MAT) and callback-scoped dynamic external routed-expert slices (native MUL_MAT_ID), with zero copied bytes. Independent zeroing of each category changed logits. MLA architecture prevents the current paged-KV CPU scope (llama/qwen2/qwen2moe) from attaching here; dense+paged and all-three deterministic validation are separate evidence.\"}}\n",
+            model.description().unwrap_or_default().replace('"', "\\\""),
+            info.is_moe,
+            info.n_expert,
+            info.n_layer,
+            prompt.len(),
+        );
+        std::fs::write(out, evidence).expect("write dense+expert evidence JSON");
+    }
 }

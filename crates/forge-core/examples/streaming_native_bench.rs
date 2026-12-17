@@ -1,4 +1,4 @@
-//! Reproducible microbenchmark for R11.8 unified native streaming resources.
+//! Reproducible microbenchmark for R11.8/R11.9 unified native streaming resources.
 //!
 //! Usage:
 //!   cargo run --quiet -p forge-core --example streaming_native_bench --locked
@@ -642,26 +642,324 @@ fn bench_lifecycle(model: &Model) -> (Metric, u64) {
     (summarize(samples), state.total_dense_consumptions)
 }
 
+fn qwen2moe_options(paged: bool) -> ContextOptions {
+    let mut options = ContextOptions::default();
+    options.n_ctx = 512;
+    options.n_threads = 1;
+    options.n_threads_batch = 1;
+    options.n_batch = 16;
+    options.n_ubatch = 16;
+    options.n_seq_max = 1;
+    options.flash_attn = FlashAttnType::Disabled;
+    options.type_k = DType::F32;
+    options.type_v = DType::F32;
+    options.paged_kv = paged;
+    options
+}
+
+fn sample_decode_next_with_observation(
+    context: &mut Context,
+    vocab: u32,
+    start_position: u32,
+    iterations: usize,
+) -> Vec<u64> {
+    let mut samples = Vec::with_capacity(iterations);
+    for step in 0..iterations {
+        let token = 3 + (step % 20) as u32;
+        let mut builder = BatchBuilder::new(vocab);
+        builder
+            .push(token, start_position + step as u32, true)
+            .unwrap();
+        let batch = builder.build().unwrap();
+        let begin = Instant::now();
+        context.decode(&batch).expect("decode");
+        context.synchronize();
+        let state = context.streaming_state().expect("state");
+        let resources = context.streaming_resources(None).expect("resources");
+        black_box((state, resources));
+        samples.push(begin.elapsed().as_nanos() as u64);
+    }
+    samples
+}
+
+fn bench_replacement(model: &Model) -> Metric {
+    let tensor_name = "output.weight";
+    let bytes = read_tensor(model, tensor_name);
+    let mut context = Context::open(model, &options(1)).unwrap();
+    let first_id = 2101u64;
+    let second_id = 2102u64;
+    context
+        .streaming_register_dense_buffer(
+            first_id,
+            1,
+            tensor_name,
+            StreamingHostBuffer::from_bytes(&bytes).unwrap(),
+        )
+        .unwrap();
+    context
+        .streaming_register_dense_buffer(
+            second_id,
+            1,
+            tensor_name,
+            StreamingHostBuffer::from_bytes(&bytes).unwrap(),
+        )
+        .unwrap();
+    let mut outcome = context.streaming_bind_dense_buffer(first_id, 1, 0).unwrap();
+    let iterations = 500usize;
+    let mut samples = Vec::with_capacity(iterations);
+    for step in 0..iterations {
+        let next_id = if step % 2 == 0 { second_id } else { first_id };
+        let begin = Instant::now();
+        outcome = context
+            .streaming_bind_dense_buffer(next_id, 1, outcome.binding_generation)
+            .expect("replacement bind");
+        black_box(outcome);
+        samples.push(begin.elapsed().as_nanos() as u64);
+    }
+    assert_eq!(outcome.replaced_count, 1);
+    assert_eq!(outcome.copied_bytes, 0);
+    let active = if iterations.is_multiple_of(2) {
+        first_id
+    } else {
+        second_id
+    };
+    context.synchronize();
+    context
+        .streaming_unbind_resource(
+            StreamingResourceKind::Dense,
+            active,
+            1,
+            outcome.binding_generation,
+        )
+        .unwrap();
+    context
+        .streaming_unregister_resource(StreamingResourceKind::Dense, first_id, 1, 0)
+        .unwrap();
+    context
+        .streaming_unregister_resource(StreamingResourceKind::Dense, second_id, 1, 0)
+        .unwrap();
+    let state = context.streaming_state().unwrap();
+    assert_eq!(state.registered_dense_resources, 0);
+    assert_eq!(state.bound_dense_resources, 0);
+    summarize(samples)
+}
+
+struct AllThreeResult {
+    parity_prompt: f32,
+    parity_next: f32,
+    parity_next2: f32,
+    dense_consume: u64,
+    expert_consume: u64,
+    expert_windows: usize,
+    expert_resources: usize,
+    expert_copied: u64,
+    paged_reads: u64,
+    paged_writes: u64,
+    allthree_metric: Metric,
+    baseline_metric: Metric,
+    observation_metric: Metric,
+}
+
+fn bench_all_three(model: &Model) -> AllThreeResult {
+    let vocab = model.vocab_size().unwrap();
+    let iterations = 100usize;
+    let tensor_name = "blk.0.attn_v.weight";
+    let bytes = read_tensor(model, tensor_name);
+
+    // Contiguous baseline: prompt + two autoregressive tokens + decode-next.
+    let mut baseline = Context::open(model, &qwen2moe_options(false)).unwrap();
+    let expected_prompt = decode_once(&mut baseline, vocab, &[1, 5, 6], 0);
+    let expected_next = decode_once(&mut baseline, vocab, &[7], 3);
+    let expected_next2 = decode_once(&mut baseline, vocab, &[8], 4);
+    let baseline_samples = sample_decode_next(&mut baseline, vocab, 5, iterations);
+    let baseline_metric = summarize(baseline_samples);
+    drop(baseline);
+
+    let n_layer = model.n_layer().unwrap();
+    let n_head = model.n_head().unwrap();
+    let n_kv_head = model.n_head_kv().unwrap();
+    let head_dim = model.n_embd().unwrap() / n_head;
+    let block_tokens = 2u32;
+    let layout = PagedKvLayout::new(
+        PagedKvFormat::F32,
+        n_layer,
+        n_kv_head,
+        head_dim,
+        head_dim,
+        block_tokens,
+    )
+    .unwrap();
+    // Enough blocks for prompt + 2 + 100 + 100 decode-next tokens (205 tokens).
+    let block_count = 128u64;
+    let block_generation = 7u64;
+    let mut combined = Context::open(model, &qwen2moe_options(true)).unwrap();
+    combined.paged_kv_configure(&layout).unwrap();
+    let blocks: Vec<PagedKvExecutionBlock> = (0..block_count)
+        .map(|index| {
+            PagedKvExecutionBlock::zeroed(
+                PagedKvBlockId::new(2000 + index),
+                block_generation,
+                false,
+                &layout,
+            )
+            .unwrap()
+        })
+        .collect();
+    combined.paged_kv_register_blocks(blocks).unwrap();
+    let sequence_blocks: Vec<PagedKvBlockId> = (0..block_count)
+        .map(|index| PagedKvBlockId::new(2000 + index))
+        .collect();
+    combined
+        .paged_kv_set_sequence(0, 1, 0, &sequence_blocks, 0)
+        .unwrap();
+    let dense_id = 77u64;
+    combined
+        .streaming_register_dense_buffer(
+            dense_id,
+            1,
+            tensor_name,
+            StreamingHostBuffer::from_bytes(&bytes).unwrap(),
+        )
+        .unwrap();
+    combined
+        .streaming_bind_dense_buffer(dense_id, 1, 0)
+        .unwrap();
+
+    let mut tensors_by_layer: BTreeMap<u32, Vec<(String, usize)>> = BTreeMap::new();
+    for tensor in model.expert_tensors().unwrap() {
+        if tensor.kind != ExpertTensorKind::Routed || !tensor.bindable {
+            continue;
+        }
+        let Some(layer) = tensor.layer else {
+            continue;
+        };
+        tensors_by_layer
+            .entry(layer)
+            .or_default()
+            .push((tensor.name, tensor.slice_bytes as usize));
+    }
+    let core = Rc::new(RefCell::new(ExpertCore {
+        model: model.clone(),
+        tensors_by_layer,
+        next_resource: 5000,
+        next_window: 1,
+        pending: BTreeMap::new(),
+        releases: Vec::new(),
+        windows: 0,
+    }));
+    combined
+        .set_streaming_expert_demand_handler(Box::new(BenchExpertHandler {
+            core: Rc::clone(&core),
+        }))
+        .unwrap();
+
+    let prompt = decode_once(&mut combined, vocab, &[1, 5, 6], 0);
+    let next = decode_once(&mut combined, vocab, &[7], 3);
+    let next2 = decode_once(&mut combined, vocab, &[8], 4);
+    let allthree_samples = sample_decode_next(&mut combined, vocab, 5, iterations);
+    let allthree_metric = summarize(allthree_samples);
+    let observation_samples = sample_decode_next_with_observation(
+        &mut combined,
+        vocab,
+        5 + iterations as u32,
+        iterations,
+    );
+    let observation_metric = summarize(observation_samples);
+
+    let state = combined.streaming_state().unwrap();
+    let dense = combined
+        .streaming_resources(Some(StreamingResourceKind::Dense))
+        .unwrap()
+        .into_iter()
+        .find(|item| item.resource_id == dense_id)
+        .unwrap();
+    let core_ref = core.borrow();
+    let expert_resources: usize = core_ref.releases.iter().map(|r| r.resources).sum();
+    let expert_consume: u64 = core_ref.releases.iter().map(|r| r.consume).sum();
+    let expert_copied: u64 = core_ref.releases.iter().map(|r| r.copied).sum();
+    assert!(core_ref
+        .releases
+        .iter()
+        .all(|r| r.outcome == ExpertWindowOutcome::Completed
+            && r.resources > 0
+            && r.consume > 0
+            && r.copied == 0));
+    assert_eq!(core_ref.pending.len(), 0);
+    let windows = core_ref.windows;
+    drop(core_ref);
+    assert!(state.total_dense_consumptions > 0);
+    assert!(state.total_expert_consumptions > 0);
+    assert!(state.paged_block_reads > 0);
+    assert!(state.paged_token_writes > 0);
+    assert_eq!(state.total_copy_bytes, 0);
+    assert_eq!(dense.copied_bytes, 0);
+    assert_eq!(
+        dense.placement,
+        forge_core::StreamingPlacement::ExternalHost
+    );
+
+    combined.clear_streaming_expert_demand_handler().unwrap();
+    combined.synchronize();
+    combined.paged_kv_remove_sequence(0, 1).unwrap();
+    combined
+        .streaming_unbind_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    combined
+        .streaming_unregister_resource(StreamingResourceKind::Dense, dense_id, 1, 0)
+        .unwrap();
+    for block in &sequence_blocks {
+        combined
+            .paged_kv_unregister_block(*block, block_generation)
+            .unwrap();
+    }
+    let final_state = combined.streaming_state().unwrap();
+    assert_eq!(final_state.registered_dense_resources, 0);
+    assert_eq!(final_state.registered_expert_resources, 0);
+    assert_eq!(final_state.paged_registered_blocks, 0);
+    drop(combined);
+
+    AllThreeResult {
+        parity_prompt: max_abs_diff(&expected_prompt, &prompt),
+        parity_next: max_abs_diff(&expected_next, &next),
+        parity_next2: max_abs_diff(&expected_next2, &next2),
+        dense_consume: dense.consume_count,
+        expert_consume,
+        expert_windows: windows,
+        expert_resources,
+        expert_copied,
+        paged_reads: state.paged_block_reads,
+        paged_writes: state.paged_token_writes,
+        allthree_metric,
+        baseline_metric,
+        observation_metric,
+    }
+}
+
 fn main() {
     set_log_quiet(true);
     let dense_model = load_model(&fixture("tiny-llama.gguf"));
     let expert_model = load_model(&fixture("tiny-dsv4.gguf"));
+    let qwen2moe_model = load_model(&fixture("tiny-qwen2moe.gguf"));
 
     let dense = bench_dense(&dense_model);
     let (expert, expert_baseline) = bench_expert(&expert_model);
     let (paged, paged_baseline) = bench_paged(&dense_model);
     let combined = bench_combined(&dense_model);
     let (lifecycle_metric, lifecycle_consume) = bench_lifecycle(&dense_model);
+    let replacement_metric = bench_replacement(&dense_model);
+    let all_three = bench_all_three(&qwen2moe_model);
 
-    let json = format!(
-        "{{\"schema_version\":1,\"benchmark\":\"streaming_native_execution\",\"contract_version\":1,\"hardware\":{{\"cpu\":\"{}\"}},\"backend\":\"CPU\",\"fixtures\":{{\"dense\":\"tiny-llama.gguf\",\"expert\":\"tiny-dsv4.gguf\"}},\"dense\":{{\"tensor\":\"blk.0.attn_v.weight\",\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"consume_count\":{},\"copied_bytes\":{},\"decode_next\":{},\"baseline_decode_next\":{}}},\"expert\":{{\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"windows\":{},\"resources_registered\":{},\"total_consume_count\":{},\"copied_bytes\":{},\"decode_next\":{},\"baseline_decode_next\":{}}},\"paged_kv\":{{\"format\":\"F32\",\"block_tokens\":4,\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"paged_block_reads\":{},\"paged_token_writes\":{},\"copied_bytes\":0,\"paged_decode_next\":{},\"contiguous_decode_next\":{}}},\"unified\":{{\"dense_plus_paged_kv\":{{\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"dense_consume_count\":{},\"dense_copied_bytes\":{},\"paged_block_reads\":{},\"paged_token_writes\":{}}},\"lifecycle\":{{\"register_bind_unbind_unregister\":{},\"model_total_dense_consumptions\":{},\"leaked_registered_resources\":0,\"leaked_bound_resources\":0,\"copied_bytes\":0}}}},\"notes\":[\"Tiny fixture timings are correctness-oriented microbenchmarks, not throughput claims for larger models.\",\"Native CPU MUL_MAT consumed caller-owned external dense buffers directly with consume_count>0 and copied_bytes=0.\",\"Dynamic expert callback registered/bound actual selected routed-expert slices in external aligned buffers; native MUL_MAT_ID consume_count>0, copied_bytes=0, and all windows released.\",\"Paged-KV counters prove direct external host block reads/writes over the bound block table with zero contiguous-cache copy.\",\"No single available model combines all three categories: paged-KV execution supports dense llama/qwen2 only, while expert demand requires MoE. Expert+dense and dense+paged-KV combined tests/evidence cover the architecture-permitted combinations; real Qwen2.5-1.5B dense+paged and DeepSeek-Coder-V2-Lite expert evidence live in docs/evidence/R11_8_STREAMING_EXECUTION/.\"]}}\n",
-        escape_json(&cpu_model()),
+    let dense_json = format!(
+        "{{\"tensor\":\"blk.0.attn_v.weight\",\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"consume_count\":{},\"copied_bytes\":{},\"decode_next\":{},\"baseline_decode_next\":{}}}",
         dense.parity_prompt,
         dense.parity_next,
         dense.consume_count,
         dense.copied_bytes,
         metric_json(&dense.metric),
         metric_json(&dense.baseline_metric),
+    );
+    let expert_json = format!(
+        "{{\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"windows\":{},\"resources_registered\":{},\"total_consume_count\":{},\"copied_bytes\":{},\"decode_next\":{},\"baseline_decode_next\":{}}}",
         expert.parity_prompt,
         expert.parity_next,
         expert.windows,
@@ -670,20 +968,50 @@ fn main() {
         expert.copied_bytes,
         metric_json(&expert.metric),
         metric_json(&expert_baseline),
+    );
+    let paged_json = format!(
+        "{{\"format\":\"F32\",\"block_tokens\":4,\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"paged_block_reads\":{},\"paged_token_writes\":{},\"copied_bytes\":0,\"paged_decode_next\":{},\"contiguous_decode_next\":{}}}",
         paged.parity_prompt,
         paged.parity_next,
         paged.block_reads,
         paged.token_writes,
         metric_json(&paged.metric),
         metric_json(&paged_baseline),
+    );
+    let combined_json = format!(
+        "{{\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9}}},\"dense_consume_count\":{},\"dense_copied_bytes\":{},\"paged_block_reads\":{},\"paged_token_writes\":{}}}",
         combined.parity_prompt,
         combined.parity_next,
         combined.dense_consume,
         combined.dense_copy_bytes,
         combined.paged_reads,
         combined.paged_writes,
+    );
+    let all_three_json = format!(
+        "{{\"fixture\":\"tiny-qwen2moe.gguf\",\"architecture\":\"qwen2moe\",\"parity\":{{\"prompt_max_abs_diff\":{:.9},\"next_max_abs_diff\":{:.9},\"next2_max_abs_diff\":{:.9}}},\"dense_consume_count\":{},\"expert_consume_count\":{},\"expert_windows\":{},\"expert_resources_registered\":{},\"expert_copied_bytes\":{},\"paged_block_reads\":{},\"paged_token_writes\":{},\"copied_bytes\":0,\"decode_next\":{},\"baseline_decode_next\":{},\"decode_next_with_observation\":{}}}",
+        all_three.parity_prompt,
+        all_three.parity_next,
+        all_three.parity_next2,
+        all_three.dense_consume,
+        all_three.expert_consume,
+        all_three.expert_windows,
+        all_three.expert_resources,
+        all_three.expert_copied,
+        all_three.paged_reads,
+        all_three.paged_writes,
+        metric_json(&all_three.allthree_metric),
+        metric_json(&all_three.baseline_metric),
+        metric_json(&all_three.observation_metric),
+    );
+    let unified_json = format!(
+        "{{\"dense_plus_paged_kv\":{combined_json},\"all_three_qwen2moe\":{all_three_json},\"lifecycle\":{{\"register_bind_unbind_unregister\":{},\"replacement_bind\":{},\"model_total_dense_consumptions\":{},\"leaked_registered_resources\":0,\"leaked_bound_resources\":0,\"copied_bytes\":0}}}}",
         metric_json(&lifecycle_metric),
+        metric_json(&replacement_metric),
         lifecycle_consume,
+    );
+    let cpu = escape_json(&cpu_model());
+    let json = format!(
+        "{{\"schema_version\":1,\"benchmark\":\"streaming_native_execution\",\"contract_version\":1,\"hardware\":{{\"cpu\":\"{cpu}\"}},\"backend\":\"CPU\",\"fixtures\":{{\"dense\":\"tiny-llama.gguf\",\"expert\":\"tiny-dsv4.gguf\",\"all_three\":\"tiny-qwen2moe.gguf\"}},\"dense\":{dense_json},\"expert\":{expert_json},\"paged_kv\":{paged_json},\"unified\":{unified_json},\"notes\":[\"Tiny fixture timings are correctness-oriented microbenchmarks, not throughput claims for larger models.\",\"Native CPU MUL_MAT consumed caller-owned external dense buffers directly with consume_count>0 and copied_bytes=0.\",\"Dynamic expert callback registered/bound actual selected routed-expert slices in external aligned buffers; native MUL_MAT_ID consume_count>0, copied_bytes=0, and all windows released.\",\"Paged-KV counters prove direct external host block reads/writes over the bound block table with zero contiguous-cache copy.\",\"tiny-qwen2moe exercises dense external MUL_MAT, dynamic external expert MUL_MAT_ID and external paged-KV attention simultaneously in one deterministic native CPU context/session.\",\"No local real model supports all three categories: validated paged-KV requires standard non-MLA attention while the local MoE DeepSeek-Coder-V2-Lite uses MLA. Real-model evidence covers Qwen2.5-1.5B dense+paged and DeepSeek-Coder-V2-Lite dense+dynamic-experts; deterministic all-three validation is not a real-model claim.\"]}}\n"
     );
     println!("{json}");
 }
