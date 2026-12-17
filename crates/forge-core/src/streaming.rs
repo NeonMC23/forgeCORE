@@ -65,12 +65,16 @@ impl StreamingResourceKind {
 pub enum StreamingPlacement {
     ModelStorage,
     ExternalHost,
+    /// CUDA/external device-local resource consumed directly by a GPU backend
+    /// (R12.3 model-level external expert streaming).
+    ExternalDevice,
 }
 
 impl StreamingPlacement {
     pub(crate) fn from_native(value: u32) -> Self {
         match value {
             forge_sys::stream::PLACEMENT_EXTERNAL_HOST => Self::ExternalHost,
+            forge_sys::stream::PLACEMENT_EXTERNAL_DEVICE => Self::ExternalDevice,
             _ => Self::ModelStorage,
         }
     }

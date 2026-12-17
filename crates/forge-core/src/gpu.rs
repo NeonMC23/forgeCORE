@@ -27,6 +27,7 @@ use forge_staging::gpu_driver as raw;
 use crate::streaming::StreamingResourceKind;
 
 pub mod backend;
+pub mod expert;
 pub mod streaming;
 
 /// Version of the provider-neutral GPU runtime contract.
@@ -208,7 +209,7 @@ fn unknown_enum(kind: &str, value: u32) -> GpuError {
 
 /// Runtime owner shared by all handles. The `alive` lock serializes calls
 /// against shutdown/destruction and prevents use-after-destroy.
-struct RuntimeInner {
+pub(crate) struct RuntimeInner {
     handle: u64,
     alive: RwLock<bool>,
     external_streaming_guards: AtomicUsize,
@@ -1757,6 +1758,17 @@ impl GpuBuffer {
     /// Acquire an explicit exclusive-write lease on this buffer.
     pub fn lease_write(&self) -> Result<GpuResourceLease, GpuError> {
         self.lease(GpuLeaseMode::ExclusiveWrite)
+    }
+
+    /// Internal native engine helper: retain the R12.0 runtime owner identity.
+    pub(crate) fn runtime_owner(&self) -> Arc<RuntimeInner> {
+        Arc::clone(&self.inner)
+    }
+
+    /// Internal native engine helper: compare a previously retained runtime
+    /// owner identity with this buffer's runtime owner.
+    pub(crate) fn belongs_to_runtime(&self, owner: &Arc<RuntimeInner>) -> bool {
+        Arc::ptr_eq(&self.inner, owner)
     }
 
     /// Internal native engine helper: take a keepalive guard that blocks

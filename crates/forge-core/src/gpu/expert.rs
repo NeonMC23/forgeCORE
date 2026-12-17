@@ -1,0 +1,1612 @@
+//! R12.3 CUDA dynamic external expert streaming.
+//!
+//! `GpuExpertStreaming` extends the shared `native_streaming` resource
+//! substrate to routed MoE expert slices. Each slice is separately registered
+//! from an R12.0 CUDA device allocation/view, selected experts are atomically
+//! bound as a tensor-scoped group, and native ggml CUDA `MUL_MAT_ID` consumes
+//! the externally registered pointers directly through patch 0010. No expert
+//! staging copy or CPU fallback is used on the validated path.
+
+use crate::dtype::DType;
+use crate::gpu::backend::{
+    GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
+};
+use crate::gpu::{
+    GpuBuffer, GpuBufferInfo, GpuDeviceId, GpuError, GpuMemoryOwnership, GpuMemoryPlacement,
+    GpuRuntime,
+};
+use crate::native_streaming::{
+    NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
+    NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
+    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseOutcome,
+    NativeStreamingResourceDescriptor, NativeStreamingResourceRef, NativeStreamingRetention,
+    NativeStreamingState,
+};
+use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
+use crate::tensor::Tensor;
+use std::collections::BTreeMap;
+use std::ffi::{c_void, CString};
+use std::os::raw::{c_int, c_longlong};
+
+/// Version of the CUDA external-expert streaming contract.
+pub const CUDA_EXPERT_STREAMING_CONTRACT_VERSION: u32 = 1;
+
+const PROC_CREATE_EXPERT_BUFFER: &str = "ggml_backend_cuda_buffer_from_expert_ptrs";
+const PROC_GET_EXPERT_PTR: &str = "ggml_backend_cuda_buffer_get_expert_ptr";
+const GGML_BACKEND_BUFFER_USAGE_WEIGHTS: c_int = 1;
+const GGML_CUDA_BUFFER_ALIGNMENT: usize = 128;
+
+type CreateExpertBufferFn = unsafe extern "C" fn(
+    device: c_int,
+    dev_ptrs: *const *mut c_void,
+    n_experts: usize,
+    virtual_size: usize,
+) -> *mut forge_sys::ggml_backend_buffer;
+type GetExpertPtrFn =
+    unsafe extern "C" fn(buffer: *mut forge_sys::ggml_backend_buffer, index: usize) -> *mut c_void;
+
+#[derive(Clone, Copy)]
+pub(crate) struct CudaExpertProcs {
+    pub create_expert_buffer: CreateExpertBufferFn,
+    pub get_expert_ptr: GetExpertPtrFn,
+    pub cuda_ordinal: c_int,
+}
+
+/// Descriptor for one external CUDA routed-expert slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuExpertBufferDescriptor {
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    /// Routed tensor name of the form `blk.<layer>.*_exps.weight`.
+    pub tensor_name: String,
+    pub layer: u32,
+    pub expert: u32,
+    pub n_expert: u32,
+    pub dtype: DType,
+    /// Per-expert matrix shape in ggml order `[ne0, ne1]`.
+    pub shape: [usize; 2],
+    pub byte_offset: u64,
+    pub immutable: bool,
+}
+
+impl GpuExpertBufferDescriptor {
+    /// Construct an immutable routed-expert slice descriptor at offset 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        resource_id: u64,
+        resource_generation: u64,
+        tensor_name: impl Into<String>,
+        layer: u32,
+        expert: u32,
+        n_expert: u32,
+        dtype: DType,
+        shape: [usize; 2],
+    ) -> Self {
+        Self {
+            resource_id,
+            resource_generation,
+            tensor_name: tensor_name.into(),
+            layer,
+            expert,
+            n_expert,
+            dtype,
+            shape,
+            byte_offset: 0,
+            immutable: true,
+        }
+    }
+}
+
+/// Native expert tensor identity shared by all registered slices of a tensor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpertTensorSpec {
+    pub tensor_name: String,
+    pub layer: u32,
+    pub n_expert: u32,
+    pub dtype: DType,
+    pub shape: [usize; 2],
+    pub slice_bytes: u64,
+}
+
+pub(crate) struct PreparedExpertSlice {
+    pub info: GpuBufferInfo,
+    pub device_pointer: *mut c_void,
+    pub slice_bytes: u64,
+    pub tensor_spec: ExpertTensorSpec,
+}
+
+struct ExpertSliceMeta {
+    tensor_name: String,
+    layer: u32,
+    n_expert: u32,
+    dtype: DType,
+    shape: [usize; 2],
+    slice_bytes: u64,
+    device_pointer: *mut c_void,
+}
+
+struct ExpertResourcePayload {
+    _buffer: GpuBuffer,
+    _keepalive: crate::gpu::RuntimeStreamingKeepalive,
+}
+
+type BoundExpertEntry = (
+    NativeStreamingResourceRef,
+    *mut c_void,
+    NativeStreamingRetention,
+);
+type BoundExpertTable = BTreeMap<u32, BoundExpertEntry>;
+
+fn map_streaming_error(error: StreamingError) -> GpuError {
+    match error {
+        StreamingError::InvalidArgument(message) => GpuError::InvalidArgument(message),
+        StreamingError::Unsupported(message) => GpuError::Unsupported(message),
+        StreamingError::Busy => {
+            GpuError::Busy("expert resource is busy or the registry is shutting down".to_string())
+        }
+        StreamingError::StaleGeneration => {
+            GpuError::StaleGeneration("expert resource generation is stale".to_string())
+        }
+        StreamingError::Duplicate(message) => GpuError::InvalidArgument(message),
+        StreamingError::NotFound(message) => GpuError::NotFound(message),
+        StreamingError::SizeMismatch(message) => GpuError::SizeMismatch(message),
+        StreamingError::UnsupportedLayout(message) => {
+            GpuError::Unsupported(format!("unsupported expert layout: {message}"))
+        }
+        StreamingError::Allocation(message) => GpuError::OutOfMemory(message),
+        StreamingError::NotBound(message) => {
+            GpuError::InvalidState(format!("expert resource is not bound: {message}"))
+        }
+        StreamingError::Conflict(message) => GpuError::Busy(message),
+        StreamingError::Native { operation, status } => {
+            GpuError::Internal(format!("{operation} failed with native status {status}"))
+        }
+    }
+}
+
+fn supported_expert_dtype(dtype: DType) -> bool {
+    matches!(
+        dtype,
+        DType::F32
+            | DType::F16
+            | DType::BF16
+            | DType::Q4_0
+            | DType::Q4_1
+            | DType::Q5_0
+            | DType::Q5_1
+            | DType::Q8_0
+            | DType::Q2_K
+            | DType::Q3_K
+            | DType::Q4_K
+            | DType::Q5_K
+            | DType::Q6_K
+    )
+}
+
+fn parse_layer_tensor_name(name: &str, layer: u32) -> bool {
+    let Some(rest) = name.strip_prefix("blk.") else {
+        return false;
+    };
+    let Some((layer_text, tail)) = rest.split_once('.') else {
+        return false;
+    };
+    layer_text
+        .parse::<u32>()
+        .is_ok_and(|parsed| parsed == layer)
+        && tail.len() > "_exps.weight".len()
+        && tail.ends_with("_exps.weight")
+}
+
+fn validate_expert_descriptor(
+    descriptor: &GpuExpertBufferDescriptor,
+) -> Result<(u64, ExpertTensorSpec), GpuError> {
+    if descriptor.resource_id == 0 || descriptor.resource_generation == 0 {
+        return Err(GpuError::InvalidArgument(
+            "expert resource id and generation must be nonzero".to_string(),
+        ));
+    }
+    if !descriptor.immutable {
+        return Err(GpuError::Unsupported(
+            "CUDA expert resources are immutable; mutable expert weights are not supported"
+                .to_string(),
+        ));
+    }
+    if !parse_layer_tensor_name(&descriptor.tensor_name, descriptor.layer) {
+        return Err(GpuError::Unsupported(format!(
+            "expert tensor name {:?} is not a routed blk.{}.*_exps.weight tensor",
+            descriptor.tensor_name, descriptor.layer
+        )));
+    }
+    if descriptor.n_expert == 0 || descriptor.n_expert > (1 << 20) {
+        return Err(GpuError::InvalidArgument(
+            "expert count must be in 1..=1048576".to_string(),
+        ));
+    }
+    if descriptor.expert >= descriptor.n_expert {
+        return Err(GpuError::InvalidArgument(format!(
+            "expert index {} is outside n_expert {}",
+            descriptor.expert, descriptor.n_expert
+        )));
+    }
+    if !supported_expert_dtype(descriptor.dtype) {
+        return Err(GpuError::Unsupported(format!(
+            "CUDA expert dtype {} is not in the validated matrix set",
+            descriptor.dtype.name()
+        )));
+    }
+    let [ne0, ne1] = descriptor.shape;
+    if ne0 == 0 || ne1 == 0 {
+        return Err(GpuError::InvalidArgument(
+            "expert matrix extents must be nonzero".to_string(),
+        ));
+    }
+    if descriptor.dtype.is_quantized() && !ne0.is_multiple_of(descriptor.dtype.block_len()) {
+        return Err(GpuError::Unsupported(format!(
+            "expert dim0 {ne0} is not a multiple of {} block length {}",
+            descriptor.dtype.name(),
+            descriptor.dtype.block_len()
+        )));
+    }
+    let ne0_i64 = i64::try_from(ne0)
+        .map_err(|_| GpuError::InvalidArgument("expert dim0 exceeds i64".to_string()))?;
+    let row_bytes =
+        unsafe { forge_sys::ggml_row_size(descriptor.dtype.ggml_type(), ne0_i64 as c_longlong) };
+    let slice_bytes = row_bytes
+        .checked_mul(ne1)
+        .ok_or_else(|| GpuError::InvalidArgument("expert slice byte size overflow".to_string()))?;
+    let slice_bytes_u64 = u64::try_from(slice_bytes)
+        .map_err(|_| GpuError::InvalidArgument("expert slice byte size exceeds u64".to_string()))?;
+    Ok((
+        slice_bytes_u64,
+        ExpertTensorSpec {
+            tensor_name: descriptor.tensor_name.clone(),
+            layer: descriptor.layer,
+            n_expert: descriptor.n_expert,
+            dtype: descriptor.dtype,
+            shape: [ne0, ne1],
+            slice_bytes: slice_bytes_u64,
+        },
+    ))
+}
+
+pub(crate) fn prepare_expert_slice(
+    buffer: &GpuBuffer,
+    descriptor: &GpuExpertBufferDescriptor,
+) -> Result<PreparedExpertSlice, GpuError> {
+    let (slice_bytes, tensor_spec) = validate_expert_descriptor(descriptor)?;
+    let info = buffer.info()?;
+    if info.placement != GpuMemoryPlacement::DeviceLocal {
+        return Err(GpuError::Unsupported(format!(
+            "expert external resource requires CUDA device-local memory; got {:?}",
+            info.placement
+        )));
+    }
+    let end = descriptor
+        .byte_offset
+        .checked_add(slice_bytes)
+        .ok_or_else(|| GpuError::InvalidArgument("expert byte range overflow".to_string()))?;
+    if end > info.byte_length {
+        return Err(GpuError::SizeMismatch(format!(
+            "expert descriptor needs bytes [{}..{}) but buffer length is {}",
+            descriptor.byte_offset, end, info.byte_length
+        )));
+    }
+    let (base_ptr, native_len, _device_index) = buffer.native_device_pointer()?;
+    if end > native_len {
+        return Err(GpuError::SizeMismatch(format!(
+            "expert native buffer length {native_len} is smaller than required range {end}"
+        )));
+    }
+    let offset = usize::try_from(descriptor.byte_offset).map_err(|_| {
+        GpuError::InvalidArgument("expert byte offset exceeds usize range".to_string())
+    })?;
+    let adjusted = base_ptr.cast::<u8>().wrapping_add(offset).cast::<c_void>();
+    if adjusted.is_null() || !(adjusted as usize).is_multiple_of(GGML_CUDA_BUFFER_ALIGNMENT) {
+        return Err(GpuError::Misaligned(format!(
+            "external CUDA expert pointer offset {offset} must be {GGML_CUDA_BUFFER_ALIGNMENT}-byte aligned"
+        )));
+    }
+    Ok(PreparedExpertSlice {
+        info,
+        device_pointer: adjusted,
+        slice_bytes,
+        tensor_spec,
+    })
+}
+
+pub(crate) struct ExpertStore {
+    pub(crate) registry: NativeStreamingRegistry,
+    slices: BTreeMap<(u64, u64), ExpertSliceMeta>,
+    specs: BTreeMap<String, ExpertTensorSpec>,
+}
+
+impl ExpertStore {
+    pub(crate) fn new() -> Self {
+        Self {
+            registry: NativeStreamingRegistry::new(),
+            slices: BTreeMap::new(),
+            specs: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn tensor_spec(&self, tensor_name: &str) -> Option<&ExpertTensorSpec> {
+        self.specs.get(tensor_name)
+    }
+
+    pub(crate) fn validate_and_register(
+        &mut self,
+        buffer: GpuBuffer,
+        descriptor: &GpuExpertBufferDescriptor,
+        prepared: &PreparedExpertSlice,
+        evidence: NativeBindingEvidence,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        if let Some(existing) = self.specs.get(&prepared.tensor_spec.tensor_name) {
+            if existing != &prepared.tensor_spec {
+                return Err(GpuError::InvalidArgument(format!(
+                    "expert tensor {:?} metadata mismatch: existing {:?}, got {:?}",
+                    prepared.tensor_spec.tensor_name, existing, prepared.tensor_spec
+                )));
+            }
+        }
+        let keepalive = buffer.runtime_streaming_keepalive()?;
+        let ownership = match prepared.info.ownership {
+            GpuMemoryOwnership::Owned => NativeStreamingOwnership::RuntimeOwned,
+            GpuMemoryOwnership::ExternalRegistered => NativeStreamingOwnership::Registered,
+        };
+        let resource_descriptor = NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::Expert,
+            resource_id: descriptor.resource_id,
+            resource_generation: descriptor.resource_generation,
+            tensor_name: Some(descriptor.tensor_name.clone()),
+            expert: Some(descriptor.expert),
+            layer: Some(descriptor.layer),
+            byte_size: prepared.slice_bytes,
+            alignment: prepared
+                .info
+                .alignment
+                .max(GGML_CUDA_BUFFER_ALIGNMENT as u64),
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership,
+            immutable: true,
+            device: Some(prepared.info.device),
+        };
+        let core = self
+            .registry
+            .register(
+                resource_descriptor,
+                Box::new(ExpertResourcePayload {
+                    _buffer: buffer,
+                    _keepalive: keepalive,
+                }),
+                evidence,
+            )
+            .map_err(map_streaming_error)?;
+        self.specs.insert(
+            prepared.tensor_spec.tensor_name.clone(),
+            prepared.tensor_spec.clone(),
+        );
+        self.slices.insert(
+            (descriptor.resource_id, descriptor.resource_generation),
+            ExpertSliceMeta {
+                tensor_name: descriptor.tensor_name.clone(),
+                layer: descriptor.layer,
+                n_expert: descriptor.n_expert,
+                dtype: descriptor.dtype,
+                shape: descriptor.shape,
+                slice_bytes: prepared.slice_bytes,
+                device_pointer: prepared.device_pointer,
+            },
+        );
+        // Validate the tensor spec before returning; the registry core already exists.
+        if let Err(error) = self.bound_table_inputs(&prepared.tensor_spec.tensor_name) {
+            // Defensive: already validated, should never fail here.
+            let _ = self
+                .registry
+                .release(descriptor.resource_id, descriptor.resource_generation);
+            self.slices
+                .remove(&(descriptor.resource_id, descriptor.resource_generation));
+            return Err(error);
+        }
+        let _ = core;
+        self.registry
+            .observation(descriptor.resource_id, descriptor.resource_generation)
+            .map_err(map_streaming_error)
+    }
+
+    fn bound_table_inputs(
+        &self,
+        tensor_name: &str,
+    ) -> Result<(ExpertTensorSpec, BoundExpertTable), GpuError> {
+        let Some(spec) = self.specs.get(tensor_name).cloned() else {
+            return Err(GpuError::NotFound(format!(
+                "expert tensor {tensor_name:?} is not registered"
+            )));
+        };
+        let n_expert = usize::try_from(spec.n_expert)
+            .map_err(|_| GpuError::InvalidArgument("expert count exceeds usize".to_string()))?;
+        let mut bound = BTreeMap::new();
+        for observation in self.registry.observations() {
+            if observation.kind != StreamingResourceKind::Expert
+                || !observation.bound
+                || observation.tensor_name.as_deref() != Some(tensor_name)
+            {
+                continue;
+            }
+            let Some(expert) = observation.expert else {
+                return Err(GpuError::Internal(
+                    "bound expert resource is missing expert index".to_string(),
+                ));
+            };
+            if expert as usize >= n_expert {
+                return Err(GpuError::InvalidState(format!(
+                    "bound expert {expert} is outside tensor n_expert {n_expert}"
+                )));
+            }
+            let meta = self
+                .slices
+                .get(&(observation.resource_id, observation.resource_generation))
+                .ok_or_else(|| {
+                    GpuError::Internal(format!(
+                        "registered expert metadata missing for resource {}",
+                        observation.resource_id
+                    ))
+                })?;
+            if meta.tensor_name != tensor_name
+                || meta.layer != spec.layer
+                || meta.n_expert != spec.n_expert
+                || meta.dtype != spec.dtype
+                || meta.shape != spec.shape
+                || meta.slice_bytes != spec.slice_bytes
+            {
+                return Err(GpuError::InvalidState(format!(
+                    "bound expert resource {} metadata does not match tensor spec",
+                    observation.resource_id
+                )));
+            }
+            let retention = self
+                .registry
+                .retention(observation.resource_id, observation.resource_generation)
+                .map_err(map_streaming_error)?;
+            bound.insert(
+                expert,
+                (
+                    NativeStreamingResourceRef::new(
+                        observation.resource_id,
+                        observation.resource_generation,
+                    ),
+                    meta.device_pointer,
+                    retention,
+                ),
+            );
+        }
+        Ok((spec, bound))
+    }
+
+    pub(crate) fn bind_expert_group_replacing(
+        &self,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.registry
+            .bind_expert_group_replacing(tensor_name, resources, expected_binding_generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn unbind_group(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.registry
+            .unbind_group(resources, expected_binding_generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn release(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
+        self.registry
+            .check_live(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        let outcome = self
+            .registry
+            .release(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        if let Some(meta) = self.slices.remove(&(resource_id, resource_generation)) {
+            if !self
+                .slices
+                .values()
+                .any(|candidate| candidate.tensor_name == meta.tensor_name)
+            {
+                self.specs.remove(&meta.tensor_name);
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn observation(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        self.registry
+            .observation(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn observations(&self) -> Vec<NativeStreamingObservation> {
+        self.registry.observations()
+    }
+
+    pub(crate) fn state(&self) -> NativeStreamingState {
+        self.registry.state()
+    }
+
+    pub(crate) fn acquire_read_lease(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingLease, GpuError> {
+        self.registry
+            .acquire_lease(
+                resource_id,
+                generation,
+                NativeStreamingLeaseMode::SharedRead,
+            )
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn acquire_operation_lease(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+    ) -> Result<NativeStreamingOperationLease, GpuError> {
+        self.registry
+            .begin_operation(resources)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn record_consumption(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<(), GpuError> {
+        self.registry
+            .record_consumption(resource_id, generation, true, false)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn sync_consumption_count(
+        &self,
+        resource_id: u64,
+        generation: u64,
+        count: u64,
+    ) -> Result<(), GpuError> {
+        self.registry
+            .sync_consumption_count(resource_id, generation, count)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn request_shutdown(&self) -> u32 {
+        self.registry.request_shutdown()
+    }
+
+    pub(crate) fn bound_refs_for_tensor(
+        &self,
+        tensor_name: &str,
+    ) -> Result<Vec<NativeStreamingResourceRef>, GpuError> {
+        let mut refs = Vec::new();
+        for observation in self.registry.observations() {
+            if observation.kind == StreamingResourceKind::Expert
+                && observation.bound
+                && observation.tensor_name.as_deref() == Some(tensor_name)
+            {
+                refs.push(NativeStreamingResourceRef::new(
+                    observation.resource_id,
+                    observation.resource_generation,
+                ));
+            }
+        }
+        Ok(refs)
+    }
+
+    pub(crate) fn bound_expert_ids(&self, tensor_name: &str) -> Result<Vec<u32>, GpuError> {
+        let mut ids = Vec::new();
+        for observation in self.registry.observations() {
+            if observation.kind == StreamingResourceKind::Expert
+                && observation.bound
+                && observation.tensor_name.as_deref() == Some(tensor_name)
+            {
+                if let Some(expert) = observation.expert {
+                    ids.push(expert);
+                }
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+}
+
+fn verify_expert_pointer(
+    procs: CudaExpertProcs,
+    pointer: *mut c_void,
+    slice_bytes: u64,
+) -> Result<bool, GpuError> {
+    let pointers = [pointer];
+    let size = usize::try_from(slice_bytes)
+        .map_err(|_| GpuError::InvalidArgument("expert slice size exceeds usize".to_string()))?;
+    let probe =
+        unsafe { (procs.create_expert_buffer)(procs.cuda_ordinal, pointers.as_ptr(), 1, size) };
+    if probe.is_null() {
+        return Err(GpuError::Internal(format!(
+            "native CUDA backend rejected external expert pointer (ordinal {}, {} bytes)",
+            procs.cuda_ordinal, slice_bytes
+        )));
+    }
+    let observed = unsafe { (procs.get_expert_ptr)(probe, 0) };
+    unsafe { forge_sys::ggml_backend_buffer_free(probe) };
+    Ok(observed == pointer)
+}
+
+fn map_native_stream_status(operation: &'static str, status: i32, resource_id: u64) -> GpuError {
+    if status == forge_sys::stream::OK {
+        return GpuError::Internal("unexpected native OK status".to_string());
+    }
+    map_streaming_error(crate::streaming::map_stream_status(
+        operation,
+        status,
+        resource_id,
+    ))
+}
+
+fn resolve_procs_for_mapping(mapping: &GpuGgmlDeviceMapping) -> Result<CudaExpertProcs, GpuError> {
+    if !mapping.ggml_backend_name.eq_ignore_ascii_case("CUDA")
+        || !mapping.ggml_device_name.starts_with("CUDA")
+    {
+        return Err(GpuError::Unsupported(format!(
+            "mapped device {:?} (backend {:?}) is not a CUDA ggml device",
+            mapping.ggml_device_name, mapping.ggml_backend_name
+        )));
+    }
+    let cuda_ordinal = mapping
+        .ggml_device_name
+        .strip_prefix("CUDA")
+        .and_then(|digits| digits.parse::<c_int>().ok())
+        .ok_or_else(|| {
+            GpuError::Unsupported(format!(
+                "cannot derive CUDA ordinal from ggml device name {:?}",
+                mapping.ggml_device_name
+            ))
+        })?;
+    let device_handle = unsafe { forge_sys::ggml_backend_dev_get(mapping.ggml_device_index) };
+    if device_handle.is_null() {
+        return Err(GpuError::Unsupported(
+            "mapped ggml device handle is unavailable".to_string(),
+        ));
+    }
+    let reg = unsafe { forge_sys::ggml_backend_dev_backend_reg(device_handle) };
+    let create_name = CString::new(PROC_CREATE_EXPERT_BUFFER)
+        .map_err(|_| GpuError::Internal("invalid native proc name".to_string()))?;
+    let ptr_name = CString::new(PROC_GET_EXPERT_PTR)
+        .map_err(|_| GpuError::Internal("invalid native proc name".to_string()))?;
+    let create_proc =
+        unsafe { forge_sys::ggml_backend_reg_get_proc_address(reg, create_name.as_ptr().cast()) };
+    let get_proc =
+        unsafe { forge_sys::ggml_backend_reg_get_proc_address(reg, ptr_name.as_ptr().cast()) };
+    if create_proc.is_null() || get_proc.is_null() {
+        return Err(GpuError::Unsupported(format!(
+            "native CUDA backend does not expose R12.3 expert procs ({PROC_CREATE_EXPERT_BUFFER}, {PROC_GET_EXPERT_PTR}); rebuild with native patch 0010"
+        )));
+    }
+    // SAFETY: signatures match patch 0010's exported C functions.
+    let create_expert_buffer =
+        unsafe { std::mem::transmute::<*mut c_void, CreateExpertBufferFn>(create_proc) };
+    let get_expert_ptr = unsafe { std::mem::transmute::<*mut c_void, GetExpertPtrFn>(get_proc) };
+    Ok(CudaExpertProcs {
+        create_expert_buffer,
+        get_expert_ptr,
+        cuda_ordinal,
+    })
+}
+
+pub(crate) fn resolve_cuda_expert_procs(
+    runtime: &GpuRuntime,
+    device: GpuDeviceId,
+) -> Result<CudaExpertProcs, GpuError> {
+    let integration = runtime.ggml_integration()?;
+    let mapping = integration
+        .mappings
+        .iter()
+        .find_map(|state| match state {
+            crate::gpu::backend::GpuGgmlDeviceMappingState::Mapped(mapping)
+                if mapping.gpu_device == device =>
+            {
+                Some(mapping)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| {
+            GpuError::Unsupported(format!(
+                "runtime device {} has no mapped ggml CUDA device",
+                device.index()
+            ))
+        })?;
+    if !matches!(
+        mapping.ggml_device_type,
+        crate::device::DeviceType::Gpu | crate::device::DeviceType::Igpu
+    ) {
+        return Err(GpuError::Unsupported(
+            "mapped ggml device is not a CUDA GPU".to_string(),
+        ));
+    }
+    resolve_procs_for_mapping(mapping)
+}
+
+struct CachedExpertTensor {
+    binding_generation: u64,
+    tensor: Tensor,
+}
+
+/// Owned CUDA external-expert streaming session using the shared native
+/// streaming resource registry.
+pub struct GpuExpertStreaming {
+    session: GpuGgmlSession,
+    store: ExpertStore,
+    procs: CudaExpertProcs,
+    cached_tensors: BTreeMap<String, CachedExpertTensor>,
+}
+
+impl std::fmt::Debug for GpuExpertStreaming {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GpuExpertStreaming")
+            .field("mapping", self.session.mapping())
+            .field("backend_name", &self.session.backend_name())
+            .field("registered_slices", &self.store.slices.len())
+            .field("state", &self.store.state())
+            .finish()
+    }
+}
+
+impl GpuExpertStreaming {
+    /// Open a native ggml CUDA expert streaming session for a mapped device.
+    pub fn open(runtime: &GpuRuntime, device: GpuDeviceId) -> Result<Self, GpuError> {
+        let session = runtime.open_ggml_backend(device)?;
+        if !matches!(
+            session.backend_device_type(),
+            crate::device::DeviceType::Gpu | crate::device::DeviceType::Igpu
+        ) || !session
+            .backend_name()
+            .to_ascii_uppercase()
+            .starts_with("CUDA")
+        {
+            return Err(GpuError::Unsupported(format!(
+                "device {} is not backed by a native CUDA ggml backend (backend {:?}, type {:?})",
+                device.index(),
+                session.backend_name(),
+                session.backend_device_type()
+            )));
+        }
+        let buffer_type = session.backend().default_buffer_type().name();
+        if !buffer_type.to_ascii_uppercase().starts_with("CUDA") {
+            return Err(GpuError::Unsupported(format!(
+                "default ggml buffer type {buffer_type:?} is not a CUDA buffer type"
+            )));
+        }
+        let procs = resolve_procs_for_mapping(session.mapping())?;
+        Ok(Self {
+            session,
+            store: ExpertStore::new(),
+            procs,
+            cached_tensors: BTreeMap::new(),
+        })
+    }
+
+    pub fn mapping(&self) -> &GpuGgmlDeviceMapping {
+        self.session.mapping()
+    }
+
+    pub fn resource_contract(&self) -> &GpuGgmlResourceContract {
+        self.session.resource_contract()
+    }
+
+    pub fn backend_name(&self) -> &str {
+        self.session.backend_name()
+    }
+
+    pub fn session(&self) -> &GpuGgmlSession {
+        &self.session
+    }
+
+    pub fn cuda_ordinal(&self) -> i32 {
+        self.procs.cuda_ordinal
+    }
+
+    pub fn synchronize(&self) -> Result<GpuGgmlSynchronization, GpuError> {
+        self.session.synchronize()
+    }
+
+    fn verify_native_pointer(
+        &self,
+        pointer: *mut c_void,
+        slice_bytes: u64,
+    ) -> Result<bool, GpuError> {
+        verify_expert_pointer(self.procs, pointer, slice_bytes)
+    }
+
+    /// Register one external R12.0 CUDA device allocation/view as a routed
+    /// expert slice. Metadata and layout are validated before native state is
+    /// changed; a native identity probe confirms the buffer API stores the
+    /// exact R12.0 device pointer.
+    pub fn register_expert_buffer(
+        &mut self,
+        buffer: GpuBuffer,
+        descriptor: GpuExpertBufferDescriptor,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        self.session.ensure_session_open()?;
+        if !self.session.shares_runtime(&buffer) {
+            return Err(GpuError::InvalidArgument(
+                "expert buffer belongs to a different R12.0 GPU runtime".to_string(),
+            ));
+        }
+        let prepared = prepare_expert_slice(&buffer, &descriptor)?;
+        if prepared.info.device != self.session.mapping().gpu_device {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert buffer device {} does not match mapped session device {}",
+                prepared.info.device.index(),
+                self.session.mapping().gpu_device.index()
+            )));
+        }
+        let (_base, _len, device_index) = buffer.native_device_pointer()?;
+        if device_index != self.session.mapping().gpu_device.index() {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert buffer native device {} does not match mapped device {}",
+                device_index,
+                self.session.mapping().gpu_device.index()
+            )));
+        }
+        if let Some(existing) = self.store.tensor_spec(&prepared.tensor_spec.tensor_name) {
+            if existing != &prepared.tensor_spec {
+                return Err(GpuError::InvalidArgument(format!(
+                    "expert tensor {:?} metadata mismatch",
+                    prepared.tensor_spec.tensor_name
+                )));
+            }
+        }
+        let verified = self.verify_native_pointer(prepared.device_pointer, prepared.slice_bytes)?;
+        if !verified {
+            return Err(GpuError::Internal(
+                "native CUDA expert buffer did not retain the exact R12.0 device pointer"
+                    .to_string(),
+            ));
+        }
+        let evidence = NativeBindingEvidence {
+            direct_pointer_binding_verified: true,
+            bound_backend_name: Some(self.session.backend_name().to_string()),
+        };
+        self.cached_tensors.clear();
+        self.store
+            .validate_and_register(buffer, &descriptor, &prepared, evidence)
+    }
+
+    fn build_bound_tensor(
+        &self,
+        tensor_name: &str,
+        spec: &ExpertTensorSpec,
+        bound: &BoundExpertTable,
+    ) -> Result<Tensor, GpuError> {
+        let n_expert = usize::try_from(spec.n_expert)
+            .map_err(|_| GpuError::InvalidArgument("expert count exceeds usize".to_string()))?;
+        let total_bytes = spec
+            .slice_bytes
+            .checked_mul(spec.n_expert as u64)
+            .ok_or_else(|| GpuError::InvalidArgument("expert tensor byte overflow".to_string()))?;
+        let virtual_size = total_bytes
+            .checked_add(1 << 20)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| {
+                GpuError::InvalidArgument("expert tensor virtual size overflow".to_string())
+            })?;
+        let mut pointers = vec![std::ptr::null_mut::<c_void>(); n_expert];
+        let mut retentions = Vec::with_capacity(bound.len());
+        for (expert, (_, pointer, retention)) in bound {
+            let index = usize::try_from(*expert)
+                .map_err(|_| GpuError::InvalidArgument("expert index exceeds usize".to_string()))?;
+            if index >= n_expert {
+                return Err(GpuError::InvalidState(format!(
+                    "bound expert {expert} is outside n_expert {}",
+                    spec.n_expert
+                )));
+            }
+            pointers[index] = *pointer;
+            retentions.push(retention.clone());
+        }
+        let raw = unsafe {
+            (self.procs.create_expert_buffer)(
+                self.procs.cuda_ordinal,
+                pointers.as_ptr(),
+                n_expert,
+                virtual_size,
+            )
+        };
+        if raw.is_null() {
+            return Err(GpuError::Internal(format!(
+                "native CUDA backend rejected external expert table for {tensor_name:?}"
+            )));
+        }
+        for (index, expected) in pointers.iter().enumerate() {
+            let observed = unsafe { (self.procs.get_expert_ptr)(raw, index) };
+            if observed != *expected {
+                unsafe { forge_sys::ggml_backend_buffer_free(raw) };
+                return Err(GpuError::Internal(format!(
+                    "native CUDA expert pointer table mismatch for {tensor_name:?} expert {index}"
+                )));
+            }
+        }
+        unsafe {
+            forge_sys::ggml_backend_buffer_set_usage(raw, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        }
+        let shape = [spec.shape[0], spec.shape[1], n_expert];
+        let tensor = match Tensor::from_external_device_buffer_with_retentions(
+            self.session.backend(),
+            spec.dtype,
+            &shape,
+            raw,
+            retentions,
+        ) {
+            Ok(tensor) => tensor,
+            Err(error) => return Err(GpuError::Internal(error.to_string())),
+        };
+        let _ = tensor.set_name(&format!("{tensor_name}#external"));
+        Ok(tensor)
+    }
+
+    /// Atomically replace the complete bound expert group for `tensor_name`
+    /// with `resources`. All references must be registered Expert resources
+    /// of this tensor; stale generations or bad members leave the previous
+    /// binding state untouched.
+    pub fn bind_expert_group(
+        &mut self,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.session.ensure_session_open()?;
+        let outcome = self.store.bind_expert_group_replacing(
+            tensor_name,
+            resources,
+            expected_binding_generation,
+        )?;
+        self.cached_tensors.clear();
+        Ok(outcome)
+    }
+
+    /// Unbind a group of expert resources atomically.
+    pub fn unbind_expert_group(
+        &mut self,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.session.ensure_session_open()?;
+        let outcome = self
+            .store
+            .unbind_group(resources, expected_binding_generation)?;
+        self.cached_tensors.clear();
+        Ok(outcome)
+    }
+
+    /// Currently bound expert ids for one routed tensor.
+    pub fn bound_expert_ids(&self, tensor_name: &str) -> Result<Vec<u32>, GpuError> {
+        self.store.bound_expert_ids(tensor_name)
+    }
+
+    /// Acquire a shared-read lease on one registered expert slice.
+    pub fn acquire_read_lease(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingLease, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store
+            .acquire_read_lease(resource_id, resource_generation)
+    }
+
+    /// Acquire an in-flight operation token covering expert resources.
+    pub fn acquire_operation_lease(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+    ) -> Result<NativeStreamingOperationLease, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store.acquire_operation_lease(resources)
+    }
+
+    /// Execute a real native CUDA version of ggml `MUL_MAT_ID` for one routed
+    /// tensor using the currently bound external expert group.
+    ///
+    /// `activation` must be contiguous F32 with shape `[K, 1, n_tokens]`
+    /// (normalized to `[K]` when `n_tokens == 1`); `ids` is token-major
+    /// `[n_tokens][n_expert_used]` with values `< n_expert`. Every selected
+    /// expert id must be bound; missing/stale experts fail explicitly before
+    /// native execution. Counter increments happen only after kernel success.
+    pub fn mul_mat_id_selected(
+        &mut self,
+        tensor_name: &str,
+        activation: &Tensor,
+        ids: &[i32],
+        n_expert_used: usize,
+    ) -> Result<Tensor, GpuError> {
+        self.session.ensure_session_open()?;
+        let (spec, bound) = self.store.bound_table_inputs(tensor_name)?;
+        if !activation.belongs_to_backend(self.session.backend()) {
+            return Err(GpuError::InvalidArgument(
+                "activation tensor belongs to a different ggml backend than the expert session"
+                    .to_string(),
+            ));
+        }
+        if activation.dtype() != DType::F32 || !activation.is_contiguous() {
+            return Err(GpuError::Unsupported(
+                "MUL_MAT_ID activation must be contiguous F32".to_string(),
+            ));
+        }
+        let activation_shape = activation.shape();
+        let n_tokens = match activation_shape {
+            [k] if *k == spec.shape[0] => 1usize,
+            [k, 1, n_tokens] if *k == spec.shape[0] && *n_tokens > 0 => *n_tokens,
+            _ => {
+                return Err(GpuError::Unsupported(format!(
+                    "MUL_MAT_ID activation shape {:?} is unsupported; expected [{}, 1, n_tokens] (or [{}] for one token)",
+                    activation_shape, spec.shape[0], spec.shape[0]
+                )))
+            }
+        };
+        if n_expert_used == 0 || n_expert_used > spec.n_expert as usize {
+            return Err(GpuError::InvalidArgument(format!(
+                "n_expert_used {n_expert_used} is outside 1..={}",
+                spec.n_expert
+            )));
+        }
+        let expected_ids = n_expert_used
+            .checked_mul(n_tokens)
+            .ok_or_else(|| GpuError::InvalidArgument("ids count overflow".to_string()))?;
+        if ids.len() != expected_ids {
+            return Err(GpuError::InvalidArgument(format!(
+                "ids has {} entries but n_expert_used*n_tokens is {expected_ids}",
+                ids.len()
+            )));
+        }
+        let mut selected = BTreeMap::new();
+        for token in 0..n_tokens {
+            let mut token_experts = std::collections::BTreeSet::new();
+            for used in 0..n_expert_used {
+                let id = ids[token * n_expert_used + used];
+                if id < 0 || id as u32 >= spec.n_expert {
+                    return Err(GpuError::InvalidArgument(format!(
+                        "selected expert id {id} is outside 0..{}",
+                        spec.n_expert
+                    )));
+                }
+                if !token_experts.insert(id) {
+                    return Err(GpuError::InvalidArgument(format!(
+                        "MUL_MAT_ID selected expert {id} appears more than once for token {token}"
+                    )));
+                }
+            }
+        }
+        for &id in ids {
+            let expert = id as u32;
+            let Some((reference, _, _)) = bound.get(&expert) else {
+                return Err(GpuError::InvalidState(format!(
+                    "selected expert {expert} is not bound for tensor {tensor_name:?}"
+                )));
+            };
+            selected.insert(expert, *reference);
+        }
+        let selected_refs: Vec<NativeStreamingResourceRef> = selected.into_values().collect();
+        let operation = self.store.acquire_operation_lease(&selected_refs)?;
+        let mut read_leases = Vec::with_capacity(selected_refs.len());
+        for reference in &selected_refs {
+            if let Ok(lease) = self
+                .store
+                .acquire_read_lease(reference.resource_id, reference.resource_generation)
+            {
+                read_leases.push(lease);
+            } else {
+                return Err(GpuError::Internal(
+                    "failed to acquire read lease for selected expert".to_string(),
+                ));
+            }
+        }
+        let binding_generation = self.store.state().binding_generation;
+        let needs_build = self
+            .cached_tensors
+            .get(tensor_name)
+            .is_none_or(|cached| cached.binding_generation != binding_generation);
+        if needs_build {
+            let tensor = self.build_bound_tensor(tensor_name, &spec, &bound)?;
+            self.cached_tensors.insert(
+                tensor_name.to_string(),
+                CachedExpertTensor {
+                    binding_generation,
+                    tensor,
+                },
+            );
+            // Any other tensor's cached table also belongs to the old binding
+            // generation; drop stale entries to avoid retaining stale payloads.
+            self.cached_tensors.retain(|name, cached| {
+                name == tensor_name || cached.binding_generation == binding_generation
+            });
+        }
+        let weights = &self
+            .cached_tensors
+            .get(tensor_name)
+            .ok_or_else(|| GpuError::Internal("cached expert tensor missing".to_string()))?
+            .tensor;
+        let ids_tensor = Tensor::from_i32(self.session.backend(), &[n_expert_used, n_tokens], ids)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let output = crate::runtime::mul_mat_id(weights, activation, &ids_tensor)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        for reference in &selected_refs {
+            self.store
+                .record_consumption(reference.resource_id, reference.resource_generation)?;
+        }
+        drop(read_leases);
+        drop(operation);
+        Ok(output)
+    }
+
+    /// Release one expert slice. Active registry entry/binding is removed
+    /// immediately; payload destruction is deferred while outputs/leases hold it.
+    pub fn release_expert_resource(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
+        self.session.ensure_session_open()?;
+        self.cached_tensors.clear();
+        self.store.release(resource_id, resource_generation)
+    }
+
+    pub fn resource_observation(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        self.store.observation(resource_id, resource_generation)
+    }
+
+    pub fn resources(&self) -> Vec<NativeStreamingObservation> {
+        self.store.observations()
+    }
+
+    pub fn state(&self) -> NativeStreamingState {
+        self.store.state()
+    }
+
+    pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+        self.session.ensure_session_open()?;
+        self.session.synchronize()?;
+        let _ = self.store.request_shutdown();
+        self.cached_tensors.clear();
+        Ok(self.store.state())
+    }
+}
+
+impl Drop for GpuExpertStreaming {
+    fn drop(&mut self) {
+        let _ = self.session.synchronize();
+        let _ = self.store.request_shutdown();
+        self.cached_tensors.clear();
+    }
+}
+
+/// Model/context-scoped CUDA expert resource state used by [`Context`] real
+/// inference streaming. It reuses the same `ExpertStore` and native CUDA
+/// pointer-table contract as the standalone `GpuExpertStreaming` session.
+pub(crate) struct ContextGpuExpertStreaming {
+    store: ExpertStore,
+    runtime_owner: Option<std::sync::Arc<crate::gpu::RuntimeInner>>,
+    device: GpuDeviceId,
+    procs: CudaExpertProcs,
+    backend_name: String,
+}
+
+impl ContextGpuExpertStreaming {
+    pub(crate) fn new(runtime: &GpuRuntime, device: GpuDeviceId) -> Result<Self, GpuError> {
+        if runtime.is_shutdown() {
+            return Err(GpuError::Shutdown);
+        }
+        let _ = runtime.driver_info()?;
+        let procs = resolve_cuda_expert_procs(runtime, device)?;
+        Ok(Self {
+            store: ExpertStore::new(),
+            runtime_owner: None,
+            device,
+            procs,
+            backend_name: format!("CUDA{}", procs.cuda_ordinal),
+        })
+    }
+
+    pub(crate) fn register_expert_buffer(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        buffer: GpuBuffer,
+        descriptor: GpuExpertBufferDescriptor,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        if let Some(owner) = &self.runtime_owner {
+            if !buffer.belongs_to_runtime(owner) {
+                return Err(GpuError::InvalidArgument(
+                    "expert buffer belongs to a different R12.0 GPU runtime than earlier resources"
+                        .to_string(),
+                ));
+            }
+        }
+        let prepared = prepare_expert_slice(&buffer, &descriptor)?;
+        if prepared.info.device != self.device {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert buffer device {} does not match context streaming device {}",
+                prepared.info.device.index(),
+                self.device.index()
+            )));
+        }
+        let (_base, _len, device_index) = buffer.native_device_pointer()?;
+        if device_index != self.device.index() {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert buffer native device {} does not match context streaming device {}",
+                device_index,
+                self.device.index()
+            )));
+        }
+        if let Some(existing) = self.store.tensor_spec(&prepared.tensor_spec.tensor_name) {
+            if existing != &prepared.tensor_spec {
+                return Err(GpuError::InvalidArgument(format!(
+                    "expert tensor {:?} metadata mismatch",
+                    prepared.tensor_spec.tensor_name
+                )));
+            }
+        }
+        if !verify_expert_pointer(self.procs, prepared.device_pointer, prepared.slice_bytes)? {
+            return Err(GpuError::Internal(
+                "native CUDA expert buffer did not retain the exact R12.0 device pointer"
+                    .to_string(),
+            ));
+        }
+        let name = CString::new(descriptor.tensor_name.clone()).map_err(|_| {
+            GpuError::InvalidArgument("tensor name contains an interior NUL".to_string())
+        })?;
+        let native_desc = forge_sys::llama_stream_resource_desc {
+            resource_id: descriptor.resource_id,
+            generation: descriptor.resource_generation,
+            byte_size: prepared.slice_bytes,
+            alignment: 64,
+            tensor_name: name.as_ptr(),
+            data: prepared.device_pointer.cast_const(),
+            expert: i32::try_from(descriptor.expert)
+                .map_err(|_| GpuError::InvalidArgument("expert index exceeds i32".to_string()))?,
+            layer: i32::try_from(descriptor.layer)
+                .map_err(|_| GpuError::InvalidArgument("layer index exceeds i32".to_string()))?,
+            kind: forge_sys::stream::RESOURCE_EXPERT,
+            access: forge_sys::stream::ACCESS_READ,
+            reserved: forge_sys::stream::RESOURCE_FLAG_EXTERNAL_DEVICE,
+        };
+        let status =
+            unsafe { forge_sys::llama_context_stream_register_resource(raw_ctx, &native_desc) };
+        if status != forge_sys::stream::OK {
+            return Err(map_native_stream_status(
+                "register_expert_buffer",
+                status,
+                descriptor.resource_id,
+            ));
+        }
+        let owner = buffer.runtime_owner();
+        let evidence = NativeBindingEvidence {
+            direct_pointer_binding_verified: true,
+            bound_backend_name: Some(self.backend_name.clone()),
+        };
+        match self
+            .store
+            .validate_and_register(buffer, &descriptor, &prepared, evidence)
+        {
+            Ok(observation) => {
+                if self.runtime_owner.is_none() {
+                    self.runtime_owner = Some(owner);
+                }
+                Ok(observation)
+            }
+            Err(error) => {
+                let reference = forge_sys::llama_stream_resource_ref {
+                    resource_id: descriptor.resource_id,
+                    generation: descriptor.resource_generation,
+                    kind: forge_sys::stream::RESOURCE_EXPERT,
+                    reserved: 0,
+                };
+                let mut out = forge_sys::llama_stream_bind_result::default();
+                let _ = unsafe {
+                    forge_sys::llama_context_stream_unregister_resource(
+                        raw_ctx, &reference, 0, &mut out,
+                    )
+                };
+                Err(error)
+            }
+        }
+    }
+
+    fn native_bind(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError> {
+        let native_ref = forge_sys::llama_stream_resource_ref {
+            resource_id: reference.resource_id,
+            generation: reference.resource_generation,
+            kind: forge_sys::stream::RESOURCE_EXPERT,
+            reserved: 0,
+        };
+        let mut out = forge_sys::llama_stream_bind_result::default();
+        let status = unsafe {
+            forge_sys::llama_context_stream_bind_resource(raw_ctx, &native_ref, 0, &mut out)
+        };
+        if status == forge_sys::stream::OK {
+            Ok(())
+        } else {
+            Err(map_native_stream_status(
+                "bind_expert_group",
+                status,
+                reference.resource_id,
+            ))
+        }
+    }
+
+    fn native_unbind(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError> {
+        let native_ref = forge_sys::llama_stream_resource_ref {
+            resource_id: reference.resource_id,
+            generation: reference.resource_generation,
+            kind: forge_sys::stream::RESOURCE_EXPERT,
+            reserved: 0,
+        };
+        let mut out = forge_sys::llama_stream_bind_result::default();
+        let status = unsafe {
+            forge_sys::llama_context_stream_unbind_resource(raw_ctx, &native_ref, 0, &mut out)
+        };
+        if status == forge_sys::stream::OK {
+            Ok(())
+        } else {
+            Err(map_native_stream_status(
+                "unbind_expert_group",
+                status,
+                reference.resource_id,
+            ))
+        }
+    }
+
+    fn native_unregister(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError> {
+        let native_ref = forge_sys::llama_stream_resource_ref {
+            resource_id: reference.resource_id,
+            generation: reference.resource_generation,
+            kind: forge_sys::stream::RESOURCE_EXPERT,
+            reserved: 0,
+        };
+        let mut out = forge_sys::llama_stream_bind_result::default();
+        let status = unsafe {
+            forge_sys::llama_context_stream_unregister_resource(raw_ctx, &native_ref, 0, &mut out)
+        };
+        if status == forge_sys::stream::OK {
+            Ok(())
+        } else {
+            Err(map_native_stream_status(
+                "release_expert_buffer",
+                status,
+                reference.resource_id,
+            ))
+        }
+    }
+
+    pub(crate) fn bind_expert_group(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        let previous = self.store.bound_refs_for_tensor(tensor_name)?;
+        let outcome = self.store.bind_expert_group_replacing(
+            tensor_name,
+            resources,
+            expected_binding_generation,
+        )?;
+        let restore_store = |store: &mut ExpertStore| {
+            if previous.is_empty() {
+                let _ = store.unbind_group(resources, 0);
+            } else {
+                let _ = store.bind_expert_group_replacing(tensor_name, &previous, 0);
+            }
+        };
+        // Clear the complete previous native slot group first so experts
+        // omitted by a bounded replacement cannot stay attached/counted in
+        // tensor->expert_data while Rust considers them unbound.
+        let mut unbound_previous = Vec::new();
+        for reference in &previous {
+            match self.native_unbind(raw_ctx, *reference) {
+                Ok(()) => unbound_previous.push(*reference),
+                Err(error) => {
+                    for done in unbound_previous.iter().rev() {
+                        let _ = self.native_bind(raw_ctx, *done);
+                    }
+                    restore_store(&mut self.store);
+                    return Err(error);
+                }
+            }
+        }
+        let mut native_done = Vec::new();
+        for reference in resources {
+            match self.native_bind(raw_ctx, *reference) {
+                Ok(()) => native_done.push(*reference),
+                Err(error) => {
+                    for done in native_done.iter().rev() {
+                        let _ = self.native_unbind(raw_ctx, *done);
+                    }
+                    for old in previous.iter().rev() {
+                        let _ = self.native_bind(raw_ctx, *old);
+                    }
+                    restore_store(&mut self.store);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn unbind_expert_group(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        let outcome = self
+            .store
+            .unbind_group(resources, expected_binding_generation)?;
+        let mut native_done = Vec::new();
+        for reference in resources {
+            match self.native_unbind(raw_ctx, *reference) {
+                Ok(()) => native_done.push(*reference),
+                Err(error) => {
+                    for done in native_done.iter().rev() {
+                        let _ = self.native_bind(raw_ctx, *done);
+                    }
+                    let _ = self
+                        .store
+                        .bind_expert_group_replacing(tensor_name, resources, 0);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn release_expert_buffer(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        let observation = self.store.observation(resource_id, resource_generation)?;
+        if observation.bound {
+            return Err(GpuError::Busy(
+                "expert resource must be unbound before release".to_string(),
+            ));
+        }
+        let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
+        self.native_unregister(raw_ctx, reference)?;
+        self.store.release(resource_id, resource_generation)
+    }
+
+    pub(crate) fn sync_from_native(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+    ) -> Result<(), GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        let count = unsafe {
+            forge_sys::llama_context_streaming_resource_count(
+                raw_ctx,
+                forge_sys::stream::RESOURCE_EXPERT,
+            )
+        };
+        if count < 0 {
+            return Err(map_native_stream_status("expert_resource_count", count, 0));
+        }
+        for index in 0..count as u32 {
+            let mut raw = forge_sys::llama_stream_resource_info::default();
+            let status = unsafe {
+                forge_sys::llama_context_streaming_resource_info(
+                    raw_ctx,
+                    forge_sys::stream::RESOURCE_EXPERT,
+                    index,
+                    &mut raw,
+                )
+            };
+            if status != forge_sys::stream::OK {
+                return Err(map_native_stream_status("expert_resource_info", status, 0));
+            }
+            if let Err(error) = self.store.sync_consumption_count(
+                raw.resource_id,
+                raw.resource_generation,
+                raw.consume_count,
+            ) {
+                // A native entry may belong to another context/state if the
+                // same model is shared; ignore only not-found entries.
+                if !matches!(error, GpuError::NotFound(_) | GpuError::StaleGeneration(_)) {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cleanup(&mut self, raw_ctx: *mut forge_sys::llama_context) {
+        if raw_ctx.is_null() {
+            return;
+        }
+        let observations = self.store.observations();
+        for observation in observations.iter().rev() {
+            if observation.bound {
+                let reference = NativeStreamingResourceRef::new(
+                    observation.resource_id,
+                    observation.resource_generation,
+                );
+                let _ = self.native_unbind(raw_ctx, reference);
+            }
+        }
+        for observation in observations.iter().rev() {
+            let reference = NativeStreamingResourceRef::new(
+                observation.resource_id,
+                observation.resource_generation,
+            );
+            let _ = self.native_unregister(raw_ctx, reference);
+        }
+        let _ = self.store.request_shutdown();
+    }
+
+    pub(crate) fn observation(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        self.store.observation(resource_id, resource_generation)
+    }
+
+    pub(crate) fn resources(&self) -> Vec<NativeStreamingObservation> {
+        self.store.observations()
+    }
+
+    pub(crate) fn state(&self) -> NativeStreamingState {
+        self.store.state()
+    }
+
+    pub(crate) fn bound_expert_ids(&self, tensor_name: &str) -> Result<Vec<u32>, GpuError> {
+        self.store.bound_expert_ids(tensor_name)
+    }
+}

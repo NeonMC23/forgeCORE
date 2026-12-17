@@ -45,6 +45,7 @@ use std::rc::Rc;
 
 mod dispatch;
 mod expert;
+mod gpu_expert;
 mod paged_kv;
 mod staging;
 mod streaming;
@@ -414,6 +415,7 @@ pub struct Context {
     streaming_observer: Option<Box<StreamingObserverState>>,
     paged_kv_enabled: bool,
     paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
+    gpu_expert_streaming: Option<Box<crate::gpu::expert::ContextGpuExpertStreaming>>,
 }
 
 impl Drop for Context {
@@ -437,6 +439,9 @@ impl Drop for Context {
                     std::ptr::null_mut(),
                 );
             }
+        }
+        if let Some(mut state) = self.gpu_expert_streaming.take() {
+            state.cleanup(self.raw);
         }
         // SAFETY: raw came from a successful init, is freed exactly once;
         // the shared model outlives us via the Rc below (Drop runs before
@@ -612,6 +617,7 @@ impl Context {
                 streaming_observer: None,
                 paged_kv_enabled: options.paged_kv,
                 paged_kv_state: None,
+                gpu_expert_streaming: None,
             })
         }
     }

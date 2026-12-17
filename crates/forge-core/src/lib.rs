@@ -87,6 +87,9 @@ pub use gpu::backend::{
     GpuGgmlIdentityMatch, GpuGgmlIntegration, GpuGgmlIntegrationStatus, GpuGgmlResourceContract,
     GpuGgmlSession, GpuGgmlSynchronization,
 };
+pub use gpu::expert::{
+    GpuExpertBufferDescriptor, GpuExpertStreaming, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
+};
 pub use gpu::streaming::{GpuDenseBufferDescriptor, GpuDenseStreaming};
 pub use gpu::{
     GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,
@@ -127,8 +130,8 @@ pub use residency_experiment::{
     TransitionOutcome, MAX_EXPERIMENT_CYCLES, MAX_EXPERIMENT_PAGES,
 };
 pub use runtime::{
-    add, concat, div, get_rows, matmul, mul, norm, rms_norm, rope, scale, silu, soft_max,
-    soft_max_ext, sqr, sqrt, sub, RopeMode, RopeParams,
+    add, concat, div, get_rows, matmul, mul, mul_mat_id, norm, rms_norm, rope, scale, silu,
+    soft_max, soft_max_ext, sqr, sqrt, sub, RopeMode, RopeParams,
 };
 pub use sampler::{SampleConfig, SamplerChain};
 pub use streaming::{

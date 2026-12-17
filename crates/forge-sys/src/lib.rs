@@ -775,6 +775,9 @@ pub mod stream {
 
     pub const PLACEMENT_MODEL_STORAGE: u32 = 0;
     pub const PLACEMENT_EXTERNAL_HOST: u32 = 1;
+    pub const PLACEMENT_EXTERNAL_DEVICE: u32 = 2;
+
+    pub const RESOURCE_FLAG_EXTERNAL_DEVICE: u64 = 1;
 
     pub const OK: i32 = 0;
     pub const INVALID_ARGUMENT: i32 = -1;
@@ -1153,6 +1156,12 @@ unsafe extern "C" {
         -> *mut ggml_tensor;
     pub fn ggml_norm(ctx: *mut ggml_context, a: *mut ggml_tensor, eps: f32) -> *mut ggml_tensor;
     pub fn ggml_soft_max(ctx: *mut ggml_context, a: *mut ggml_tensor) -> *mut ggml_tensor;
+    pub fn ggml_mul_mat_id(
+        ctx: *mut ggml_context,
+        as_: *mut ggml_tensor,
+        b: *mut ggml_tensor,
+        ids: *mut ggml_tensor,
+    ) -> *mut ggml_tensor;
     pub fn ggml_soft_max_ext(
         ctx: *mut ggml_context,
         a: *mut ggml_tensor,

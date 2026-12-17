@@ -36,10 +36,10 @@ pub const MAX_DIMS: usize = 4;
 /// last downstream tensor.
 struct Allocation {
     buffer: *mut forge_sys::ggml_backend_buffer,
-    /// Optional native streaming resource retention. Dropping the allocation
-    /// is the last point at which ggml metadata can still reference external
-    /// resource data held by the shared streaming registry.
-    _retention: Option<crate::native_streaming::NativeStreamingRetention>,
+    /// Native streaming resource retentions. Dropping the allocation is the
+    /// last point at which ggml metadata can still reference external resource
+    /// data held by the shared streaming registry.
+    _retentions: Vec<crate::native_streaming::NativeStreamingRetention>,
 }
 
 impl Drop for Allocation {
@@ -324,7 +324,7 @@ impl Tensor {
                 history: Rc::new(History {
                     alloc: Rc::new(Allocation {
                         buffer,
-                        _retention: None,
+                        _retentions: Vec::new(),
                     }),
                     ctx: Rc::new(CtxAlloc { ctx }),
                     parents: Vec::new(),
@@ -392,6 +392,25 @@ impl Tensor {
         buffer: *mut forge_sys::ggml_backend_buffer,
         retention: crate::native_streaming::NativeStreamingRetention,
     ) -> Result<Self> {
+        Self::from_external_device_buffer_with_retentions(
+            backend,
+            dtype,
+            shape,
+            buffer,
+            vec![retention],
+        )
+    }
+
+    /// Create an external CUDA tensor (dense or rank-3 external-expert table)
+    /// retaining one or more shared streaming resource payloads through the
+    /// tensor's history tape.
+    pub(crate) fn from_external_device_buffer_with_retentions(
+        backend: &Backend,
+        dtype: DType,
+        shape: &[usize],
+        buffer: *mut forge_sys::ggml_backend_buffer,
+        retentions: Vec<crate::native_streaming::NativeStreamingRetention>,
+    ) -> Result<Self> {
         if buffer.is_null() {
             return Err(Error::backend("external device buffer is null"));
         }
@@ -453,7 +472,7 @@ impl Tensor {
                 history: Rc::new(History {
                     alloc: Rc::new(Allocation {
                         buffer,
-                        _retention: Some(retention),
+                        _retentions: retentions,
                     }),
                     ctx: Rc::new(CtxAlloc { ctx }),
                     parents: Vec::new(),
@@ -488,7 +507,7 @@ impl Tensor {
             history: Rc::new(History {
                 alloc: Rc::new(Allocation {
                     buffer,
-                    _retention: None,
+                    _retentions: Vec::new(),
                 }),
                 ctx: Rc::new(CtxAlloc { ctx }),
                 parents: inputs.iter().map(|t| Rc::clone(&t.history)).collect(),
@@ -786,6 +805,11 @@ impl Tensor {
             forge_sys::ggml_backend_tensor_copy(self.raw, dst.raw);
         }
         Ok(())
+    }
+
+    /// Internal backend identity check used by streaming sessions.
+    pub(crate) fn belongs_to_backend(&self, backend: &Backend) -> bool {
+        Rc::ptr_eq(&self.backend, backend.inner())
     }
 
     /// Element type.

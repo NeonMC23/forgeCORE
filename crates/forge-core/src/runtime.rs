@@ -90,7 +90,7 @@ impl Default for RopeParams {
 }
 
 /// Same-backend check via allocation-owner identity.
-fn check_same_backend(inputs: &[&Tensor], op: &str) -> Result<()> {
+pub(crate) fn check_same_backend(inputs: &[&Tensor], op: &str) -> Result<()> {
     let first = inputs[0].backend_inner();
     for other in &inputs[1..] {
         if !Rc::ptr_eq(first, other.backend_inner()) {
@@ -363,6 +363,93 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor> {
             out_shape,
             graph_size,
             &[a, b],
+        )
+    }
+}
+
+/// Indirect expert matrix product over the first two dims, consuming ggml
+/// `MUL_MAT_ID` semantics.
+///
+/// `weights` must be contiguous F32 rank-3 `[K, M, n_expert]`; `activation`
+/// must be contiguous F32 `[K, 1, n_tokens]` (normalized to `[K]` for one
+/// token); `ids` must be contiguous I32 `[n_expert_used, n_tokens]` (or
+/// `[n_expert_used]` for one token) with each per-token expert list unique.
+/// The result has shape `[M, n_expert_used, n_tokens]` (normalized). This is
+/// the same backend-owned CUDA/CPU operation used as the contiguous baseline
+/// against external expert streaming.
+pub fn mul_mat_id(weights: &Tensor, activation: &Tensor, ids: &Tensor) -> Result<Tensor> {
+    check_same_backend(&[weights, activation, ids], "mul_mat_id")?;
+    if weights.dtype() != DType::F32 || activation.dtype() != DType::F32 {
+        return Err(Error::unsupported(format!(
+            "mul_mat_id needs F32 weights and activation, got {} and {}",
+            weights.dtype().name(),
+            activation.dtype().name()
+        )));
+    }
+    if ids.dtype() != DType::I32 {
+        return Err(Error::unsupported(format!(
+            "mul_mat_id needs I32 ids, got {}",
+            ids.dtype().name()
+        )));
+    }
+    if !weights.is_contiguous() || !activation.is_contiguous() || !ids.is_contiguous() {
+        return Err(Error::invalid(
+            "mul_mat_id needs contiguous weights, activation and ids",
+        ));
+    }
+    let wshape = weights.shape();
+    if wshape.len() != 3 || wshape.contains(&0) {
+        return Err(Error::invalid(format!(
+            "mul_mat_id weights must be rank-3 [K, M, n_expert], got {:?}",
+            wshape
+        )));
+    }
+    let (k, m, n_expert) = (wshape[0], wshape[1], wshape[2]);
+    let ashape = activation.shape();
+    let (n_tokens, b_ne1) = match ashape {
+        [a_k] if *a_k == k => (1usize, 1usize),
+        [a_k, 1, tokens] if *a_k == k && *tokens > 0 => (*tokens, 1usize),
+        _ => {
+            return Err(Error::invalid(format!(
+            "mul_mat_id activation must be [{k}, 1, n_tokens] (or [{k}] for one token), got {:?}",
+            ashape
+        )))
+        }
+    };
+    let ishape = ids.shape();
+    let (n_used, id_tokens) = match ishape {
+        [used] if n_tokens == 1 => (*used, 1usize),
+        [used, tokens] if *tokens == n_tokens => (*used, *tokens),
+        _ => {
+            return Err(Error::invalid(format!(
+                "mul_mat_id ids must be [n_expert_used, {n_tokens}], got {:?}",
+                ishape
+            )))
+        }
+    };
+    if n_used == 0 || n_used > n_expert || id_tokens != n_tokens {
+        return Err(Error::invalid(format!(
+            "mul_mat_id n_expert_used {n_used} is invalid for n_expert {n_expert}"
+        )));
+    }
+    let _ = b_ne1;
+    let backend = Backend::from_inner(Rc::clone(weights.backend_inner()));
+    let graph_size = Tensor::child_graph_size(&[weights, activation, ids])?;
+    let (ctx, graph_cap) = new_exec_ctx(4, graph_size)?;
+    // SAFETY: tensors are live/contiguous and metadata validated above;
+    // NULL op node unwinds through finish.
+    unsafe {
+        let raw = forge_sys::ggml_mul_mat_id(ctx, weights.raw(), activation.raw(), ids.raw());
+        finish(
+            "mul_mat_id",
+            &backend,
+            ctx,
+            graph_cap,
+            raw,
+            DType::F32,
+            vec![m, n_used, n_tokens],
+            graph_size,
+            &[weights, activation, ids],
         )
     }
 }
