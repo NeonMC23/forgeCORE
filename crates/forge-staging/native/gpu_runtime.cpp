@@ -83,6 +83,7 @@ struct CudaApi {
     CUresult (* get_error_string)(CUresult, const char **) = nullptr;
     CUresult (* device_can_access_peer)(int *, CUdevice, CUdevice) = nullptr;
     CUresult (* device_get_uuid)(CUuuid *, CUdevice) = nullptr;
+    CUresult (* device_get_pci_bus_id)(char *, int, CUdevice) = nullptr;
 };
 
 CudaApi load_cuda_api() {
@@ -145,6 +146,7 @@ CudaApi load_cuda_api() {
     load(a.get_error_string, "cuGetErrorString");
     load(a.device_can_access_peer, "cuDeviceCanAccessPeer");
     load(a.device_get_uuid, "cuDeviceGetUuid", false);
+    load(a.device_get_pci_bus_id, "cuDeviceGetPCIBusId", false);
     if (!a.error.empty()) {
         return a;
     }
@@ -268,6 +270,7 @@ struct Device {
     std::string name;
     std::string description;
     std::string uuid;
+    std::string pci_bus_id;
     std::string last_error;
     int driver_version = 0;
     uint32_t major = 0;
@@ -1267,6 +1270,12 @@ int32_t fgpu_runtime_create(uint64_t * out_runtime) {
                         dev.uuid = buffer;
                     }
                 }
+                if (api.device_get_pci_bus_id != nullptr) {
+                    char pci_buffer[64] = {0};
+                    if (api.device_get_pci_bus_id(pci_buffer, sizeof(pci_buffer), cu_dev) == CUDA_SUCCESS) {
+                        dev.pci_bus_id = pci_buffer;
+                    }
+                }
                 runtime.devices.push_back(dev);
             }
         }
@@ -1450,6 +1459,26 @@ int32_t fgpu_runtime_device_info(uint64_t runtime_handle, uint32_t index, fgpu_d
     Device & dev = runtime->devices[index];
     refresh_device_memory_locked(*runtime, index, dev);
     fill_device_info(*runtime, index, dev, out);
+    return FGPU_OK;
+}
+
+int32_t fgpu_device_pci_bus_id(uint64_t runtime_handle, uint32_t index, char * out, uint64_t size) {
+    if (out == nullptr || size == 0) {
+        return fail(FGPU_INVALID_ARGUMENT, "PCI bus id output pointer or size is invalid");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    if (index >= runtime->devices.size()) {
+        return fail(FGPU_INVALID_ARGUMENT, "device index is out of range");
+    }
+    const Device & dev = runtime->devices[index];
+    if (dev.backend == FGPU_BACKEND_CUDA && dev.pci_bus_id.empty()) {
+        return fail(FGPU_UNSUPPORTED, "PCI bus id is unavailable for this CUDA device");
+    }
+    copy_string(out, static_cast<size_t>(size), dev.pci_bus_id);
     return FGPU_OK;
 }
 

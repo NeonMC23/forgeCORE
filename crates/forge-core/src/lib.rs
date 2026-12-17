@@ -81,6 +81,11 @@ pub use gguf::{
     inspect_path as inspect_gguf_path, GgufInspection, GgufValueType, MetadataValue,
     TensorDescriptor,
 };
+pub use gpu::backend::{
+    GpuGgmlBackendCaps, GpuGgmlContextModel, GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState,
+    GpuGgmlIdentityMatch, GpuGgmlIntegration, GpuGgmlIntegrationStatus, GpuGgmlResourceContract,
+    GpuGgmlSession, GpuGgmlSynchronization,
+};
 pub use gpu::{
     GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,
     GpuDeviceCapabilities, GpuDeviceId, GpuDeviceInfo, GpuDeviceKind, GpuDeviceState,

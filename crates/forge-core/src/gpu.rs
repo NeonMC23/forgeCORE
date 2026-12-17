@@ -25,6 +25,8 @@ use forge_staging::gpu_driver as raw;
 
 use crate::streaming::StreamingResourceKind;
 
+pub mod backend;
+
 /// Version of the provider-neutral GPU runtime contract.
 pub const GPU_RUNTIME_CONTRACT_VERSION: u32 = 1;
 
@@ -228,6 +230,10 @@ impl RuntimeInner {
         let (code, value) = self.with_handle_raw(call)?;
         check_code(code)?;
         Ok(value)
+    }
+
+    fn ensure_open(&self) -> Result<(), GpuError> {
+        self.with_handle(|_| (raw::FGPU_OK, ()))
     }
 
     fn shutdown(&self) -> Result<(), GpuError> {
@@ -1068,6 +1074,35 @@ impl GpuRuntime {
             (code, info)
         })?;
         GpuDeviceInfo::from_raw(info)
+    }
+
+    /// PCI bus identifier for a CUDA device (for example `0000:01:00.0`),
+    /// or `None` for the virtual CPU host device.
+    ///
+    /// This is a runtime-minted device fact, not a CUDA handle; it is the
+    /// basis for explicit R12.1 backend device identity mapping with ggml's
+    /// lower-case PCI `device_id`.
+    pub fn device_pci_bus_id(&self, device: GpuDeviceId) -> Result<Option<String>, GpuError> {
+        let raw = self.inner.with_handle(|handle| {
+            let mut buffer = [0 as c_char; 64];
+            // SAFETY: buffer is valid writable memory for its full length and
+            // the native function copies a null-terminated string.
+            let code = unsafe {
+                raw::fgpu_device_pci_bus_id(
+                    handle,
+                    device.index(),
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u64,
+                )
+            };
+            (code, buffer)
+        })?;
+        let text = c_char_array_string(&raw);
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(text))
+        }
     }
 
     /// Initialize a device's execution context and default stream.

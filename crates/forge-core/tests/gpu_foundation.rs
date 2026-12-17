@@ -46,6 +46,7 @@ fn cpu_runtime_discovers_host_device_and_default_stream() {
     assert_eq!(cpu.backend_name, "cpu");
     assert!(!cpu.name.is_empty());
 
+    assert_eq!(runtime.device_pci_bus_id(cpu.id).unwrap(), None);
     let driver = runtime.driver_info().unwrap();
     if driver.available {
         assert!(driver.version > 0);

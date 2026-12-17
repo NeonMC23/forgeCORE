@@ -1247,6 +1247,7 @@ unsafe extern "C" {
     // `forge-core` requires same dtype+shape, contiguity, and
     // non-views on both ends.
     pub fn ggml_backend_get_device(backend: ggml_backend_t) -> ggml_backend_dev_t;
+    pub fn ggml_backend_dev_backend_reg(device: ggml_backend_dev_t) -> ggml_backend_reg_t;
     pub fn ggml_backend_graph_plan_create(
         backend: ggml_backend_t,
         cgraph: *mut ggml_cgraph,

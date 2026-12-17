@@ -269,6 +269,7 @@ FGPU_API int32_t fgpu_runtime_destroy(uint64_t runtime);
 FGPU_API int32_t fgpu_runtime_driver_info(uint64_t runtime, int32_t * out_available, int32_t * out_version);
 FGPU_API int32_t fgpu_runtime_device_count(uint64_t runtime, uint32_t * out_count);
 FGPU_API int32_t fgpu_runtime_device_info(uint64_t runtime, uint32_t index, fgpu_device_info * out);
+FGPU_API int32_t fgpu_device_pci_bus_id(uint64_t runtime, uint32_t index, char * out, uint64_t size);
 FGPU_API int32_t fgpu_runtime_initialize_device(uint64_t runtime, uint32_t index, fgpu_device_info * out);
 FGPU_API int32_t fgpu_runtime_device_memory(uint64_t runtime, uint32_t index, uint64_t * out_free, uint64_t * out_total);
 FGPU_API int32_t fgpu_runtime_can_access_peer(uint64_t runtime, uint32_t a, uint32_t b, uint32_t * out);

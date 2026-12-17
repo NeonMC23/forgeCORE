@@ -100,6 +100,33 @@ pub(crate) fn device_count() -> usize {
     unsafe { forge_sys::ggml_backend_dev_count() }
 }
 
+/// Backend registration name for one registry device index (for example
+/// `"CPU"` or `"CUDA"`), or `None` when the index is stale or the registry
+/// exposes no name.
+pub(crate) fn backend_name(index: usize) -> Option<String> {
+    ensure_registry();
+    if index >= device_count() {
+        return None;
+    }
+    // SAFETY: index is bounds-checked; registry and device handles remain
+    // process-global for the lifetime of the process.
+    unsafe {
+        let dev = forge_sys::ggml_backend_dev_get(index);
+        if dev.is_null() {
+            return None;
+        }
+        let reg = forge_sys::ggml_backend_dev_backend_reg(dev);
+        if reg.is_null() {
+            return None;
+        }
+        let name = forge_sys::ggml_backend_reg_name(reg);
+        if name.is_null() {
+            return None;
+        }
+        Some(CStr::from_ptr(name).to_string_lossy().into_owned())
+    }
+}
+
 /// Snapshot one registry device by index (bounds- and NULL-checked).
 pub(crate) fn snapshot(index: usize) -> Result<DeviceInfo, crate::error::Error> {
     ensure_registry();

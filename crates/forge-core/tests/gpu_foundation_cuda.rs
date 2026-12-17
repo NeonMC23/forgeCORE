@@ -89,6 +89,15 @@ fn cuda_discovery_initialization_and_capabilities() {
     assert!(!discovered.initialized);
     assert_eq!(discovered.state, GpuDeviceState::Discovered);
     assert!(discovered.total_bytes > 0);
+    let pci = runtime
+        .device_pci_bus_id(discovered.id)
+        .unwrap()
+        .expect("CUDA PCI bus id");
+    assert!(
+        pci.contains(':'),
+        "PCI bus id must have domain:bus.device: {pci}"
+    );
+    assert_eq!(pci, pci.to_ascii_lowercase());
     assert_eq!(discovered.driver_version, driver.version);
     assert!(!discovered.name.is_empty());
     assert!(!discovered.uuid.is_empty());

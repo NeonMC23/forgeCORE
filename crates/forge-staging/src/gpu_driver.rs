@@ -301,6 +301,7 @@ extern "C" {
     ) -> c_int;
     pub fn fgpu_runtime_device_count(runtime: u64, out_count: *mut u32) -> c_int;
     pub fn fgpu_runtime_device_info(runtime: u64, index: u32, out: *mut FgpuDeviceInfo) -> c_int;
+    pub fn fgpu_device_pci_bus_id(runtime: u64, index: u32, out: *mut c_char, size: u64) -> c_int;
     pub fn fgpu_runtime_initialize_device(
         runtime: u64,
         index: u32,
