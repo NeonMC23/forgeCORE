@@ -368,7 +368,8 @@ The pinned ggml CUDA backend has no external device-pointer buffer import or
 shared-stream/event adoption API (`buffer_from_host_ptr = false`), so those
 limitations are reported explicitly rather than pretending R12.0 buffers are
 consumed by ggml kernels. No new native patch was required; the pinned upstream
-revision and eight-patch series are unchanged.
+revision and eight-patch series were unchanged at R12.1 time (R12.2 later adds
+patch 0009).
 
 R12.1 is **COMPLETE via R12.1.1**: a pre-existing extracted CUDA 13.5.37
 toolkit (`nvcc`, headers, `libcudart`/`libcublas`/`libcublasLt`) and CMake
@@ -387,8 +388,39 @@ zero-leak cleanup passed. Benchmark and environment evidence are under
 [`docs/R12_1_1_CUDA_ENABLEMENT.md`](docs/R12_1_1_CUDA_ENABLEMENT.md) and
 [`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
 Historical R12.1 blocked evidence remains under
-`docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`. R12.2/R12.3/R12.4 GPU
-dense/expert/paged-KV streaming execution remain future work.
+`docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
+
+## CUDA dense streaming and shared native resources (R12.2, COMPLETE for scope)
+
+R12.2 adds the shared `forge_core::native_streaming` resource substrate
+(identity/generation, placement/ownership, bindings/replacement, shared-read and
+exclusive-write leases, in-flight operation leases, release with deferred
+destruction, observations and shutdown) and the first real CUDA streaming path,
+`forge_core::GpuDenseStreaming`, backed by additive native patch 0009
+(`ggml_backend_cuda_buffer_from_device_ptr`, non-owning standard CUDA buffer
+wrapper; series now **9 patches / 26 changed files**).
+
+R12.0 CUDA device allocations/read-only device views can be registered as
+immutable contiguous rank-2 F32 dense weights (`blk.<layer>.*.weight` or
+`output.weight`, 128-byte aligned). An external R12.0 allocation is uploaded
+*after* registration and native ggml CUDA `MUL_MAT` on `CUDA0` consumes that
+exact device pointer: proof `device_pointer_matches_ggml_buffer_base=true`,
+`execution_staging_copy_bytes=0`, CPU parity `7.2e-7`; an in-place update of the
+same allocation gives parity `6e-7` and changes output by `5.35384035`. Binding
+replacement/stale generations, multiple readers, unbind/release while in flight,
+deferred destruction, ID reuse, validation errors, runtime-shutdown `Busy`
+guards and zero-leak cleanup pass on the RTX 3050. Benchmark: direct external
+p50 40,039 ns vs contiguous baseline 35,636 ns, parity `3.34e-6`, zero copy
+bytes (no speedup claim). Evidence is under
+`docs/evidence/R12_2_CUDA_DENSE_STREAMING/`; details are in
+[`docs/R12_2_CUDA_DENSE_STREAMING.md`](docs/R12_2_CUDA_DENSE_STREAMING.md) and
+RAMforge integration guidance is in
+[`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+The machine-readable three-domain matrix marks CUDA dense rows evidence-backed,
+CPU rows preserved, and CUDA experts (R12.3) / CUDA paged KV (R12.4)
+unsupported. No CUDA expert kernel, CUDA paged attention, device KV block,
+full GPU model streaming/inference, raw foreign pointer registration or
+asynchronous dense cancellation is claimed.
 
 ## Controlled residency validation
 
@@ -445,6 +477,13 @@ and invalidation assumptions.
 - [`docs/R12_1_1_CUDA_ENABLEMENT.md`](docs/R12_1_1_CUDA_ENABLEMENT.md) — R12.1.1
   toolchain discovery/verification, clean pinned CUDA build, backend load,
   real native ggml CUDA GPU execution proof, parity, benchmark and evidence.
+- [`docs/R12_2_CUDA_DENSE_STREAMING.md`](docs/R12_2_CUDA_DENSE_STREAMING.md) —
+  R12.2 shared native streaming resource architecture, patch 0009, CUDA dense
+  external device-buffer API, direct-consumption/parity/lifecycle proof,
+  benchmark, capability matrix and remaining R12.3/R12.4 requirements.
+- [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+  — RAMforge handoff: exact usable public types/methods, ownership/lifetime
+  rules, recommended integration sequence and acceptance criteria.
 - [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
   modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
   callback resources) and lifecycle.
@@ -459,7 +498,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -498,6 +537,21 @@ and invalidation assumptions.
   benchmark), repeated operations, synchronization and zero-leak cleanup.
   Evidence: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` (plus historical R12.1
   blocker evidence).
+- Implemented and real-CUDA-validated (R12.2):
+  `forge_core::native_streaming` shared resource registry/lifecycle and
+  `forge_core::GpuDenseStreaming` external CUDA dense-weight registration,
+  binding/replacement/generation checks, shared-read/operation leases,
+  direct native `MUL_MAT` consumption with zero staging copy, observations,
+  deferred release and shutdown. Native patch 0009 adds non-owning
+  `ggml_backend_cuda_buffer_from_device_ptr`; clean artifact SHA-256
+  `bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e` on the
+  clean nine-patch build. RTX 3050 proof/benchmark, 2 real dense tests,
+  capability matrix and logs are under
+  `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`; supported scope is contiguous
+  rank-2 F32 `blk.N.*.weight`/`output.weight` only. CUDA experts (R12.3) and
+  CUDA paged KV (R12.4) remain unsupported. See
+  `docs/R12_2_CUDA_DENSE_STREAMING.md` and
+  `docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`.
 - Implemented and real CUDA driver-validated (R12.0): provider-neutral
   `forge_core::gpu` foundation plus `forge-staging` dynamic CUDA driver layer
   (`GPU_RUNTIME_CONTRACT_VERSION = 1`): device discovery/init, CPU host device,
@@ -533,18 +587,22 @@ and invalidation assumptions.
   strict `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
-  `sh scripts/verify.sh` all pass. Default CPU test result:
-  **501 passed, 0 failed, 49 ignored**; ignored tests are explicit
+  `sh scripts/verify.sh` all pass. Current CPU test result:
+  **506 passed, 0 failed, 51 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   R12.0 also ran 7 opt-in real CUDA driver tests and the real benchmark
   (evidence linked above). R12.1 ran the MSRV 1.88 check successfully with the
   isolated `/var/tmp/forge-toolchain/rustup` toolchain
   (`RUSTUP_TOOLCHAIN=1.88.0 cargo check --workspace --locked --all-targets`),
   and the default suite includes 3 new CPU-safe backend-integration tests.
-  R12.1.1 passed a clean CUDA-enabled build default suite (same 501/0/49), real
+  R12.1.1 passed a clean CUDA-enabled build default suite (then 501/0/49), real
   R12.0 driver tests 7/7, staging ignored tests 9/9, the native ggml CUDA proof
   test and example (`executed_on_gpu=true`, `max_abs_diff=2.4e-7`), and
-  benchmark evidence with zero-leak cleanup.
+  benchmark evidence with zero-leak cleanup. R12.2 passed both the CUDA-enabled
+  and CPU full suites at **506 passed, 0 failed, 51 ignored** on the isolated
+  nine-patch tree, real R12.2 dense tests 2/2, R12.1 proof 1/1, R12.0 driver
+  7/7, staging ignored 9/9, strict Clippy/fmt/rustdoc/docs/fixtures/MSRV 1.88
+  and native 9-patch replay.
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28
@@ -558,10 +616,11 @@ and invalidation assumptions.
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
 - Remaining deferred work is recorded honestly in the roadmap: R12.0/R12.1.1
   add the provider-neutral GPU/device execution foundation and validated ggml
-  CUDA backend compute path, but there is still no
-  GPU/VRAM expert or dense streaming tier, no GPU/CUDA paged execution or
-  device/quantized KV tier, no CUDA dense/expert/paged kernels, no async
-  model-completion/overlap scheduler, and no real-model all-three validation
+  CUDA backend compute path, and R12.2 adds external CUDA dense-weight
+  streaming with the shared resource substrate, but there is still no
+  CUDA dynamic-expert execution (R12.3), no CUDA paged KV/attention (R12.4),
+  no full GPU model streaming/inference, no async model-completion/overlap
+  scheduler/cancellation, and no real-model all-three validation
   (only local real MoE uses MLA rejected by validated paged-KV scope;
   deterministic `tiny-qwen2moe.gguf` covers all three and real dense+paged
   Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are validated

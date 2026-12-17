@@ -5,6 +5,84 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R12.2 CUDA dense streaming and shared native resources (2026-12-17)
+
+### Added
+
+- Shared native streaming resource substrate `forge_core::native_streaming`
+  (contract version 1, additive): `NativeStreamingResourceDescriptor`,
+  `NativeStreamingPlacement`, `NativeStreamingOwnership`,
+  `NativeStreamingObservation`, `NativeStreamingResourceRef`,
+  `NativeStreamingLeaseMode`, `NativeStreamingLease`,
+  `NativeStreamingOperationLease`, `NativeStreamingReleaseOutcome`,
+  `NativeStreamingState`, `NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION = 1`.
+  One lifecycle covers `Dense`/`Expert`/`PagedKv` resource identity and
+  generation, model/session scope, placement/ownership/device metadata,
+  immutable/mutable access, generation-validated bindings/replacement,
+  shared-read/exclusive-write leases, in-flight operation tokens, native
+  consumption observations, release with deferred destruction, and shutdown
+  draining. Runtime keepalive guards make explicit `GpuRuntime::shutdown()`
+  return `Busy` while external streaming resources live.
+- Public CUDA dense streaming API `forge_core::GpuDenseStreaming` +
+  `GpuDenseBufferDescriptor`: `open`, `mapping`, `resource_contract`,
+  `backend_name`, `session`, `cuda_ordinal`, `synchronize`,
+  `register_dense_buffer`, `bind_dense_resource`, `unbind_dense_resource`,
+  `matmul_bound`, `acquire_read_lease`, `acquire_operation_lease`,
+  `release_dense_resource`, `resource_observation`, `resources`, `state`,
+  `shutdown`. Supports contiguous rank-2 F32 `blk.<layer>.*.weight` /
+  `output.weight` external R12.0 CUDA device allocations/read-only views on the
+  mapped device with 128-byte alignment, zero staging copy and typed rejection
+  of quantized/repacked/non-F32/mutable/other-layout/unsupported-name inputs.
+- Additive native patch 0009
+  `patches/0009-cuda-non-owning-external-device-buffer.patch`: CUDA buffer
+  context `owns_device_ptr` flag, exported
+  `ggml_backend_cuda_buffer_from_device_ptr(int, void *, size_t)` (standard
+  CUDA buffer type/interface, no copy, no `cudaFree` for external pointer), and
+  CUDA registry proc exposure. Series is now **9 patches / 26 changed files**;
+  upstream pin unchanged (`v0.5.0`,
+  `7fe450e19305b828c199d602c23a8337aaa1f03b`); manifest/replay updated;
+  `scripts/cuda_backend_check.py` now requires the new export.
+- Internal R12.0 runtime additions (no C ABI layout/version change):
+  `fgpu_buffer_device_ptr` for world-safe native engines (raw pointers never
+  escape the safe boundary), external streaming keepalive guard and
+  runtime-shutdown `Busy` protection.
+- Native tensor retention (`NativeStreamingRetention`) wired into `Tensor`
+  allocation history so output graphs safely defer external-resource
+  destruction until all references drop; `GpuGgmlResourceContract` gains
+  additive `explicit_non_owning_device_buffer_wrap` while historical implicit
+  `external_device_pointer_import`/shared stream/event facts remain false.
+- Real RTX 3050 proof/test/benchmark examples and real opt-in test:
+  `cuda_dense_streaming_real` (2 ignored tests), `cuda_dense_streaming_proof`
+  (JSON `status=complete`, `executed_on_gpu=true`,
+  `device_pointer_matches_ggml_buffer_base=true`,
+  `execution_staging_copy_bytes=0`, parity `7.2e-7` and in-place update `6e-7`),
+  `cuda_dense_streaming_bench` (direct external p50 40,039 ns vs contiguous
+  baseline 35,636 ns, parity `3.34e-6`, zero-leak cleanup).
+- Evidence `docs/evidence/R12_2_CUDA_DENSE_STREAMING/` including clean nine-patch
+  CUDA build log/artifact SHA-256
+  `bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e`,
+  patch replay, environment/smoke/artifact/load, real proof/benchmark,
+  capability matrix `capability_matrix.json`, CPU/CUDA validation logs.
+- Docs `docs/R12_2_CUDA_DENSE_STREAMING.md` and
+  `docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`; updated streaming/paged-KV/
+  RAMforge contract docs, GPU architecture, native maintenance/NATIVE, API
+  compatibility, project state, verification, roadmap, README, docs index,
+  changelog.
+
+### Validation
+
+- CUDA-enabled default workspace suite **506 passed, 0 failed, 51 ignored**;
+  full CPU `scripts/verify.sh` on isolated nine-patch tree **506/0/51**; real
+  R12.2 dense tests **2/2**; R12.1 proof **1/1**; R12.0 driver **7/7**;
+  `forge-staging` ignored **9/9**; native replay **9 patches / 26 files**;
+  clean CUDA artifact verification/load passed (`CUDA0`+`CPU`); fmt, strict
+  Clippy, docs/fixtures, rustdoc `-D warnings`, MSRV 1.88 passed.
+- Capability matrix: CUDA dense validated for its supported F32 external-matrix
+  scope (real-model proof unsupported in R12.2); CPU dense/expert/paged rows
+  preserved; CUDA experts (R12.3) and CUDA paged KV (R12.4) unsupported. No
+  full GPU model inference, CUDA expert/KV kernel, shared stream/event,
+  foreign raw-pointer registration or async dense cancellation claimed.
+
 ## Unreleased — R12.1.1 CUDA toolchain enablement and native GPU execution validation (2026-12-17)
 
 ### Added

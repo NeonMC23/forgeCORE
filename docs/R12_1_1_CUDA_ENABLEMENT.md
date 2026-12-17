@@ -1,6 +1,8 @@
 # R12.1.1 CUDA toolchain enablement and native GPU execution validation
 
-Status: **COMPLETE** (2026-12-17).
+Status: **COMPLETE** (2026-12-17; historical milestone — R12.2 later adds
+patch 0009 and external CUDA dense streaming, see
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md)).
 
 R12.1.1 closes the R12.1 CUDA enablement gap without installing packages or
 changing the pinned upstream revision. A compatible extracted CUDA 13.5 toolkit

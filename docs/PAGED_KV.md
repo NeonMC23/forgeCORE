@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7, updated R11.8/R11.9 on 2026-12-17).
+Status: **current reference** (R11.7, updated R11.8/R11.9/R12.2 on 2026-12-17).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -44,6 +44,14 @@ still excludes CUDA paged attention, device KV blocks or GPU model execution).
 See
 [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
 and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+
+R12.2 adds the shared `forge_core::native_streaming` resource substrate and
+real CUDA external dense-weight streaming (`GpuDenseStreaming`, patch 0009).
+CUDA paged KV, device KV blocks and CUDA paged attention remain unsupported
+(R12.4); the shared substrate can represent `PagedKv` descriptors, leases and
+deferred-release metadata only. See
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 R12.0 adds a separate provider-neutral GPU/device execution foundation
 (`forge_core::gpu`, real CUDA driver API via `forge-staging`) with device

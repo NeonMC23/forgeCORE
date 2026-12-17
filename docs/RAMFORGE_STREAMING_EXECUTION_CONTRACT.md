@@ -1,6 +1,6 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1 on 2026-12-17). This
+Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2 on 2026-12-17). This
 document defines the provider-neutral adapter boundary RAMforge may consume
 for unified CPU native streaming execution. No RAMforge file was modified
 while producing R11.8/R11.9/R12.0/R12.1;
@@ -35,6 +35,21 @@ real native ggml CUDA F32 matmul proof; no GPU streaming adapter is claimed.
 See [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
 and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
+## 0c. R12.2 CUDA dense streaming note (read-only)
+
+R12.2 adds `forge_core::GpuDenseStreaming` + shared
+`forge_core::native_streaming` resource lifecycle and native patch 0009
+(`ggml_backend_cuda_buffer_from_device_ptr`). RAMforge may use the new CUDA
+dense path now for contiguous rank-2 F32 `blk.N.*.weight`/`output.weight`
+matrices backed by R12.0 CUDA device allocations/views: registration, binding,
+replacement, generation validation, shared-read leases, operation leases,
+direct native `MUL_MAT` consumption with zero staging copy, consumption
+observations and deferred release are validated on the RTX 3050 with CPU
+parity. CUDA experts (R12.3) and CUDA paged KV (R12.4) remain unsupported; CPU
+R11.8/R11.9 contracts are unchanged. Follow
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+and [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
+
 ## 1. Ownership split
 
 - **RAMforge owns:** memory budgets, which experts/layers/tensors to stream,
@@ -64,9 +79,11 @@ and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
   `native_attention_external_blocks = true`,
   `explicit_host_copy_boundary = true`, `host_block_storage = true`,
   `device_block_storage = false`.
-- Supported native scope is **CPU only**. There is no GPU/device streaming,
-  no asynchronous completion/fence API, no device KV tier and no silent
-  fallback that claims device execution.
+- CPU streaming contract version 1 remains CPU-only. Separately, R12.2 adds
+  an additive `NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION = 1` CUDA dense path
+  (see `GpuDenseStreaming` and the handoff doc); there is still no GPU expert
+  or paged-KV execution, no asynchronous dense completion/fence API, no device
+  KV tier and no silent CPU fallback that claims CUDA execution.
 - Dense external resources are limited to CPU, host-buffer-backed, contiguous,
   unrepacked (`without_cpu_weight_repacking()`) rank-2 model matrices named
   `blk.N.*.weight` or `output.weight`; `token_embd.weight`/1-D tensors and

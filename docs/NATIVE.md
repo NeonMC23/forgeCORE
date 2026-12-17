@@ -255,6 +255,27 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```
 
+### R12.2 CUDA dense streaming and patch 0009 (2026-12-17)
+
+R12.2 adds `forge_core::GpuDenseStreaming` and the shared
+`forge_core::native_streaming` resource lifecycle. It registers an external
+R12.0 CUDA device allocation or read-only device view as a dense F32 weight
+matrix (`blk.N.*.weight` / `output.weight`, contiguous rank-2, 128-byte aligned),
+binds it with generation validation, and executes native ggml CUDA `MUL_MAT`
+directly over that external device pointer with zero staging copy, native
+consumption counters, shared-read/operation leases, deferred release and CPU
+parity on the RTX 3050.
+
+Native patch `0009-cuda-non-owning-external-device-buffer.patch` adds the
+non-owning `ggml_backend_cuda_buffer_from_device_ptr` wrapper and exposes it
+through the CUDA backend registry proc table. The series is now **9 patches /
+26 changed files**; the upstream pin remains `v0.5.0`
+(`7fe450e19305b828c199d602c23a8337aaa1f03b`). CUDA experts (R12.3) and CUDA
+paged KV (R12.4) remain unsupported. See
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md),
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+and `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`.
+
 ### R12.1 CUDA backend build/load pipeline and integration status (2026-12-17)
 
 R12.1 adds `scripts/cuda_backend_check.py` and extends
@@ -295,6 +316,10 @@ sh scripts/setup-native-cuda.sh --check
 sh scripts/setup-native-cuda.sh --runtime-smoke --json /tmp/cuda-runtime-smoke.json
 sh scripts/setup-native-cuda.sh --verify-artifact --json /tmp/cuda-artifact.json
 sh scripts/setup-native-cuda.sh --verify-load --json /tmp/cuda-load.json
+# R12.2 real GPU external dense streaming:
+cargo test -p forge-core --test cuda_dense_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_dense_streaming_proof --locked
+cargo run --quiet -p forge-core --example cuda_dense_streaming_bench --locked
 ```
 
 ### Memory breakdown bridge

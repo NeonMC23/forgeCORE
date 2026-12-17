@@ -1,6 +1,6 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0/R12.1 on 2026-12-17).
+Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0/R12.1/R12.2 on 2026-12-17).
 This document defines the paged-KV adapter boundary RAMforge may consume. No
 RAMforge file was modified while producing R11.7/R11.8/R11.9/R12.0/R12.1; RAMforge's
 manager and policies remain RAMforge-owned. R11.8 adds unified resource/state
@@ -23,6 +23,16 @@ the pinned CUDA build/load and a real ggml CUDA F32 matmul proof. No CUDA paged
 attention or device KV execution is added. See
 [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
 and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+
+R12.2 adds a shared `forge_core::native_streaming` resource lifecycle and the
+first real CUDA streaming path (`GpuDenseStreaming`, contiguous F32 external
+dense weights via patch 0009). It does **not** add CUDA paged attention, CUDA
+device KV blocks, device block tables or any GPU KV execution; R12.4 remains
+future work. The shared substrate can carry `PagedKv` resource descriptors,
+placements, generations, leases and deferred-release accounting, but that is
+protocol readiness only. See
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Ownership split
 

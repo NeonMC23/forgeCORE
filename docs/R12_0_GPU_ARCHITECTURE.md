@@ -1,9 +1,12 @@
 # R12.0 provider-neutral GPU/device execution foundation
 
 Status: **current reference** (R12.0, 2026-12-17). Native pin unchanged at
-`7fe450e19305b828c199d602c23a8337aaa1f03b`; the tracked patch series remains
-the eight patches in `patches/` (`patches/0001`..`0008`, 24 changed files,
-manifest clean replay). No new patch was required.
+`7fe450e19305b828c199d602c23a8337aaa1f03b`; R12.0 required the eight-patch
+series in `patches/` (`patches/0001`..`0008`, 24 changed files, manifest clean
+replay). R12.2 subsequently adds patch 0009 for non-owning external CUDA device
+buffers (nine patches, 26 changed files) without changing the R12.0 runtime
+contract or this foundation's non-claims; see
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
 
 R12.0 adds a shared, provider-neutral device execution foundation on real
 native CUDA driver primitives. It does **not** implement dense, expert or
@@ -386,3 +389,17 @@ isolated checkout, loaded `CUDA0`, and executed native ggml CUDA F32 matmul on
 the RTX 3050 with CPU/GPU parity (`2.4e-7` proof, `3.34e-6` benchmark) and
 zero-leak cleanup. No new native patch or public API change was needed. See
 [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+
+
+## 8. R12.2 shared resource foundation update (2026-12-17)
+
+R12.2 keeps the R12.0 `GPU_RUNTIME_CONTRACT_VERSION = 1` and all existing
+struct layouts unchanged, adds an internal-only device-pointer FFI
+(`fgpu_buffer_device_ptr`) used by native engines through the safe boundary, and
+introduces one runtime keepalive guard that makes explicit `GpuRuntime::shutdown()`
+return `Busy` while an external streaming resource still references an R12.0
+device allocation. The shared `forge_core::native_streaming` registry and
+`GpuDenseStreaming` consume R12.0 allocations/views/streams as the external
+dense storage and transfer path; see
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).

@@ -1,6 +1,6 @@
 # Unified native streaming execution (R11.8/R11.9)
 
-Status: **current reference** (R11.8, extended by R11.9 on 2026-12-17). Native pin remains
+Status: **current reference** (R11.8, extended by R11.9/R12.2 on 2026-12-17). Native pin remains
 `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; all native changes are
 in the ordered patch series plus machine-readable manifest under `patches/`
 (see [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)).
@@ -60,6 +60,19 @@ resources consumed by native inference:
   real native ggml CUDA F32 matmul proof on the RTX 3050. See
   [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
   and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+- R12.2 adds the shared native streaming resource substrate
+  (`forge_core::native_streaming`) and the first real CUDA streaming path,
+  `forge_core::GpuDenseStreaming`: R12.0 CUDA device allocations/views are
+  registered as external dense F32 weight resources and consumed directly by
+  native ggml CUDA `MUL_MAT` through patch 0009's non-owning
+  `ggml_backend_cuda_buffer_from_device_ptr` wrapper (zero staging copy,
+  pointer-identity proof, CPU parity, replacement/generation/leases/deferred
+  release, observations and zero-leak cleanup on the RTX 3050). Supported CUDA
+  dense scope is contiguous rank-2 F32 `blk.N.*.weight`/`output.weight` only;
+  CUDA experts and CUDA paged KV remain unsupported in this milestone. See
+  [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and the
+  matrix in
+  [`docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`](evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json).
 - Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
   `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
   F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),

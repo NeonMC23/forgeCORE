@@ -342,3 +342,10 @@ patch may be justified only with a concrete API need and reproducible build.
 - Also deferred: toolkit build reproducibility on a CUDA-equipped host;
   end-to-end model offload smoke/offload real model tests; multi-GPU; CUDA
   graph capture validation beyond existing ggml backend support.
+- R12.2 follow-up: adds an explicit non-owning external CUDA device-buffer
+  wrapper (patch 0009) and the first real CUDA streaming path
+  (`GpuDenseStreaming`). The R12.1 ownership facts and historical evidence are
+  preserved; `GpuGgmlResourceContract` now also reports
+  `explicit_non_owning_device_buffer_wrap` (implicit
+  `external_device_pointer_import` and stream/event adoption remain false). See
+  [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).

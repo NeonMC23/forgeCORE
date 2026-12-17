@@ -562,3 +562,66 @@ Evidence directory: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` including
 `native_proof_test.log`, `cuda_backend_benchmark.json` and logs. Original
 R12.0/R12.1 evidence is preserved. Details:
 [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+
+
+## R12.2 CUDA dense streaming and shared resource architecture verification
+
+R12.2 was validated on a clean nine-patch native checkout at
+`/var/tmp/forge-toolchain/native-r1211` using the pre-existing cached CUDA
+13.5.37/CMake 4.5.1 toolchain (no package installation or system change).
+Artifact `libggml-cuda.so.0.25.1` SHA-256
+`bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e`; patch 0009
+SHA-256 `f66e4aafb0c4873259809c538a0b41993b641f918b306a85e014a3572a3f4345`;
+upstream pin unchanged `7fe450e19305b828c199d602c23a8337aaa1f03b` (9 patches,
+26 changed files).
+
+Commands (CUDA environment activated as in section R12.1.1):
+
+```sh
+python3 scripts/native_patches.py verify-series /var/tmp/forge-toolchain/native-r1211/src
+FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 sh scripts/setup-native-cuda.sh --clean-build
+sh scripts/setup-native-cuda.sh --verify-artifact --expected-sha256 bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e
+sh scripts/setup-native-cuda.sh --verify-load
+cargo test -p forge-core --test cuda_dense_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_dense_streaming_proof --locked
+cargo run --quiet -p forge-core --example cuda_dense_streaming_bench --locked
+cargo test --workspace --locked            # CUDA-enabled build
+# CPU-only full verification on isolated nine-patch tree:
+FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 FORGE_LLAMA_BUILD_DIR=build \
+  sh scripts/verify.sh
+```
+
+Results by category:
+
+1. **Native patch replay/clean build/load:** 9 patches apply cleanly to the
+   pinned v0.5.0 commit and reproduce 26 changed files; clean CUDA build passed;
+   artifact verification requires the new
+   `ggml_backend_cuda_buffer_from_device_ptr` export and passed; load probe
+   registered `CUDA0` + `CPU`.
+2. **Real R12.2 CUDA dense tests:** `cuda_dense_streaming_real` **2/2 passed**
+   (post-registration upload, direct pointer match, in-place external update,
+   replacement/stale generation/ID reuse, multiple readers, unbind/release while
+   in flight, deferred destruction, validation errors, failed-matmul counting,
+   runtime shutdown `Busy`, RuntimeOwned vs Registered ownership, zero-leak
+   cleanup). R12.1 proof test `gpu_backend_cuda_real` **1/1**, R12.0
+   `gpu_foundation_cuda` **7/7**, `forge-staging` ignored **9/9**.
+3. **CUDA-enabled default workspace suite:** **506 passed, 0 failed, 51
+   ignored** (includes 5 new shared `native_streaming` unit tests and all
+   preserved R11.4/R11.7/R11.8/R11.9/R12.0/R12.1 tests).
+4. **CPU-only full verification:** `scripts/verify.sh` on the isolated
+   nine-patch tree passed: docs 207 links/0 missing, 28 structural fixtures,
+   fixture SHA manifest, native pin replay, rustfmt, strict Clippy, workspace
+   tests **506 passed, 0 failed, 51 ignored**, and `devices` example. R12.2
+   proof example emits `status=complete`, `executed_on_gpu=true`,
+   `device_pointer_matches_ggml_buffer_base=true`,
+   `execution_staging_copy_bytes=0`, parity `7.2e-7` / `6e-7`,
+   `destroyed_after_shutdown=1`; benchmark emits `status=complete`,
+   direct/contiguous parity `3.34e-6`, zero copy/leak counters.
+5. **Additional checks:** `cargo fmt --all -- --check`, strict Clippy,
+   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and
+   MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` passed.
+
+Evidence: `docs/evidence/R12_2_CUDA_DENSE_STREAMING/` (`README.md` there lists
+every JSON/log). Capability matrix:
+`docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`. R12.3 CUDA
+experts and R12.4 CUDA paged KV remain unsupported/future work.

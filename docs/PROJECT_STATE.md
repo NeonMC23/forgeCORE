@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections through 2026-12-17)<br>
+**As of:** 2026-10-30 (with later dated sections through 2026-12-17; R12.2 latest)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,73 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## R12.2 CUDA dense streaming and shared native resource architecture (2026-12-17)
+
+R12.2 adds the shared `forge_core::native_streaming` resource lifecycle and the
+first real CUDA streaming path, `forge_core::GpuDenseStreaming`, with additive
+native patch 0009 (`ggml_backend_cuda_buffer_from_device_ptr`; full series now
+**9 patches / 26 changed files**, upstream pin unchanged
+`7fe450e19305b828c199d602c23a8337aaa1f03b`). It preserves R11.4–R12.1.1 CPU
+contracts, `GPU_RUNTIME_CONTRACT_VERSION = 1`, `STREAMING_CONTRACT_VERSION = 1`,
+`PAGED_KV_CONTRACT_VERSION = 1` and existing C ABI layouts; new
+`NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION = 1`.
+
+- **Shared architecture:** one registry/lifecycle for `Dense`/`Expert`/`PagedKv`
+  resources with model-scoped identity/generation, placement (`ModelStorage`,
+  `ExternalHost`, `ExternalHostPinned`, `ExternalDevice`), ownership
+  (`RuntimeOwned`, `Registered`, `Borrowed`, `BackendOwned`), immutable/mutable
+  metadata, generation-validated bindings/replacement, shared-read vs
+  exclusive-write leases, in-flight operation tokens, native observation/
+  consumption counters, release requests with deferred payload destruction, and
+  shutdown draining. Runtime keepalive guards make explicit R12.0 runtime
+  shutdown return `Busy` while external streaming resources live. Unit tests
+  cover all three descriptor kinds, multiple readers/mutation exclusion,
+  in-flight deferred destruction, ID reuse/generations and shutdown.
+- **Native patch 0009:** CUDA buffer context gains an ownership flag; exported
+  `ggml_backend_cuda_buffer_from_device_ptr` wraps a caller-owned device pointer
+  in the standard CUDA buffer type/interface without copy or `cudaFree`, and is
+  exposed through the CUDA backend registry proc table. No kernel changes and no
+  parallel CUDA engine.
+- **Public CUDA dense API:** `GpuDenseStreaming::{open, register_dense_buffer,
+  bind_dense_resource, unbind_dense_resource, matmul_bound,
+  acquire_read_lease, acquire_operation_lease, release_dense_resource,
+  resource_observation, resources, state, synchronize, shutdown}` plus
+  `GpuDenseBufferDescriptor`, `NativeStreamingObservation`, `NativeStreamingLease`,
+  `NativeStreamingOperationLease`, `NativeStreamingReleaseOutcome`,
+  `NativeStreamingState`. Supported dense scope is narrow and explicit:
+  contiguous rank-2 F32 `blk.<layer>.*.weight`/`output.weight` on a mapped
+  R12.0 CUDA device buffer/view, 128-byte aligned, immutable/read-only; no CPU
+  fallback. Quantized/repacked/non-F32/mutable/other ranks/names, CUDA experts
+  and CUDA paged KV return typed unsupported errors.
+- **Direct RTX 3050 proof:** weights are uploaded to the R12.0 external device
+  allocation *after* registration; native ggml CUDA `MUL_MAT` on `CUDA0`
+  matches CPU reference (`max_abs_diff=7.2e-7`); in-place update of the same
+  allocation matches new reference `6e-7` and changes output by `5.35384035`;
+  `device_pointer_matches_ggml_buffer_base=true`, `execution_staging_copy_bytes=0`,
+  `consume_count=2`, `copied_bytes=0`; multiple readers, operation lease,
+  deferred release/destruction, replacement/stale generations, unbind/release
+  in flight, ID reuse, validation errors and zero-leak cleanup validated.
+- **Clean build/evidence:** clean nine-patch CUDA build artifact
+  `libggml-cuda.so.0.25.1` SHA-256
+  `bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e`, load
+  probe `CUDA0`+`CPU`; benchmark
+  `docs/evidence/R12_2_CUDA_DENSE_STREAMING/cuda_dense_streaming_benchmark.json`
+  (direct external p50 40,039 ns, contiguous baseline 35,636 ns, parity
+  `3.34e-6`, zero direct copy bytes, zero-leak cleanup); capability matrix in
+  `docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`; full
+  validation logs in `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`.
+- **Validation:** CUDA-enabled workspace suite **506 passed, 0 failed, 51
+  ignored**; full CPU `scripts/verify.sh` on isolated nine-patch tree **506/
+  0/51**; real R12.2 dense tests 2/2, R12.1 proof 1/1, R12.0 driver 7/7,
+  staging ignored 9/9; docs/fixtures/fmt/strict Clippy/rustdoc/MSRV 1.88/native
+  replay passed.
+- **Non-claims:** CUDA dynamic experts (R12.3) and CUDA paged KV/attention
+  (R12.4) remain unsupported; no full GPU model streaming/inference,
+  asynchronous dense completion/cancellation, shared streams/events, or raw
+  foreign pointer registration is claimed. Handoff details:
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+  and [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
 
 ## R12.1.1 CUDA toolchain enablement and native GPU execution (2026-12-17)
 

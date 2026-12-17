@@ -1,6 +1,6 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2, 2026-12-17). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -13,7 +13,10 @@ provider-neutral GPU/device foundation and
 [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
 for the R12.1 ggml CUDA integration pipeline (both with no new patch); the
 R12.1.1 toolkit enablement and native GPU proof are in
-[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md); R12.2 adds patch 0009
+(non-owning external CUDA device buffer) and direct dense streaming, see
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Pin and source-of-truth layout
 
@@ -21,7 +24,7 @@ R12.1.1 toolkit enablement and native GPU proof are in
 - Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0008-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0009-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -44,11 +47,12 @@ with ordered subsystem patches:
 | 6 | `0006-paged-kv-native-execution.patch` | R11.7 opt-in external paged-KV registry, per-sequence block tables, direct paged K/V store + attention custom ops, metadata-only KV cache, C ABI |
 | 7 | `0007-streaming-execution-resources.patch` | R11.8 model-scoped external expert/dense resource registry, direct CPU `MUL_MAT`/`MUL_MAT_ID` pointer consumption, callback-scoped expert gate, dense layout validation, unified streaming C ABI and per-block paged-KV read/write counters |
 | 8 | `0008-paged-kv-qwen2moe.patch` | R11.9 extend validated CPU external paged-KV architecture eligibility to standard-attention `qwen2moe` (keeps MLA/SWA/PLE/multi-position/format/homogeneity rejections) |
+| 9 | `0009-cuda-non-owning-external-device-buffer.patch` | R12.2 non-owning CUDA device buffer wrapper `ggml_backend_cuda_buffer_from_device_ptr`, `owns_device_ptr` flag in the CUDA buffer context and registry proc exposure for external dense-device consumption |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
-records the 24 changed paths and their resulting file SHA-256 hashes after the
-whole series is applied.
+records the **26** changed paths and their resulting file SHA-256 hashes after
+the whole series is applied.
 
 `scripts/native_patches.py` commands:
 
@@ -65,7 +69,7 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full 8-patch series in order, and compares the result
+  archive`, applies the full 9-patch series in order, and compares the result
   byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
   `*.pyc`).
 
@@ -149,6 +153,27 @@ generic `build_attn_inp_kv`/`build_attn` path emits the same direct external
 K/V store and paged-attention custom ops, while its routed MoE graph uses the
 existing R11.8 external expert/dense overrides. This enables the deterministic
 `tiny-qwen2moe.gguf` all-three fixture; no upstream pin or GPU path changed.
+
+### R12.2 non-owning external CUDA device buffer (patch 0009)
+
+R12.2 adds patch `0009-cuda-non-owning-external-device-buffer.patch` touching
+only `ggml/include/ggml-cuda.h` and `ggml/src/ggml-cuda/ggml-cuda.cu`:
+
+- `ggml_backend_cuda_buffer_context` gains `owns_device_ptr` (default `true`);
+  the destructor calls `cudaFree` only when true.
+- `ggml_backend_cuda_buffer_from_device_ptr(int device, void * dev_ptr, size_t size)`
+  validates device/pointer/size and returns `ggml_backend_buffer_init` with the
+  standard CUDA buft/interface and `owns_device_ptr=false` (no copy, no free).
+- `ggml_backend_cuda_reg_get_proc_address` exposes it as
+  `"ggml_backend_cuda_buffer_from_device_ptr"`.
+
+`forge-core` resolves this proc at runtime (no new static link dependency),
+verifies the ggml buffer base equals the R12.0 device pointer, and uses the
+standard CUDA backend kernels unchanged. `scripts/cuda_backend_check.py`
+requires the new export during artifact verification. Rebase instructions are
+in [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) section 9:
+carry the ownership flag, wrapper constructor and proc registration forward;
+do not alter kernels or add a parallel engine.
 
 ### R12.0 GPU/device foundation (no new native patch)
 

@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -161,8 +161,9 @@ lockstep.
   `StreamingResourceKind::{Dense, Expert, PagedKv}` into
   `GpuStreamingBinding` for the shared lease/observation foundation. No
   dense/expert/paged-KV CUDA kernels, GPU model execution, peer allocations or
-  unified memory are claimed. Native pin and the eight-patch series are
-  unchanged. The low-level `forge_staging::gpu_driver` module is
+  unified memory are claimed. Native pin and the eight-patch series were
+  unchanged at R12.0 time (R12.2 later adds patch 0009). The low-level
+  `forge_staging::gpu_driver` module is
   `#[doc(hidden)]` internal FFI; callers must use `forge_core::gpu` or
   `forge_core::staging`. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 - **CUDA native backend integration (R12.1, complete via R12.1.1 / advanced):**
@@ -189,6 +190,36 @@ lockstep.
   cached CUDA 13.5.37/CMake 4.5.1 toolchain (no public API/ABI changes); see
   [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
   and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+- **Native streaming resources and CUDA dense streaming (R12.2 / advanced):**
+  `forge_core::native_streaming` exposes
+  `NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION = 1`,
+  `NativeStreamingResourceDescriptor`, `NativeStreamingPlacement`
+  (`ModelStorage`, `ExternalHost`, `ExternalHostPinned`, `ExternalDevice`),
+  `NativeStreamingOwnership` (`RuntimeOwned`, `Registered`, `Borrowed`,
+  `BackendOwned`), `NativeStreamingObservation`,
+  `NativeStreamingResourceRef`, `NativeStreamingLeaseMode`,
+  `NativeStreamingLease`, `NativeStreamingOperationLease`,
+  `NativeStreamingReleaseOutcome`, `NativeStreamingState`. Root
+  `GpuDenseBufferDescriptor` and `GpuDenseStreaming` provide
+  `open`, `mapping`, `resource_contract`, `backend_name`, `session`,
+  `cuda_ordinal`, `synchronize`, `register_dense_buffer`,
+  `bind_dense_resource`, `unbind_dense_resource`, `matmul_bound`,
+  `acquire_read_lease`, `acquire_operation_lease`,
+  `release_dense_resource`, `resource_observation`, `resources`, `state`,
+  `shutdown`. `GpuGgmlResourceContract` gains additive
+  `explicit_non_owning_device_buffer_wrap` (the historical implicit
+  `external_device_pointer_import`/stream/event facts remain false); existing
+  contract versions and C ABI layouts are unchanged. New native patch 0009
+  adds non-owning `ggml_backend_cuda_buffer_from_device_ptr` and the CUDA
+  backend registry proc. Supported dense scope is contiguous rank-2 F32
+  `blk.<layer>.*.weight`/`output.weight` on external R12.0 CUDA device
+  buffers/views (`direct_pointer_binding_verified=true`, zero staging copy);
+  quantized/repacked/mutable/other layouts, CUDA experts and CUDA paged KV are
+  explicitly unsupported. Public API is single-threaded (`!Send + !Sync`), no
+  raw CUDA pointer escapes, and explicit `GpuRuntime::shutdown()` returns
+  `Busy` while a streaming keepalive is live. See
+  [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -310,3 +341,9 @@ deterministic fixtures. R11.9 adds `r11_9_cpu_completion` (seven combination
 matrix + lifecycle/concurrency) and `r11_9_native_cancel` without changing the
 public surface. They run in the default CPU test suite and must remain green
 when notification/version changes are made.
+
+R12.2 adds shared `native_streaming` unit coverage and opt-in real CUDA dense
+tests for `GpuDenseBufferDescriptor`, `GpuDenseStreaming` and the shared
+`NativeStreaming*` types on top of the preserved R11/R12.x surfaces; the default
+CPU suite remains green and real CUDA dense execution is ignored/opt-in as
+documented in `VERIFICATION.md`.
