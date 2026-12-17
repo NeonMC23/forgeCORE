@@ -36,6 +36,7 @@ pub mod dtype;
 pub mod error;
 pub mod expert;
 pub mod gguf;
+pub mod gpu;
 pub mod graph;
 pub mod memory;
 pub mod model;
@@ -79,6 +80,16 @@ pub use gguf::{
     inspect as inspect_gguf, inspect_bytes as inspect_gguf_bytes,
     inspect_path as inspect_gguf_path, GgufInspection, GgufValueType, MetadataValue,
     TensorDescriptor,
+};
+pub use gpu::{
+    GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,
+    GpuDeviceCapabilities, GpuDeviceId, GpuDeviceInfo, GpuDeviceKind, GpuDeviceState,
+    GpuDriverInfo, GpuError, GpuEvent, GpuEventInfo, GpuEventState, GpuExternalHostBuffer,
+    GpuLeaseMode, GpuMemoryAccess, GpuMemoryInfo, GpuMemoryOwnership, GpuMemoryPlacement,
+    GpuObservation, GpuResourceFence, GpuResourceId, GpuResourceKind, GpuResourceLease, GpuRuntime,
+    GpuRuntimeStats, GpuStream, GpuStreamInfo, GpuStreamKind, GpuStreamState, GpuStreamingBinding,
+    GpuSyncReport, GpuTransfer, GpuTransferDirection, GpuTransferEndpoint, GpuTransferReport,
+    GpuTransferRequest, DEFAULT_GPU_BUFFER_ALIGNMENT, GPU_RUNTIME_CONTRACT_VERSION,
 };
 pub use graph::{Graph, NodeInfo, Plan, DEFAULT_GRAPH_CAPACITY};
 pub use memory::{Memory, SeqState, State};
