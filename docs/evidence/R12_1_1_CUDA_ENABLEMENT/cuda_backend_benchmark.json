@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "benchmark": "r12_1_1_cuda_backend",
+  "timestamp_unix_secs": 1797524066,
+  "status": "complete",
+  "executed_on_gpu": true,
+  "selected_device": {"device_index": 1, "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU", "gpu_uuid": "ef7fd3404f6382d10104881539800c41", "pci_bus_id": "0000:01:00.0", "ggml_device_name": "CUDA0", "ggml_backend_name": "CUDA", "ggml_device_type": "Gpu", "identity_match": "PciBusId"},
+  "backend": {"name": "CUDA0", "device_type": "Gpu", "default_buffer_type_name": "CUDA0"},
+  "matrix": {"kind": "f32_matmul", "k": 128, "m": 64, "n": 64, "output_elements": 4096, "iterations": 16},
+  "parity": {"max_abs_diff": 0.00000334, "tolerance": 0.0001, "within_tolerance": true},
+  "metrics_ns": {
+    "backend_open": {"iterations":5,"total_ns":721974,"avg_ns":144394.80,"min_ns":141663,"max_ns":148397,"p50_ns":144104,"p95_ns":148397},
+    "backend_session_sync": {"iterations":5,"total_ns":12785,"avg_ns":2557.00,"min_ns":1786,"max_ns":5069,"p50_ns":1881,"p95_ns":5069},
+    "r12_alloc_pair": {"iterations":16,"total_ns":14294747,"avg_ns":893421.69,"min_ns":738922,"max_ns":1127892,"p50_ns":840321,"p95_ns":1127892},
+    "r12_release_pair": {"iterations":16,"total_ns":4931275,"avg_ns":308204.69,"min_ns":270476,"max_ns":465677,"p50_ns":287686,"p95_ns":465677},
+    "r12_h2d_duration": {"iterations":9,"total_ns":50351293,"avg_ns":5594588.11,"min_ns":5535520,"max_ns":5799680,"p50_ns":5575232,"p95_ns":5799680},
+    "r12_h2d_wait": {"iterations":9,"total_ns":50332689,"avg_ns":5592521.00,"min_ns":5533691,"max_ns":5801935,"p50_ns":5571835,"p95_ns":5801935},
+    "r12_d2h_duration": {"iterations":9,"total_ns":45332538,"avg_ns":5036948.67,"min_ns":5016320,"max_ns":5072447,"p50_ns":5033696,"p95_ns":5072447},
+    "r12_d2h_wait": {"iterations":9,"total_ns":45347024,"avg_ns":5038558.22,"min_ns":5017645,"max_ns":5080501,"p50_ns":5035261,"p95_ns":5080501},
+    "ggml_upload_tensors": {"iterations":16,"total_ns":931289,"avg_ns":58205.56,"min_ns":43117,"max_ns":242269,"p50_ns":44679,"p95_ns":242269},
+    "ggml_matmul_end_to_end": {"iterations":16,"total_ns":901279,"avg_ns":56329.94,"min_ns":30550,"max_ns":198057,"p50_ns":46035,"p95_ns":198057},
+    "ggml_download_tensor": {"iterations":16,"total_ns":318558,"avg_ns":19909.88,"min_ns":16401,"max_ns":26795,"p50_ns":19195,"p95_ns":26795},
+    "ggml_sync_after_compute": {"iterations":16,"total_ns":8828,"avg_ns":551.75,"min_ns":433,"max_ns":924,"p50_ns":508,"p95_ns":924},
+    "ggml_sync_idle": {"iterations":100,"total_ns":40267,"avg_ns":402.67,"min_ns":257,"max_ns":12234,"p50_ns":285,"p95_ns":333}
+  },
+  "transfer_bytes": 16777216,
+  "cleanup": {"before_release_owned_bytes": 81920, "before_release_inflight_operations": 0, "after_release_owned_bytes": 0, "after_release_inflight_operations": 0, "after_release_active_leases": 0, "verified": true},
+  "notes": [
+    "Computation ran through the native ggml CUDA backend (CUDA0) using R12.0 pinned host buffers and the safe owner-API copy bridge.",
+    "ggml_matmul_end_to_end is host wall time for the existing safe Tensor matmul call (includes ggml graph dispatch and backend synchronization inside the op); upload/download/sync are measured separately.",
+    "R12.0 and ggml CUDA own independent streams/buffers; no shared-stream, external-device-pointer import or deterministic overlap claim is made."
+  ]
+}

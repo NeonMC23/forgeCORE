@@ -13,8 +13,9 @@
 use std::time::Instant;
 
 use forge_core::{
-    matmul, DType, DeviceType, GpuBackend, GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus,
-    GpuRuntime, GpuStreamKind, GpuTransferDirection, GpuTransferRequest, Tensor,
+    matmul, DType, DeviceType, GpuBackend, GpuError, GpuGgmlDeviceMappingState,
+    GpuGgmlIntegrationStatus, GpuRuntime, GpuStreamKind, GpuTransferDirection, GpuTransferRequest,
+    Tensor,
 };
 
 fn pattern(len: usize, seed: u8) -> Vec<u8> {
@@ -161,6 +162,11 @@ fn native_cuda_ggml_backend_execution_proof() {
         "expected CUDA backend name, got {}",
         session.backend_name()
     );
+    let buffer_type_name = session.backend().default_buffer_type().name();
+    assert!(
+        buffer_type_name.to_ascii_uppercase().starts_with("CUDA"),
+        "expected CUDA buffer type, got {buffer_type_name}"
+    );
 
     let (k, m, n) = (16usize, 4usize, 8usize);
     let a: Vec<f32> = (0..k * m)
@@ -227,16 +233,56 @@ fn native_cuda_ggml_backend_execution_proof() {
         "native CUDA matmul differs from CPU reference: max_abs_diff={max_abs_diff}"
     );
     drop((ta, tb, product));
+    for iteration in 0..3 {
+        let repeat_a = Tensor::empty(session.backend(), DType::F32, &[k, m]).unwrap();
+        let repeat_b = Tensor::empty(session.backend(), DType::F32, &[k, n]).unwrap();
+        session
+            .upload_tensor_from_host_buffer(&repeat_a, &host_a, 0)
+            .unwrap();
+        session
+            .upload_tensor_from_host_buffer(&repeat_b, &host_b, 0)
+            .unwrap();
+        let repeat_product = matmul(&repeat_a, &repeat_b).expect("repeat CUDA matmul");
+        session
+            .download_tensor_to_host_buffer(&repeat_product, &host_c, 0)
+            .unwrap();
+        let _ = session.synchronize().unwrap();
+        let mut repeat_bytes = vec![0u8; m * n * 4];
+        host_c.read_host(0, &mut repeat_bytes).unwrap();
+        let repeat_got: Vec<f32> = repeat_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_ne_bytes(*chunk))
+            .collect();
+        let repeat_diff = repeat_got
+            .iter()
+            .zip(expected.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            repeat_diff <= 1e-4,
+            "repeat {iteration} CUDA matmul differs: {repeat_diff}"
+        );
+        drop((repeat_a, repeat_b, repeat_product));
+    }
     host_a.release().unwrap();
     host_b.release().unwrap();
     host_c.release().unwrap();
     drop(session);
     assert_eq!(runtime.stats().unwrap().current_owned_bytes, 0);
+    let second_session = runtime.open_ggml_backend(mapping.gpu_device).unwrap();
+    let _ = second_session.synchronize().unwrap();
+    drop(second_session);
+    runtime.shutdown().unwrap();
+    assert!(runtime.is_shutdown());
+    assert!(matches!(runtime.stats(), Err(GpuError::Shutdown)));
     println!(
-        "native CUDA proof OK: gpu={} pci={:?} backend={} mapping={:?} shape=[{},{}]x[{},{}] max_abs_diff={} compute_ns={} sync_wait_ns={}",
+        "native CUDA proof OK: gpu={} pci={:?} backend={} buffer_type={} mapping={:?} shape=[{},{}]x[{},{}] max_abs_diff={} compute_ns={} sync_wait_ns={}",
         initialized.name,
         mapping.pci_bus_id,
         session_backend_label(&mapping.ggml_device_name),
+        buffer_type_name,
         mapping.matched_by,
         k,
         m,

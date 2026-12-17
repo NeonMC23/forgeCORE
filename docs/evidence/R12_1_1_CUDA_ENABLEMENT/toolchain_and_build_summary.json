@@ -1,0 +1,185 @@
+{
+  "benchmark_json": "docs/evidence/R12_1_1_CUDA_ENABLEMENT/cuda_backend_benchmark.json",
+  "build": {
+    "artifact_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1",
+    "artifact_sha256": "1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207",
+    "artifact_stale": false,
+    "build_dir": "/var/tmp/forge-toolchain/native-r1211/build-cuda",
+    "build_log": {
+      "path": "docs/evidence/R12_1_1_CUDA_ENABLEMENT/native_cuda_build.log",
+      "sha256": "7179accefceab0fa04833807dcd9eacf88b7a95c48057a9c6691f45a2ff7f291",
+      "size_bytes": 30138
+    },
+    "clean_build_command": "FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 sh scripts/setup-native-cuda.sh --clean-build",
+    "config": {
+      "BUILD_SHARED_LIBS": "ON",
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CUDA_ARCHITECTURES": "86-real",
+      "CMAKE_CUDA_COMPILER": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin/nvcc",
+      "CMAKE_CUDA_HOST_COMPILER": "/usr/bin/g++",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CUDAToolkit_BIN_DIR": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin",
+      "CUDA_CUDART": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcudart.so",
+      "CUDA_cublasLt_LIBRARY": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublasLt.so",
+      "CUDA_cublas_LIBRARY": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublas.so",
+      "GGML_BACKEND_DL": "OFF",
+      "GGML_CPU": "ON",
+      "GGML_CPU_REPACK": "ON",
+      "GGML_CUDA": "ON",
+      "GGML_CUDA_FA": "ON",
+      "GGML_CUDA_GRAPHS": "ON",
+      "GGML_CUDA_NCCL": "OFF",
+      "GGML_CUDA_NO_PEER_COPY": "OFF",
+      "GGML_CUDA_NO_VMM": "OFF"
+    },
+    "cuda_compiler_version": "13.5.37",
+    "missing_runtime_libraries": [],
+    "shared_libraries": {
+      "libggml-base.so.0.25.1": {
+        "mtime_unix_secs": 1797523094,
+        "sha256": "5b1b4f78a58bc38209120de109d7bf0e7aa13b0a527f43c7a391dc6297d0168a",
+        "size_bytes": 974608
+      },
+      "libggml-cpu.so.0.25.1": {
+        "mtime_unix_secs": 1797523136,
+        "sha256": "425730012f4ce125b8f04b926a509ed3555a5b70699803feabdcb38bdbffed0d",
+        "size_bytes": 1460936
+      },
+      "libggml-cuda.so.0.25.1": {
+        "mtime_unix_secs": 1797523717,
+        "sha256": "1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207",
+        "size_bytes": 45887600
+      },
+      "libggml.so.0.25.1": {
+        "mtime_unix_secs": 1797523719,
+        "sha256": "bf1ed922230642cfe7f709dbbf58ff1450d76feda107a54beb035952a32135fc",
+        "size_bytes": 55360
+      },
+      "libllama-common.so.0.5.0": {
+        "mtime_unix_secs": 1797523796,
+        "sha256": "2dd99a11d211eff9dae561014cb0444ef7eca8276a6c6b7a9e5c3fbfa752fdd9",
+        "size_bytes": 6654944
+      },
+      "libllama.so.0.5.0": {
+        "mtime_unix_secs": 1797523754,
+        "sha256": "1f6d080d474bb4ee3a4b3433974298be8ffbfe53ee426f481c90909ebe206d70",
+        "size_bytes": 5022232
+      }
+    },
+    "symbols_all_present": true
+  },
+  "generated_utc_epoch": 1797524110,
+  "milestone": "R12.1.1",
+  "native_proof": {
+    "backend": {
+      "backend_device_type": "Gpu",
+      "backend_name": "CUDA0",
+      "default_buffer_type_name": "CUDA0",
+      "is_cuda_gpu_backend": true,
+      "resource_contract": {
+        "copy_between_owners_required": true,
+        "cross_runtime_buffer_sharing": false,
+        "external_device_pointer_import": false,
+        "external_host_pointer_import": false,
+        "shared_event_or_fence": false,
+        "shared_stream": false
+      }
+    },
+    "operation": {
+      "a_shape": [
+        16,
+        4
+      ],
+      "b_shape": [
+        16,
+        8
+      ],
+      "cpu_reference": "scalar_dot_product",
+      "kind": "f32_matmul",
+      "max_abs_diff": 2.4e-07,
+      "output_elements": 32,
+      "output_shape": [
+        4,
+        8
+      ],
+      "tolerance": 0.0001,
+      "within_tolerance": true
+    },
+    "selected_device": {
+      "device_index": 1,
+      "ggml_backend_name": "CUDA",
+      "ggml_device_name": "CUDA0",
+      "ggml_device_type": "Gpu",
+      "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+      "gpu_uuid": "ef7fd3404f6382d10104881539800c41",
+      "identity_match": "PciBusId",
+      "pci_bus_id": "0000:01:00.0"
+    },
+    "timings_ns": {
+      "backend_open": 204577,
+      "ggml_synchronize_wait": 830,
+      "ggml_synchronize_wall": 1321,
+      "ggml_upload_matmul_download": 55813131,
+      "r12_alloc_release": [
+        572843,
+        249921
+      ]
+    },
+    "verification": {
+      "cpu_reference_parity": true,
+      "native_ggml_cuda_compute": true,
+      "r12_runtime_cleanup": true,
+      "runtime_inflight_operations": 0,
+      "runtime_owned_bytes": 0
+    }
+  },
+  "schema_version": 1,
+  "source": {
+    "fresh_checkout": "/var/tmp/forge-toolchain/native-r1211/src",
+    "native_patch_verify_applied": {
+      "output": "native-patches: applied series verified: all 24 patched files match manifest hashes",
+      "returncode": 0
+    },
+    "patches": 8,
+    "pin": "7fe450e19305b828c199d602c23a8337aaa1f03b"
+  },
+  "stages": {
+    "artifact_verification": "ok",
+    "backend_load": "ok",
+    "benchmark": "complete",
+    "cuda_runtime_smoke": "ok",
+    "environment_inspection": "ready",
+    "native_gpu_execution": "complete"
+  },
+  "toolchain": {
+    "cmake": "/home/neon/.cache/ramforge-toolchain/root/usr/bin/cmake",
+    "cmake_version": "cmake version 4.5.1",
+    "cuda_home": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda",
+    "cuda_runtime_version": "13050",
+    "driver_api_version": "13050",
+    "driver_version_nvidia_smi": "620.85.02",
+    "gpu": {
+      "compute_capability": "8.6",
+      "driver_version": "620.85.02",
+      "memory_free": "3745 MiB",
+      "memory_total": "4096 MiB",
+      "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+      "pci_bus_id": "00000000:01:00.0"
+    },
+    "host_compiler": "g++ (GCC) 16.2.1 20261122",
+    "nvcc": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin/nvcc",
+    "nvcc_version": "Cuda compilation tools, release 13.5, V13.5.37",
+    "packages_in_cache": [
+      "cccl-3.5.0-1-any.pkg.tar.zst",
+      "cmake-4.5.1-1.1-x86_64_v4.pkg.tar.zst",
+      "cppdap-1.58.0-3.1-x86_64_v4.pkg.tar.zst",
+      "cuda-13.5.0-1-x86_64.pkg.tar.zst",
+      "jsoncpp-1.9.8-1.1-x86_64_v4.pkg.tar.zst",
+      "rhash-1.4.6-1.1-x86_64_v4.pkg.tar.zst",
+      "spirv-headers-1:1.4.363.0-1-any.pkg.tar.zst",
+      "vulkan-headers-1:1.4.363.0-1-any.pkg.tar.zst"
+    ],
+    "root": "/home/neon/.cache/ramforge-toolchain/root",
+    "source": "pre-existing extracted user cache (no package installation)"
+  }
+}

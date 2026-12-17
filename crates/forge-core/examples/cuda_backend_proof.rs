@@ -217,6 +217,10 @@ fn run_proof(
     let backend_open_ns = open_start.elapsed().as_nanos() as u64;
     let backend_name = session.backend_name().to_string();
     let backend_device_type = session.backend_device_type();
+    let default_buffer_type_name = session.backend().default_buffer_type().name();
+    let buffer_type_is_cuda = default_buffer_type_name
+        .to_ascii_uppercase()
+        .starts_with("CUDA");
     let (k, m, n) = (16usize, 4usize, 8usize);
     let a: Vec<f32> = (0..k * m)
         .map(|index| ((index * 37 + 11) % 61) as f32 / 30.5 - 1.0)
@@ -266,9 +270,9 @@ fn run_proof(
     host_c.release()?;
     let backend_is_cuda = backend_name.to_ascii_uppercase().starts_with("CUDA")
         && matches!(backend_device_type, DeviceType::Gpu | DeviceType::Igpu);
-    if !backend_is_cuda {
+    if !backend_is_cuda || !buffer_type_is_cuda {
         return Err(format!(
-            "opened backend {backend_name:?} ({backend_device_type:?}) is not a CUDA GPU backend"
+            "opened backend {backend_name:?} ({backend_device_type:?}, buffer type {default_buffer_type_name:?}) is not a CUDA GPU backend"
         )
         .into());
     }
@@ -305,7 +309,7 @@ fn run_proof(
             "  \"status\": \"complete\",\n",
             "  \"executed_on_gpu\": {},\n",
             "  \"selected_device\": {{\"device_index\": {}, \"gpu_name\": \"{}\", \"gpu_uuid\": \"{}\", \"pci_bus_id\": \"{}\", \"ggml_device_name\": \"{}\", \"ggml_backend_name\": \"{}\", \"ggml_device_type\": \"{:?}\", \"identity_match\": \"{:?}\"}},\n",
-            "  \"backend_verification\": {{\"backend_name\": \"{}\", \"backend_device_type\": \"{:?}\", \"is_cuda_gpu_backend\": {}, \"resource_contract\": {{\"external_device_pointer_import\": {}, \"external_host_pointer_import\": {}, \"shared_stream\": {}, \"shared_event_or_fence\": {}, \"cross_runtime_buffer_sharing\": {}, \"copy_between_owners_required\": {}}}}},\n",
+            "  \"backend_verification\": {{\"backend_name\": \"{}\", \"backend_device_type\": \"{:?}\", \"default_buffer_type_name\": \"{}\", \"is_cuda_gpu_backend\": {}, \"resource_contract\": {{\"external_device_pointer_import\": {}, \"external_host_pointer_import\": {}, \"shared_stream\": {}, \"shared_event_or_fence\": {}, \"cross_runtime_buffer_sharing\": {}, \"copy_between_owners_required\": {}}}}},\n",
             "  \"r12_0_driver_roundtrip\": {{\"bytes\": {}, \"h2d_verified\": {}, \"h2d_async\": {}, \"h2d_duration_ns\": {}, \"d2h_verified\": {}, \"d2h_async\": {}, \"d2h_duration_ns\": {}, \"data_verified\": {}, \"ops_drained\": {}, \"inflight_after\": {}, \"owned_bytes_after_release\": {}}},\n",
             "  \"cross_runtime_bridge\": {{\"upload_a_bytes\": {}, \"upload_b_bytes\": {}, \"download_bytes\": {}, \"host_buffer_readback_verified\": {}}},\n",
             "  \"operation\": {{\"kind\": \"f32_matmul\", \"a_shape\": [{}, {}], \"b_shape\": [{}, {}], \"output_shape\": [{}, {}], \"output_elements\": {}, \"cpu_reference\": \"scalar_dot_product\", \"max_abs_diff\": {:.8}, \"tolerance\": 0.0001, \"within_tolerance\": {}}},\n",
@@ -330,6 +334,7 @@ fn run_proof(
         mapping.matched_by,
         escape(&backend_name),
         backend_device_type,
+        escape(&default_buffer_type_name),
         backend_is_cuda,
         contract.external_device_pointer_import,
         contract.external_host_pointer_import,

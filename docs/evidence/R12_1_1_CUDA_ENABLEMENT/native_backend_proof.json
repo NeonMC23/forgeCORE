@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "proof": "r12_1_native_cuda_backend",
+  "timestamp_unix_secs": 1797524065,
+  "status": "complete",
+  "executed_on_gpu": true,
+  "selected_device": {"device_index": 1, "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU", "gpu_uuid": "ef7fd3404f6382d10104881539800c41", "pci_bus_id": "0000:01:00.0", "ggml_device_name": "CUDA0", "ggml_backend_name": "CUDA", "ggml_device_type": "Gpu", "identity_match": "PciBusId"},
+  "backend_verification": {"backend_name": "CUDA0", "backend_device_type": "Gpu", "default_buffer_type_name": "CUDA0", "is_cuda_gpu_backend": true, "resource_contract": {"external_device_pointer_import": false, "external_host_pointer_import": false, "shared_stream": false, "shared_event_or_fence": false, "cross_runtime_buffer_sharing": false, "copy_between_owners_required": true}},
+  "r12_0_driver_roundtrip": {"bytes": 65536, "h2d_verified": true, "h2d_async": true, "h2d_duration_ns": 33472, "d2h_verified": true, "d2h_async": true, "d2h_duration_ns": 34143, "data_verified": true, "ops_drained": true, "inflight_after": 0, "owned_bytes_after_release": 0},
+  "cross_runtime_bridge": {"upload_a_bytes": 256, "upload_b_bytes": 512, "download_bytes": 128, "host_buffer_readback_verified": true},
+  "operation": {"kind": "f32_matmul", "a_shape": [16, 4], "b_shape": [16, 8], "output_shape": [4, 8], "output_elements": 32, "cpu_reference": "scalar_dot_product", "max_abs_diff": 0.00000024, "tolerance": 0.0001, "within_tolerance": true},
+  "timings_ns": {"backend_open": 204577, "r12_alloc_release": [572843, 249921], "ggml_upload_matmul_download": 55813131, "ggml_synchronize_wait": 830, "ggml_synchronize_wall": 1321},
+  "verification": {"native_ggml_cuda_compute": true, "cpu_reference_parity": true, "r12_runtime_cleanup": true, "runtime_inflight_operations": 0, "runtime_owned_bytes": 0},
+  "artifact": {"path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so", "present": true},
+  "notes": [
+    "Computation ran through ggml backend opened by native Backend::open_device on the mapped CUDA device; requires CUDA-enabled build and runtime libraries.",
+    "R12.0 runtime and ggml backend own independent streams/buffers; the proof copies host data through each owner API and does not claim shared streams or external device-pointer import."
+  ]
+}

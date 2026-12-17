@@ -1,0 +1,63 @@
+{
+  "command": "runtime-smoke",
+  "compile": {
+    "command": [
+      "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin/nvcc",
+      "-ccbin",
+      "/usr/bin/g++",
+      "-O2",
+      "/home/neon/Documents/CODE LOCAL/forge/forgeCORE/scripts/cuda_runtime_smoke.cu",
+      "-o",
+      "/tmp/forge-cuda-smoke-elu5ycv2/cuda_runtime_smoke",
+      "-L",
+      "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/targets/x86_64-linux/lib",
+      "-lcudart"
+    ],
+    "returncode": 0,
+    "stderr": "",
+    "stdout": ""
+  },
+  "detail": "CUDA Runtime API compiled and executed a real allocation/transfer/synchronization probe",
+  "driver": {
+    "driver_api_available": true,
+    "driver_api_version": 13050,
+    "nvidia_smi": [
+      {
+        "compute_capability": "8.6",
+        "driver_version": "620.85.02",
+        "memory_free": "3745 MiB",
+        "memory_total": "4096 MiB",
+        "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+        "pci_bus_id": "00000000:01:00.0"
+      }
+    ]
+  },
+  "exit_code": 0,
+  "host_compiler": "/usr/bin/g++",
+  "measurements": {
+    "allocation_transfer_sync_ok": "true",
+    "compute_capability": "8.6",
+    "device_count": "1",
+    "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver_version": "13050",
+    "runtime_version": "13050",
+    "total_global_mem_bytes": "3974103040",
+    "transfer_bytes": "1048576"
+  },
+  "run": {
+    "command": [
+      "/tmp/forge-cuda-smoke-elu5ycv2/cuda_runtime_smoke"
+    ],
+    "returncode": 0,
+    "stderr": "",
+    "stdout": "device_count=1\ndevice_name=NVIDIA GeForce RTX 3050 Laptop GPU\ncompute_capability=8.6\ntotal_global_mem_bytes=3974103040\nruntime_version=13050\ndriver_version=13050\nallocation_transfer_sync_ok=true\ntransfer_bytes=1048576\n"
+  },
+  "schema_version": 1,
+  "source": "/home/neon/Documents/CODE LOCAL/forge/forgeCORE/scripts/cuda_runtime_smoke.cu",
+  "stage": "complete",
+  "status": "ok",
+  "timestamp_utc": "2026-12-17T16:14:20Z",
+  "toolkit_lib_dirs": [
+    "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/targets/x86_64-linux/lib"
+  ]
+}
