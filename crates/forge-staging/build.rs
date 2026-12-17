@@ -3,6 +3,7 @@ fn main() {
         .cpp(true)
         .std("c++17")
         .file("native/staging.cpp")
+        .file("native/gpu_runtime.cpp")
         .include("native")
         .warnings(false)
         .compile("forge_staging_native");
@@ -11,4 +12,6 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=native/staging.cpp");
     println!("cargo:rerun-if-changed=native/staging.h");
+    println!("cargo:rerun-if-changed=native/gpu_runtime.cpp");
+    println!("cargo:rerun-if-changed=native/gpu_runtime.h");
 }

@@ -5,6 +5,9 @@
 //! Allocations are explicit, handle-based, and never fall back to another
 //! memory type.
 
+#[doc(hidden)]
+pub mod gpu_driver;
+
 use std::ffi::CStr;
 use std::fmt;
 use std::sync::Arc;
