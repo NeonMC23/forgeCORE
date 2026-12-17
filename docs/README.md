@@ -30,7 +30,8 @@ after each milestone.
 | [`docs/STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) | Current reference | R11.8/R11.9 unified CPU streaming execution architecture/API, lifecycle, validation evidence and limitations |
 | [`docs/R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) | Current reference | R11.9 complete CPU architecture, seven-combination matrix, all-three Qwen2MoE fixture, lifecycle/cancellation guarantees, benchmarks and real-model limits |
 | [`docs/R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) | Current reference | R12.0 provider-neutral GPU/device execution foundation, safe API, native driver layer, real CUDA validation, benchmark evidence, blocked toolkit build and non-claims |
-| [`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md) | Current reference (PARTIALLY COMPLETE) | R12.1 CUDA native backend build/load pipeline, explicit R12.0↔ggml device mapping/ownership/resource contracts, safe backend session/host bridge and blocked execution-proof evidence |
+| [`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md) | Current reference (COMPLETE via R12.1.1) | R12.1 CUDA native backend build/load pipeline, explicit R12.0↔ggml device mapping/ownership/resource contracts, safe backend session/host bridge and execution proof |
+| [`docs/R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md) | Current reference (COMPLETE) | R12.1.1 toolchain discovery/verification, clean CUDA build, backend load, real native ggml CUDA GPU execution, parity, benchmark and evidence |
 | [`docs/EXPERT_PLACEMENT.md`](EXPERT_PLACEMENT.md) | Current reference | Expert placement modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external callback resources) and lifecycle |
 | [`docs/NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) | Current reference | Native patch series, manifest, verification, upgrade/conflict/porting procedures |
 | [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md) | Current reference | Read-only RAMforge adapter contract for native paged-KV execution and R11.8 unified observations |
@@ -59,7 +60,8 @@ record instead.
 | [`docs/evidence/R11_8_STREAMING_EXECUTION/`](evidence/R11_8_STREAMING_EXECUTION/) | R11.8 unified streaming benchmark and real Qwen2.5-1.5B dense+paged / DeepSeek-Coder-V2-Lite dynamic-expert JSON |
 | [`docs/evidence/R11_9_CPU_COMPLETION/`](evidence/R11_9_CPU_COMPLETION/) | R11.9 all-three Qwen2MoE benchmark and real DeepSeek-Coder-V2-Lite dense+dynamic-experts JSON |
 | [`docs/evidence/R12_0_GPU_FOUNDATION/`](evidence/R12_0_GPU_FOUNDATION/) | R12.0 real CUDA driver foundation benchmark JSON (allocations, registration, transfers, sync/events, observations, multi-stream wall-clock) |
-| [`docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`](evidence/R12_1_CUDA_NATIVE_BACKEND/) | R12.1 separated environment inspection, existing artifact verification/load probe and explicit blocked native-proof JSON |
+| [`docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`](evidence/R12_1_CUDA_NATIVE_BACKEND/) | Historical R12.1 separated environment inspection, existing artifact verification/load probe and explicit blocked native-proof JSON (completed by R12.1.1) |
+| [`docs/evidence/R12_1_1_CUDA_ENABLEMENT/`](evidence/R12_1_1_CUDA_ENABLEMENT/) | R12.1.1 toolchain/environment/smoke, clean CUDA build/artifact/load, real native ggml CUDA proof and benchmark JSON/logs |
 | [`docs/handoff/`](handoff/README.md) | Imported historical RAMforge V3.0.2 handoff package |
 | [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) | Archived pre-pivot source/tests (not compiled) |
 

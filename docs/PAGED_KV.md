@@ -38,10 +38,12 @@ Validated native scope:
 
 R12.1 adds the `forge_core::gpu::backend` R12.0↔ggml integration boundary
 with explicit device mapping, separate buffer/stream/event ownership and safe
-backend sessions/host-tensor copy bridge; it adds no CUDA paged attention,
-device KV blocks or GPU paged-KV execution and remains blocked on native
-ggml CUDA build prerequisites. See
-[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+backend sessions/host-tensor copy bridge; R12.1.1 validated the clean pinned
+CUDA build/load and real native ggml CUDA F32 matmul proof (R12.2–R12.4 scope
+still excludes CUDA paged attention, device KV blocks or GPU model execution).
+See
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 R12.0 adds a separate provider-neutral GPU/device execution foundation
 (`forge_core::gpu`, real CUDA driver API via `forge-staging`) with device

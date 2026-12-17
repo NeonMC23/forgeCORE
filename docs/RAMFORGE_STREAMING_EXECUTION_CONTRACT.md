@@ -30,9 +30,10 @@ resource ownership/interoperability facts (separate buffers; no external
 device-pointer/host-pointer import in pinned CUDA; no shared stream/event;
 owner-API copy bridge) and owned `GpuGgmlSession`s. It leaves this CPU streaming
 adapter contract API unchanged and does not claim GPU dense/expert/paged-KV
-execution; native ggml CUDA build/load/execution proof is blocked on missing
-CMake/toolkit/runtime libraries. See
-[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+streaming execution. R12.1.1 validated the pinned CUDA backend build/load and a
+real native ggml CUDA F32 matmul proof; no GPU streaming adapter is claimed.
+See [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 ## 1. Ownership split
 

@@ -5,7 +5,58 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
-## Unreleased — R12.1 CUDA native backend integration groundwork (2026-12-17, partial)
+## Unreleased — R12.1.1 CUDA toolchain enablement and native GPU execution validation (2026-12-17)
+
+### Added
+
+- Discovered and activated a pre-existing extracted user-cache toolchain at
+  `/home/neon/.cache/ramforge-toolchain/root` (`cuda-13.5.0` package,
+  `nvcc 13.5.37`, CUDA Runtime `CUDART_VERSION 13050`, `libcudart.so.13`,
+  `libcublas.so.13`/`libcublasLt.so.13`, `cmake 4.5.1`) through environment
+  variables. **No packages were installed and no system files changed.**
+- Reproducible runtime smoke: `scripts/cuda_runtime_smoke.cu` and
+  `scripts/cuda_backend_check.py runtime-smoke` / `setup-native-cuda.sh
+  --runtime-smoke`, compiling and executing real `cudaMalloc`/1 MiB H2D/D2H/
+  `cudaDeviceSynchronize` verification on RTX 3050 (runtime/driver 13050).
+- Clean isolated checkout `/var/tmp/forge-toolchain/native-r1211/src` at pin
+  `7fe450e19305b828c199d602c23a8337aaa1f03b` + eight verified patches; clean
+  CUDA build `/var/tmp/forge-toolchain/native-r1211/build-cuda`.
+- Artifact `libggml-cuda.so.0.25.1` SHA-256
+  `1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`,
+  `GGML_CUDA=ON`/`GGML_CPU=ON`/`GGML_CPU_REPACK=ON`/FA+graphs ON/NCCL OFF,
+  `CMAKE_CUDA_ARCHITECTURES=86-real`, CUDA compiler 13.5.37, 1116 exported
+  symbols, all required CUDA exports present, fresh (not stale), missing
+  runtime libs none.
+- `--verify-load` runtime probe passed with backend devices `CUDA0` (GPU) and
+  `CPU`; R12.1 mapping `PciBusId` (`0000:01:00.0`) and opened backend
+  `CUDA0`/default buffer type `CUDA0` validated.
+- Real native ggml CUDA execution proof: F32 matmul `K=16,M=4,N=8` through
+  ggml CUDA using R12.0 pinned host buffers and the safe bridge; CPU reference
+  `max_abs_diff=2.4e-7` (tolerance `1e-4`); R12.0 H2D/D2H roundtrip verified;
+  repeated operations (3x), second session reopen, runtime shutdown and
+  zero-leak cleanup verified. Strengthened proof/test with CUDA buffer-type
+  checks.
+- Added benchmark example `cuda_backend_bench` (backend open/session sync,
+  R12.0 alloc/release + 16 MiB H2D/D2H, ggml upload/matmul/download/sync
+  medians, parity `3.34e-6`, zero-leak cleanup).
+- Evidence `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` and doc
+  `docs/R12_1_1_CUDA_ENABLEMENT.md`; updated R12.1/R12.0/API/native/
+  maintenance/streaming/paged-KV/RAMforge/project-state/verification/roadmap/
+  readme/index docs. No public API, C ABI, native patch or upstream pin change.
+
+### Validation
+
+- Clean CUDA build suite: **501 passed, 0 failed, 49 ignored**; CPU-only
+  default suite: **501 passed, 0 failed, 49 ignored**; R12.0 real CUDA driver
+  tests 7/7; staging ignored tests 9/9; R12.1 CPU-safe backend tests 3/3;
+  native ggml CUDA proof test 1/1 and proof example `status=complete`,
+  `executed_on_gpu=true`; `--verify-artifact`/`--verify-load`/runtime-smoke
+  passed; native pin/eight patches verify; fmt/Clippy/rustdoc/docs/fixtures/
+  MSRV 1.88/`scripts/verify.sh` passed.
+- No dense/expert/paged-KV CUDA streaming or full GPU model inference claimed;
+  R12.2–R12.4 remain future work.
+
+## Unreleased — R12.1 CUDA native backend integration groundwork (2026-12-17; completed by R12.1.1)
 
 ### Added
 

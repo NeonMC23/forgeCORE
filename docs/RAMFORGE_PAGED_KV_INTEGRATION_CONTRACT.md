@@ -18,10 +18,11 @@ paged-KV adapter. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 
 R12.1 adds the `forge_core::gpu::backend` integration boundary mapping R12.0
 devices to ggml registry devices, opening owned ggml backend sessions and
-stating explicit buffer/stream/event non-import limitations; no CUDA paged
-attention or device KV execution is added, and native ggml CUDA build/load
-remains blocked on missing CMake/toolkit/runtime libraries. See
-[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+stating explicit buffer/stream/event non-import limitations; R12.1.1 validated
+the pinned CUDA build/load and a real ggml CUDA F32 matmul proof. No CUDA paged
+attention or device KV execution is added. See
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 ## 1. Ownership split
 

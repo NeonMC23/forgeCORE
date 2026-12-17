@@ -56,9 +56,10 @@ resources consumed by native inference:
   buffer/stream/event ownership and non-import contract, owned ggml backend
   sessions and owner-API host-buffer↔F32-tensor bridges. It does not change
   this CPU streaming contract and does not claim CUDA dense/expert/paged-KV
-  execution; native ggml CUDA build/load remains blocked by missing toolkit/
-  CMake/runtime libraries. See
-  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+  execution. R12.1.1 validated the clean pinned CUDA backend build/load and a
+  real native ggml CUDA F32 matmul proof on the RTX 3050. See
+  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+  and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 - Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
   `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
   F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),

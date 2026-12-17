@@ -231,15 +231,17 @@ A CUDA build was compiled and physically validated on the reference machine:
 Use `FORGE_LLAMA_BUILD_DIR=build-cuda` when running forgeCORE or downstream
 crates against the CUDA tree. The default `build` tree remains CPU-only.
 
-### R12.0 driver-API validation versus blocked ggml CUDA build (2026-12-17)
+### R12.0 driver-API validation versus then-blocked ggml CUDA build (2026-12-17; resolved by R12.1.1)
 
 On the 2026-12-17 validation host an RTX 3050 Laptop GPU (driver 620.85.02,
 CUDA UMD 13.5, `/usr/lib/libcuda.so.1`) is present, but `nvcc`, CUDA toolkit
 headers / `/usr/local/cuda*` and runtime libraries
 `libcudart.so.13`/`libcublas.so.13`/`libcublasLt.so.13` are absent. The
-existing `native/build-cuda` artifact cannot load without those runtime
-libraries and cannot be rebuilt without the toolkit: the pinned ggml CUDA
-backend build/load is **BLOCKED** and is not claimed. The R12.0
+existing `native/build-cuda` artifact at that time could not load without those
+runtime libraries and could not be rebuilt without the toolkit; the pinned ggml
+CUDA backend build/load was **BLOCKED** at R12.0 submission and was later
+resolved in R12.1.1 by discovering the existing cached CUDA 13.5.37/CMake
+toolchain (see the R12.1.1 section below). The R12.0
 provider-neutral GPU runtime uses only the CUDA **driver API** through
 `dlopen("libcuda.so.1")`, so it works without the toolkit and was validated
 against the real GPU (7 opt-in CUDA driver tests plus benchmark JSON under
@@ -270,17 +272,27 @@ bus id/ordinal and opens an owned ggml backend session for a mapped device. The
 pinned ggml CUDA backend does not support external device-pointer buffer import
 or adopting R12.0 streams/events; the safe API exposes these limits explicitly
 and bridges data only by owner-API copies. No upstream patch was needed. On the
-validation host CMake, `nvcc`, CUDA headers and
-`libcudart`/`libcublas`/`libcublasLt` are absent; the prebuilt `build-cuda`
-artifact is stale and fails load on `libcudart.so.13`. Native ggml CUDA
-execution proof is therefore blocked, while driver API R12.0 validation
+original R12.1 audit CMake/CUDA toolkit were not on PATH, but R12.1.1 found
+the pre-existing extracted toolchain under
+`/home/neon/.cache/ramforge-toolchain/root` (CUDA 13.5.37 + CMake 4.5.1) and
+activated it via `CUDA_HOME`/`CUDAToolkit_ROOT`/PATH/LD_LIBRARY_PATH without
+installing packages. `scripts/cuda_backend_check.py runtime-smoke`
+(`scripts/setup-native-cuda.sh --runtime-smoke`) compiles/runs the CUDA Runtime
+smoke program; clean build from an isolated checkout at the pin + eight patches
+produced `libggml-cuda.so.0.25.1` SHA-256
+`1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`; load probe
+registered `CUDA0`+`CPU`; real native ggml CUDA F32 matmul proof passed with
+CPU parity `2.4e-7` and benchmark cleanup zero. Driver API R12.0 validation
 remains green. See
-[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
-and evidence under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md) and
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md);
+evidence under `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` and historical R12.1
+evidence under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
 
 ```sh
 sh scripts/setup-native-cuda.sh --inspect --json /tmp/cuda-inspect.json
 sh scripts/setup-native-cuda.sh --check
+sh scripts/setup-native-cuda.sh --runtime-smoke --json /tmp/cuda-runtime-smoke.json
 sh scripts/setup-native-cuda.sh --verify-artifact --json /tmp/cuda-artifact.json
 sh scripts/setup-native-cuda.sh --verify-load --json /tmp/cuda-load.json
 ```

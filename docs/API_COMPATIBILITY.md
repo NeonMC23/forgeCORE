@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -165,7 +165,7 @@ lockstep.
   unchanged. The low-level `forge_staging::gpu_driver` module is
   `#[doc(hidden)]` internal FFI; callers must use `forge_core::gpu` or
   `forge_core::staging`. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
-- **CUDA native backend integration (R12.1, partially complete / advanced):**
+- **CUDA native backend integration (R12.1, complete via R12.1.1 / advanced):**
   `forge_core::gpu::backend` and root exports `GpuGgmlIntegration`,
   `GpuGgmlIntegrationStatus`, `GpuGgmlDeviceMapping`,
   `GpuGgmlDeviceMappingState`, `GpuGgmlIdentityMatch`, `GpuGgmlBackendCaps`,
@@ -185,8 +185,10 @@ lockstep.
   APIs. Native patch series/pin unchanged; `forge-staging` adds
   `fgpu_device_pci_bus_id` without changing existing struct layouts;
   `forge-sys` adds internal `ggml_backend_dev_backend_reg` binding. Native CUDA
-  backend build/load/execution proof is blocked by missing CMake/toolkit; see
-  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+  backend build/load/execution was validated in R12.1.1 using a pre-existing
+  cached CUDA 13.5.37/CMake 4.5.1 toolchain (no public API/ABI changes); see
+  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+  and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime

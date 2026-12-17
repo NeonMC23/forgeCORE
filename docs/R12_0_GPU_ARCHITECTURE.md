@@ -254,9 +254,11 @@ Validated on 2026-12-17:
   `/usr/lib/libcuda.so.1` works through `dlopen`.
 - Missing: `nvcc`, CUDA toolkit headers / `/usr/local/cuda*`, and CUDA runtime
   libraries `libcudart.so.13`, `libcublas.so.13`, `libcublasLt.so.13`.
-  Consequently the pinned ggml CUDA backend build/load (`native/build-cuda`)
-  is **BLOCKED**: the existing artifact cannot load because those runtime
-  libraries are missing and the backend cannot be rebuilt without a toolkit.
+  Consequently at R12.0 submission the pinned ggml CUDA backend build/load
+  (`native/build-cuda`) was **BLOCKED**: the old artifact could not load
+  because those runtime libraries were missing and the backend could not be
+  rebuilt without a toolkit. R12.1.1 later found a pre-existing cached CUDA
+  13.5.37/CMake toolchain and completed the clean build/load/proof (section 7).
   This affects only ggml's CUDA backend (dense/expert/paged kernel execution
   remains deferred); the CUDA **driver API** works without any toolkit and is
   what R12.0 validates.
@@ -355,8 +357,9 @@ helper's asynchronous path.
 - No hidden copies for external registration and no raw pointer exposure in
   the safe API.
 - No upstream pin bump and no new native patch; eight patches remain cleanly
-  replayable. Real ggml CUDA backend rebuild/load remains blocked by missing
-  toolkit/runtime libraries as detailed in section 4.1.
+  replayable at R12.0 time. At R12.1.1 the pinned ggml CUDA backend was cleanly
+  rebuilt and loaded using a pre-existing cached CUDA 13.5.37/CMake 4.5.1
+  toolchain (section 7); no upstream patch changed.
 - Existing R11.9 CPU completion evidence and all earlier evidence directories
   are untouched.
 
@@ -368,6 +371,18 @@ queries via `cuDeviceGetPCIBusId`, explicit R12.0↔ggml device identity
 mapping, truthful resource/ownership non-import facts, `GpuGgmlSession`
 lifecycle and owner-API host-buffer↔F32-tensor bridges. The R12.0 C ABI struct
 layouts and `GPU_RUNTIME_CONTRACT_VERSION = 1` are unchanged. Native ggml CUDA
-build/load/execution proof remains blocked by missing CMake/CUDA toolkit/
-runtime libraries; see
+build/load/execution proof was subsequently completed in R12.1.1 using the
+cached CUDA 13.5.37/CMake 4.5.1 toolchain (see section 7 and
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md)); the original R12.1
+blocker narrative is in
 [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+
+
+## 7. R12.1.1 enablement closure (2026-12-17)
+
+R12.1.1 discovered a pre-existing extracted CUDA 13.5.37 + CMake 4.5.1
+toolchain in the user cache, built the pinned ggml CUDA backend cleanly in an
+isolated checkout, loaded `CUDA0`, and executed native ggml CUDA F32 matmul on
+the RTX 3050 with CPU/GPU parity (`2.4e-7` proof, `3.34e-6` benchmark) and
+zero-leak cleanup. No new native patch or public API change was needed. See
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).

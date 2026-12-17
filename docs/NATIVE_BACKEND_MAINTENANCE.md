@@ -1,6 +1,6 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0/R12.1, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1, 2026-12-17). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -11,7 +11,9 @@ complete CPU combination matrix and evidence, and
 [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) for the R12.0
 provider-neutral GPU/device foundation and
 [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
-for the R12.1 ggml CUDA integration pipeline (both with no new patch).
+for the R12.1 ggml CUDA integration pipeline (both with no new patch); the
+R12.1.1 toolkit enablement and native GPU proof are in
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 ## 1. Pin and source-of-truth layout
 
@@ -180,11 +182,17 @@ explicit contract truthful until then.
 On the 2026-12-17 validation host, real CUDA driver validation passed via
 `cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored`
 (7 tests) and `cargo run --quiet -p forge-core --example
-gpu_foundation_bench --locked`; the pinned ggml CUDA backend build/load
-remains blocked because `nvcc`, CUDA toolkit headers and
-`libcudart.so.13`/`libcublas*.so.13` are absent. See
-[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) and evidence under
-`docs/evidence/R12_0_GPU_FOUNDATION/`.
+gpu_foundation_bench --locked`; the original R12.1 audit lacked toolkit/CMake
+on PATH. R12.1.1 discovered the pre-existing extracted CUDA 13.5.37 + CMake
+4.5.1 cache root, verified runtime smoke, built the pinned tree + eight patches
+cleanly in `/var/tmp/forge-toolchain/native-r1211`, verified artifact SHA-256
+`1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`, loaded
+`CUDA0`+`CPU`, and executed real ggml CUDA F32 matmul with CPU parity and
+zero-leak cleanup. No upstream files changed; no new patch. See
+[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md),
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md) and evidence under
+`docs/evidence/R12_0_GPU_FOUNDATION/` and
+`docs/evidence/R12_1_1_CUDA_ENABLEMENT/`.
 
 ## 4. Reproducing the native build
 
@@ -287,10 +295,12 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 cargo test -p forge-core --test gpu_backend_integration --locked
 # Requires CUDA-enabled native build + runtime libraries + GPU:
-# cargo test -p forge-core --test gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1
-# cargo run --quiet -p forge-core --example cuda_backend_proof --locked
+cargo test -p forge-core --test gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_backend_proof --locked
+cargo run --quiet -p forge-core --example cuda_backend_bench --locked
 sh scripts/setup-native-cuda.sh --inspect
 sh scripts/setup-native-cuda.sh --check
+sh scripts/setup-native-cuda.sh --runtime-smoke
 sh scripts/setup-native-cuda.sh --verify-artifact
 sh scripts/setup-native-cuda.sh --verify-load
 ```

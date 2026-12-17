@@ -31,7 +31,50 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
-## R12.1 CUDA native backend integration (2026-12-17, partially complete)
+## R12.1.1 CUDA toolchain enablement and native GPU execution (2026-12-17)
+
+R12.1.1 completed R12.1 by discovering a pre-existing extracted user-cache
+toolchain (`/home/neon/.cache/ramforge-toolchain/root`: CUDA 13.5.37/nvcc,
+`libcudart.so.13`, `libcublas`/`libcublasLt`, headers, CMake 4.5.1) compatible
+with the installed driver 620.85.02 / CUDA UMD 13.5 and GCC 16.2.1. **No
+packages were installed and no system files changed.** Environment activation
+uses `CUDA_HOME`/`CUDAToolkit_ROOT`/PATH/LD_LIBRARY_PATH as documented in
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
+
+- CUDA Runtime smoke: compiled/run 1 MiB `cudaMalloc`+H2D+D2H+sync verified on
+  RTX 3050, runtime/driver version 13050.
+- Clean isolated native checkout `/var/tmp/forge-toolchain/native-r1211/src`
+  at pin `7fe450e19305b828c199d602c23a8337aaa1f03b` + eight verified patches;
+  clean CUDA build with `GGML_CUDA=ON`, CPU retained, CUDA FA/graphs on, NCCL
+  off, arch `86-real`.
+- Artifact `libggml-cuda.so.0.25.1` SHA-256
+  `1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`; config
+  verified, 1116 exported symbols, all required CUDA exports present, not
+  stale, no missing runtime libs. Dynamic load probe passed: devices `CUDA0`
+  (GPU) and `CPU`.
+- Integration: R12.0 CUDA device PCI `0000:01:00.0` maps to ggml `CUDA0`
+  (`identity_match=PciBusId`); opened backend `CUDA0`, device type `Gpu`,
+  default buffer type `CUDA0`; explicit ownership/non-import contract remains
+  truthful (no external device pointer/stream/event adoption in pinned CUDA).
+- Native ggml CUDA proof: F32 matmul `K=16,M=4,N=8` through ggml CUDA using
+  R12.0 pinned host buffers via safe bridge; CPU reference
+  `max_abs_diff=2.4e-7` (tolerance `1e-4`); R12.0 64 KiB H2D/D2H verified;
+  repeated operations, second session reopen, runtime shutdown and zero-leak
+  cleanup verified. Benchmark `cuda_backend_bench` run: parity
+  `max_abs_diff=3.34e-6`, p50 timings for backend open/sync, R12 alloc/
+  release, 16 MiB H2D/D2H, ggml upload/matmul/download/sync; cleanup zero.
+- Validation: clean CUDA build default suite **501 passed, 0 failed, 49
+  ignored**; CPU-only default suite same **501/0/49**; R12.0 real driver tests
+  7/7; staging ignored 9/9; proof test 1/1 and proof example complete; native
+  pin/eight patches replay verified; fmt/Clippy/rustdoc/docs/fixtures/MSRV 1.88
+  and `scripts/verify.sh` pass.
+- Evidence: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/`; historical R12.1 blocked
+  evidence remains under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`. No new
+  public API/C ABI/native patch; upstream pin unchanged. No dense/expert/
+  paged-KV CUDA streaming or full GPU model inference claimed; R12.2–R12.4
+  remain future work.
+
+## R12.1 CUDA native backend integration (2026-12-17; completed by R12.1.1)
 
 R12.1 adds the real boundary between the R12.0 GPU runtime and the pinned ggml
 backend registry. `forge_core::gpu::backend` provides explicit R12.0↔ggml
@@ -59,7 +102,7 @@ artifact failure, load failure and runtime init failure.
 Validation: CPU-safe `gpu_backend_integration` (3 tests) passes; default suite
 is **501 passed, 0 failed, 49 ignored**; existing R12.0 CPU and real CUDA
 driver tests (7/7) plus staging ignored tests (9/9) remain green; MSRV 1.88
-passes with the isolated toolchain. Real R12.1 native backend execution is
+passes with the isolated toolchain. At the original R12.1 audit, native backend execution was
 **BLOCKED** on this host: CMake, `nvcc`, CUDA toolkit headers and
 `libcudart.so.13`/`libcublas.so.13`/`libcublasLt.so.13` are absent. The
 prebuilt `native/build-cuda` artifact verifies structurally (SHA-256
@@ -70,7 +113,8 @@ artifact verification, load probe, blocked proof JSON) is under
 `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`; details and minimal unlock steps
 are in
 [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
-No dense/expert/paged-KV CUDA kernels or GPU model inference are claimed;
+The blocker above was resolved by R12.1.1 (section preceding). No
+dense/expert/paged-KV CUDA kernels or GPU model inference are claimed;
 R12.2–R12.4 remain future work.
 
 ## R12.0 provider-neutral GPU/device foundation (2026-12-17)
@@ -104,13 +148,14 @@ overhead and measured single-vs-dual stream wall time is under
 `docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json`; full
 details in [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 
-Limitations: the pinned ggml CUDA backend build/load remains **BLOCKED** on
-this host because `nvcc`, CUDA toolkit headers and
-`libcudart.so.13`/`libcublas*.so.13` are absent; the existing
-`native/build-cuda` cannot load and cannot be rebuilt here. R12.0 validates the
-real CUDA **driver API** only and makes no dense/expert/paged-KV CUDA kernel,
-GPU model execution, peer-allocation or unified-memory claim. The upstream pin
-and eight-patch series are unchanged (no new native patch). At R12.0
+Limitations at R12.0 submission: the pinned ggml CUDA backend build/load was
+**BLOCKED** on this host because `nvcc`, CUDA toolkit headers and
+`libcudart.so.13`/`libcublas*.so.13` were not on PATH (resolved in R12.1.1
+using the pre-existing cached CUDA 13.5.37/CMake toolchain). R12.0 itself
+validates the real CUDA **driver API** only and makes no dense/expert/paged-KV
+CUDA kernel, GPU model execution, peer-allocation or unified-memory claim. The
+upstream pin and eight-patch series are unchanged (no new native patch). At
+R12.0
 the local baseline was **498 passed, 0 failed, 48 ignored**; R12.1 re-ran with
 the isolated Rust 1.88 toolchain and passed MSRV 1.88. R11.4/R11.6/R11.7/R11.8/
 R11.9 CPU APIs/evidence are preserved.

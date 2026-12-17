@@ -62,10 +62,10 @@ Guardrails for all future milestones:
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Implemented locally (2026-12-16):** metadata/MSRV 1.88, API_COMPATIBILITY/CHANGELOG policy, contract test; tag/release and publishing deliberately deferred | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Context modularization complete (2026-12-16):** context/{trace,dispatch,staging,expert}.rs; backend-neutral staging abstraction remains FC-5; orphan files removed in FC-0 | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Implemented locally (2026-12-16):** unconditional header/symbol checks, C ABI probe + compile-time layout assertions, expert FFI hardening, MSRV CI; CUDA hardware validation still environment-dependent/non-reproducible | Medium |
-| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **CPU streaming foundation complete for validated scope (R11.3/R11.7/R11.8/R11.9, 2026-12-17):** static + callback-scoped dynamic external experts, dense external direct `MUL_MAT`, external paged-KV including `qwen2moe`, unified observations/lifecycle; all seven combinations + simultaneous all-three deterministic Qwen2MoE fixture validated, real Qwen dense+paged and DeepSeek dense+experts validated (`R11_9_CPU_COMPLETION.md`); R11.6 bridge retained. **R12.0 (2026-12-17):** provider-neutral safe `forge_core::gpu` device execution foundation + `forge-staging` dynamic CUDA driver layer real-GPU validated (`R12_0_GPU_ARCHITECTURE.md`). **R12.1 (2026-12-17, partial):** `forge_core::gpu::backend` explicit R12.0↔ggml device mapping, ownership/non-import contract, owned ggml sessions and safe host-tensor copy bridge; build/load verification pipeline delivered; native ggml CUDA build/proof blocked by missing CMake/toolkit/runtime libs (`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`). CUDA dense/expert/paged-KV kernels, GPU model streaming/KV, generic bufts/overrides, async model scheduling and real all-three (MLA) still open | High |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **CPU streaming foundation complete for validated scope (R11.3/R11.7/R11.8/R11.9, 2026-12-17):** static + callback-scoped dynamic external experts, dense external direct `MUL_MAT`, external paged-KV including `qwen2moe`, unified observations/lifecycle; all seven combinations + simultaneous all-three deterministic Qwen2MoE fixture validated, real Qwen dense+paged and DeepSeek dense+experts validated (`R11_9_CPU_COMPLETION.md`); R11.6 bridge retained. **R12.0 (2026-12-17):** provider-neutral safe `forge_core::gpu` device execution foundation + `forge-staging` dynamic CUDA driver layer real-GPU validated (`R12_0_GPU_ARCHITECTURE.md`). **R12.1/R12.1.1 (2026-12-17):** `forge_core::gpu::backend` explicit R12.0↔ggml device mapping, ownership/non-import contract, owned ggml sessions and safe host-tensor copy bridge; build/load pipeline + runtime-smoke; pre-existing cached CUDA 13.5.37/CMake 4.5.1 toolchain used (no install); clean pinned CUDA build/load and real native ggml CUDA F32 matmul proof with CPU parity (`R12_1_1_CUDA_ENABLEMENT.md`). CUDA dense/expert/paged-KV kernels, GPU model streaming/KV, generic bufts/overrides, async model scheduling and real all-three (MLA) still open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
-| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Partial primitives (R12.0/R12.1, 2026-12-17):** runtime streams/events/fences/leases/observations on real CUDA driver; R12.1 explicit cross-runtime ownership (streams/events not shared) and owned ggml sessions; model-level async compute/copy scheduler, overlap guarantees and cancellation remain missing | High |
-| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **Partial foundation (R12.0/R12.1, 2026-12-17):** provider-neutral safe runtime with dynamic CUDA driver backend; R12.1 ggml device identity mapping/ownership contract/session/host bridge and build-load verification pipeline; no dense/expert/paged-KV kernels, no external CUDA buffer/stream import, no second GPU backend, ggml CUDA build/load and proof blocked by missing CMake/toolkit/runtime libs | High |
+| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Partial primitives (R12.0/R12.1, 2026-12-17):** runtime streams/events/fences/leases/observations on real CUDA driver; R12.1/R12.1.1 explicit cross-runtime ownership (streams/events not shared), owned ggml sessions validated with real CUDA proof and benchmark; model-level async compute/copy scheduler, overlap guarantees and cancellation remain missing | High |
+| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **Partial foundation (R12.0/R12.1/R12.1.1, 2026-12-17):** provider-neutral safe runtime with dynamic CUDA driver backend; R12.1/R12.1.1 ggml device identity mapping/ownership contract/session/host bridge, build-load-runtime-smoke pipeline and real native ggml CUDA F32 matmul proof/benchmark; no dense/expert/paged-KV kernels, no external CUDA buffer/stream import, no second GPU backend | High |
 | FC-9 | Concurrency / thread-safety model | ADVANCED | P3 | FC-3, FC-7 (if needed) | **Process/thread-confined model**; R12.0 runtime alive read/write gate plus native global mutex; no concurrent model/staging redesign | Medium–High |
 | FC-10 | Automated external-oracle / parity regression harness | OPTIONAL / RESEARCH | P4 | FC-6, FC-1 | **Partial/manual evidence** | Medium |
 | FC-11 | Residency/observation research hardening | OPTIONAL / RESEARCH | P4 | FC-7/FC-8 as needed | **Experimental, CPU/pin-specific** | Medium–High |
@@ -305,26 +305,32 @@ host device, CUDA discovery/init, pageable/pinned/device allocations, external
 host registration, device views, streams/events/fences, pinned async/pageable
 sync transfers, leases/bindings, deferred drop and observations. Seven real
 CUDA driver tests and benchmark evidence pass on an RTX 3050 Laptop GPU; the
-upstream pin/eight patches are unchanged and the pinned ggml CUDA backend
-build/load remains blocked by missing toolkit/runtime libraries. This is
-device/runtime foundation progress only: no CUDA dense/expert/paged-KV
-kernels, GPU model streaming or real-model CUDA inference is claimed. See
-`docs/R12_0_GPU_ARCHITECTURE.md` and
+upstream pin/eight patches are unchanged; at R12.0 submission the pinned ggml
+CUDA backend build/load was blocked by missing toolkit/runtime libraries, which
+R12.1/R12.1.1 subsequently resolved via a pre-existing cached toolchain (clean
+build/load and real ggml CUDA F32 matmul proof). This is device/runtime
+foundation progress only: no CUDA dense/expert/paged-KV kernels, GPU model
+streaming or real-model CUDA inference is claimed. See
+`docs/R12_0_GPU_ARCHITECTURE.md`,
+`docs/R12_1_1_CUDA_ENABLEMENT.md` and
 `docs/evidence/R12_0_GPU_FOUNDATION/`.
 
-**R12.1 CUDA native backend integration progress (2026-12-17, partial):**
-`forge_core::gpu::backend` maps R12.0 CUDA devices to ggml CUDA devices by PCI
-bus id, exposes explicit ownership and non-import facts (no external
-device-pointer import, no shared streams/events, owner-API copy required),
-opens owned ggml backend sessions with synchronization/drop semantics and safe
-host-buffer↔F32-tensor bridges. `cuda_backend_check.py` and extended
-`setup-native-cuda.sh` provide separated inspect/check/configure/build/
-verify-artifact/verify-load/clean-build reproducibility stages. CPU-safe tests
-and existing R12.0 hardware tests pass; native ggml CUDA build/load/execution
-proof is blocked by absent CMake, `nvcc`, CUDA headers and CUDA runtime
-libraries, with explicit evidence under
+**R12.1/R12.1.1 CUDA native backend integration progress (2026-12-17,
+complete for R12.1 scope):** `forge_core::gpu::backend` maps R12.0 CUDA
+devices to ggml CUDA devices by PCI bus id, exposes explicit ownership and
+non-import facts (no external device-pointer import, no shared streams/events,
+owner-API copy required), opens owned ggml backend sessions with
+synchronization/drop semantics and safe host-buffer↔F32-tensor bridges.
+`cuda_backend_check.py` and extended `setup-native-cuda.sh` provide separated
+inspect/check/runtime-smoke/configure/build/verify-artifact/verify-load/
+clean-build reproducibility stages. R12.1.1 discovered a pre-existing cached
+CUDA 13.5.37/CMake 4.5.1 toolchain (no installation), cleanly built the pinned
+tree + eight patches, loaded `CUDA0`+`CPU`, and executed native ggml CUDA F32
+matmul on the RTX 3050 with CPU parity (`max_abs_diff=2.4e-7` proof,
+`3.34e-6` benchmark), repeated operations and zero-leak cleanup. Evidence:
+`docs/evidence/R12_1_1_CUDA_ENABLEMENT/`; R12.1 blocker history remains under
 `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`. No upstream patch added; R12.2
-dense/R12.3 expert/R12.4 paged-KV CUDA execution remain future work.
+dense/R12.3 expert/R12.4 paged-KV CUDA streaming execution remain future work.
 
 **Acceptance criteria**
 - `Buffer`/buffer-type/transfer APIs are usable end-to-end with tests on CPU

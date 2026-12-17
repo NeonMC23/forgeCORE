@@ -1,20 +1,56 @@
 # R12.1 CUDA native backend integration
 
-Status: **PARTIALLY COMPLETE** (2026-12-17). Prerequisite-independent build/
-inspection pipeline, native device identity bridge, safe ggml backend session
-and explicit resource/ownership/resource-bridge contracts, CPU-safe tests and
-benchmark/evidence plumbing are implemented and validated. The pinned ggml
-CUDA backend **cannot be rebuilt, loaded, or executed on this host** because
-the CUDA development toolkit, CMake and CUDA runtime libraries are absent.
-No native patch was added, the upstream pin is unchanged, and the eight
-existing patches replay cleanly.
+Status: **COMPLETE via R12.1.1** (2026-12-17; originally submitted as
+PARTIALLY COMPLETE on 2026-12-17). R12.1 delivered the build/inspection
+pipeline, native device identity bridge, safe ggml backend session, explicit
+resource/ownership/resource-bridge contracts, CPU-safe tests and proof
+plumbing. **R12.1.1 completed the remaining enablement and validation:** a
+pre-existing cached CUDA 13.5.37 + CMake 4.5.1 toolchain was discovered outside
+PATH, activated via environment variables (no package installation),
+verified with CUDA Runtime smoke, used for a clean isolated build of the pinned
+tree + eight patches, loaded as ggml CUDA0, and used to execute real native
+ggml CUDA matmul on the RTX 3050 Laptop GPU with CPU/GPU parity and resource
+cleanup. See [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md) and
+`docs/evidence/R12_1_1_CUDA_ENABLEMENT/` for current results; the R12.1
+blocker narrative below is preserved as historical context. No native patch
+was added, the upstream pin is unchanged, and the eight existing patches
+replay cleanly.
+
+## 0. R12.1.1 completion summary (current state)
+
+- Clean isolated checkout: `/var/tmp/forge-toolchain/native-r1211/src` at pin
+  `7fe450e19305b828c199d602c23a8337aaa1f03b` + eight patches (24 files verified).
+- Toolchain: pre-existing `/home/neon/.cache/ramforge-toolchain/root`
+  (`cuda-13.5.0`, `CMake 4.5.1`, CUDA Runtime 13.5 `CUDART_VERSION 13050`,
+  GCC 16.2.1 host compiler); no packages installed or system files changed.
+- CUDA Runtime API smoke: real `cudaMalloc`/1 MiB H2D/D2H/sync verified on RTX
+  3050 (`runtime_version=driver_version=13050`).
+- Clean CUDA build artifact: `libggml-cuda.so.0.25.1` SHA-256
+  `1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`, config
+  `GGML_CUDA=ON`/`GGML_CPU=ON`/`GGML_CPU_REPACK=ON`/CUDA FA+graphs on/NCCL off,
+  arch `86-real`, 1116 exported symbols, all required CUDA exports present,
+  not stale, dynamic load + runtime initialization pass with devices
+  `CUDA0` and `CPU`.
+- Integration mapping: R12.0 CUDA device PCI `0000:01:00.0` → ggml `CUDA0`
+  (`identity_match=PciBusId`); opened backend name `CUDA0`, device type `Gpu`,
+  default buffer type name `CUDA0`.
+- Native execution proof: F32 matmul `K=16, M=4, N=8` through ggml CUDA using
+  R12.0 pinned host buffers via the safe bridge; CPU reference
+  `max_abs_diff=2.4e-7` (tolerance `1e-4`); R12.0 H2D/D2H roundtrip verified;
+  repeated operations, second-session reopen and shutdown verified; owned
+  bytes/inflight operations zero after cleanup.
+- Benchmark evidence: `cuda_backend_benchmark.json` (backend open/sync, R12.0
+  alloc/16 MiB H2D/D2H, ggml upload/matmul/download/sync medians, parity
+  `max_abs_diff=3.34e-6`, zero-leak cleanup).
+- Existing R12.1 blocker narrative in sections 1–6 below refers to the initial
+  audit before the cached toolchain was found.
 
 No dense/expert/paged-KV CUDA kernels or full GPU model inference are claimed.
 This milestone establishes the backend integration boundary and execution
 proof path required by R12.2/R12.3/R12.4; it is not R12.1-complete without the
 toolkit prerequisites below.
 
-## 1. Environment audit (rechecked 2026-12-17)
+## 1. Environment audit (original R12.1 submission; historical — superseded by R12.1.1 section 0)
 
 | Item | Observed |
 |---|---|
@@ -62,7 +98,7 @@ installs packages or changes the pinned checkout. `--expected-sha256` and
 `data clean rebuild -> verify-artifact --json ...` records the artifact hash to
 compare on the next clean rebuild.
 
-### Actual validation of the pipeline on this host
+### Actual validation of the pipeline on the original R12.1 host (historical; see section 0 for R12.1.1 results)
 
 - `scripts/setup-native-cuda.sh --inspect --json docs/evidence/R12_1_CUDA_NATIVE_BACKEND/environment_inspection.json`
   → status `blocked`; missing CMake, `nvcc`, CUDA headers, `libcudart`,
@@ -182,7 +218,7 @@ session drop. The safe bridge copies F32 data only through owner APIs:
 No raw CUDA pointer crosses the safe API; both methods validate session,
 runtime-open state, mapped device and tensor backend/dtype identity.
 
-### 3.4 Native execution proof path (ready, not executable here)
+### 3.4 Native execution proof path (ready; executed in R12.1.1 — see section 0)
 
 `cuda_backend_proof` and the ignored `gpu_backend_cuda_real` test are wired to
 prove all required items when the CUDA backend can load:
@@ -203,9 +239,11 @@ prove all required items when the CUDA backend can load:
    identity match, R12.0 transfer reports, operation shapes, max absolute
    difference, timings, resource contract and cleanup observations.
 
-On this host the example emits blocked JSON and exits `2` because step 2's
-native CUDA backend is not present in the CPU-only ggml build and the prebuilt
-artifact cannot load. **No GPU computation is reported.**
+At the original R12.1 submission the example emitted blocked JSON and exited
+`2` because the CPU-only ggml build had no CUDA backend and the prebuilt
+artifact could not load. In R12.1.1 the same example ran through step 8 and
+emitted `status=complete`, `executed_on_gpu=true` (`max_abs_diff=2.4e-7`);
+see section 0 and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 ## 4. Validation summary
 
@@ -221,9 +259,13 @@ artifact cannot load. **No GPU computation is reported.**
   isolated `/var/tmp/forge-toolchain/rustup` toolchain.
 - Pipeline evidence/commands in section 2; native patch manifest verified, no
   new patch.
-- Blocked: actual pinned ggml CUDA backend build/load and native GPU execution
-  proof due missing toolkit/CMake/runtime libraries. The existing prebuilt
-  `build-cuda` artifact is stale and cannot load; it is not used as proof.
+- R12.1.1 current result: clean pinned ggml CUDA build/load passed (`CUDA0` +
+  CPU), native ggml CUDA F32 matmul proof passed with CPU parity
+  `max_abs_diff=2.4e-7`, R12.0 H2D/D2H verified, repeated operations/session
+  reopen/shutdown/cleanup passed, CUDA build default suite 501/0/49, and
+  benchmark evidence recorded. See section 0 and
+  `docs/evidence/R12_1_1_CUDA_ENABLEMENT/`. The original R12.1 stale prebuilt
+  artifact was not used as proof.
 
 ## 5. Benchmark and observability
 
@@ -234,11 +276,13 @@ artifact cannot load. **No GPU computation is reported.**
   `backend_open`, `r12_alloc_release`, R12.0 H2D/D2H `duration_ns`,
   `ggml_upload_matmul_download`, `ggml_synchronize_wait` and
   `ggml_synchronize_wall`, plus verification/cleanup fields.
-- On this host no native backend execution timing or overlap claim is made;
-  blocked evidence JSON is stored under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
-  Existing R12.0 benchmark evidence is preserved.
+- R12.1.1 ran `cuda_backend_proof` and `cuda_backend_bench` on the real CUDA
+  backend; evidence is under `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` and
+  original R12.1 blocked evidence remains under
+  `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`. Existing R12.0 benchmark evidence
+  is preserved. No overlap claim is made.
 
-## 6. Minimal action to unlock native build and proof
+## 6. Minimal action originally required (superseded by R12.1.1 completion)
 
 With explicit approval to install packages, provide CMake and a CUDA 13.x
 toolkit compatible with driver 620.85.02 / CUDA UMD 13.5:

@@ -338,17 +338,17 @@ and shutdown with pending work. Existing CPU streaming contracts and all eight
 native patches are unchanged; no dense/expert/paged-KV CUDA kernels or
 real-model CUDA execution are claimed.
 
-The pinned ggml CUDA backend build/load remains **BLOCKED** in this
-environment because `nvcc`, CUDA toolkit headers and
-`libcudart.so.13`/`libcublas*.so.13` are absent; the existing
-`native/build-cuda` cannot load and cannot be rebuilt here. The CUDA driver
-API used by R12.0 works without the toolkit. Reproducible benchmark evidence
+At R12.0 submission the pinned ggml CUDA backend build/load was **BLOCKED**
+because `nvcc`, CUDA toolkit headers and `libcudart.so.13`/`libcublas*.so.13`
+were not on PATH; that gap was resolved in R12.1.1 (see the CUDA native backend
+integration section below), while the CUDA driver API used by R12.0 works
+without the toolkit. Reproducible benchmark evidence
 is in
 [`docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json`](docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json),
 with architecture, API, validation results, benchmark table and non-claims in
 [`docs/R12_0_GPU_ARCHITECTURE.md`](docs/R12_0_GPU_ARCHITECTURE.md).
 
-## CUDA native backend integration (R12.1, partially complete)
+## CUDA native backend integration (R12.1, complete via R12.1.1)
 
 R12.1 connects the R12.0 provider-neutral GPU runtime to the pinned ggml
 backend registry and adds a reproducible CUDA backend build/load verification
@@ -370,17 +370,25 @@ limitations are reported explicitly rather than pretending R12.0 buffers are
 consumed by ggml kernels. No new native patch was required; the pinned upstream
 revision and eight-patch series are unchanged.
 
-R12.1 is **PARTIALLY COMPLETE** on this host: `scripts/cuda_backend_check.py`
-and `scripts/setup-native-cuda.sh` (inspect/check/configure/build/verify-
-artifact/verify-load/clean-build) are implemented and validated, but the
-pinned ggml CUDA backend cannot be rebuilt or loaded because CMake, `nvcc`,
-CUDA toolkit headers and `libcudart.so.13`/`libcublas*.so.13` are absent. The
-prebuilt `native/build-cuda` artifact is stale and fails dynamic load on
-`libcudart.so.13`; the proof example emits explicit blocked JSON with
-`executed_on_gpu=false` and exits 2. No native GPU computation is claimed.
-Evidence is under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/` and details are in
+R12.1 is **COMPLETE via R12.1.1**: a pre-existing extracted CUDA 13.5.37
+toolkit (`nvcc`, headers, `libcudart`/`libcublas`/`libcublasLt`) and CMake
+4.5.1 were found in `/home/neon/.cache/ramforge-toolchain/root` (no packages
+installed), verified with a CUDA Runtime smoke program, and activated through
+environment variables. The pinned tree + eight patches were built cleanly in an
+isolated checkout (`/var/tmp/forge-toolchain/native-r1211`), producing
+`libggml-cuda.so.0.25.1` SHA-256
+`1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`, loaded as
+`CUDA0` (alongside CPU), and validated for native execution: F32 matmul on the
+RTX 3050 via ggml CUDA using R12.0 pinned host buffers and the safe bridge
+matched the scalar CPU reference (`max_abs_diff=2.4e-7`, tolerance `1e-4`);
+R12.0 H2D/D2H roundtrip, repeated operations, session reopen, shutdown and
+zero-leak cleanup passed. Benchmark and environment evidence are under
+`docs/evidence/R12_1_1_CUDA_ENABLEMENT/`; details are in
+[`docs/R12_1_1_CUDA_ENABLEMENT.md`](docs/R12_1_1_CUDA_ENABLEMENT.md) and
 [`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
-R12.2/R12.3/R12.4 GPU dense/expert/paged-KV execution remain future work.
+Historical R12.1 blocked evidence remains under
+`docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`. R12.2/R12.3/R12.4 GPU
+dense/expert/paged-KV streaming execution remain future work.
 
 ## Controlled residency validation
 
@@ -431,9 +439,12 @@ and invalidation assumptions.
   layer, real CUDA validation, benchmark evidence, blocked toolkit build and
   non-claims.
 - [`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
-  — R12.1 CUDA native backend integration (partially complete): build/load
+  — R12.1 CUDA native backend integration (complete via R12.1.1): build/load
   pipeline, explicit R12.0↔ggml mapping/ownership contract, safe session/host
-  bridge, blocked native proof and exact toolkit blocker.
+  bridge and execution proof.
+- [`docs/R12_1_1_CUDA_ENABLEMENT.md`](docs/R12_1_1_CUDA_ENABLEMENT.md) — R12.1.1
+  toolchain discovery/verification, clean pinned CUDA build, backend load,
+  real native ggml CUDA GPU execution proof, parity, benchmark and evidence.
 - [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
   modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
   callback resources) and lifecycle.
@@ -448,7 +459,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration groundwork):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -470,17 +481,23 @@ and invalidation assumptions.
   DeepSeek dense+dynamic-experts validation, lifecycle/cancellation hardening;
   real all-three blocked only by absence of a local standard-attention MoE
   model / MLA paged limitation).
-- Implemented (R12.1, prerequisite-independent portion; native proof blocked):
+- Implemented and native-GPU-validated (R12.1 + R12.1.1):
   `forge_core::gpu::backend` explicit R12.0↔ggml device identity mapping via
   PCI bus id, resource ownership/interoperability contract (no external device
   pointer import, no shared streams/events, explicit copy bridge), owned
   `GpuGgmlSession` with synchronization/drop semantics, safe host-buffer↔tensor
   bridges, and `scripts/cuda_backend_check.py`/extended
   `scripts/setup-native-cuda.sh` (inspect/check/build/verify-artifact/
-  verify-load/clean-build + reproducible hash check). Validated on CPU and
-  existing prebuilt artifact; native ggml CUDA build/load/execution remains
-  BLOCKED by missing CMake/CUDA toolkit/runtime libraries, recorded as
-  explicit blocked JSON under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
+  verify-load/runtime-smoke/clean-build + expected-hash check). R12.1.1 found
+  a pre-existing extracted CUDA 13.5.37 + CMake 4.5.1 toolchain in user cache
+  (no installation), verified CUDA Runtime 1 MiB allocation/transfer/sync,
+  built the pinned tree + eight patches cleanly in an isolated checkout,
+  verified the artifact (`libggml-cuda.so.0.25.1` SHA-256 `1a1f6d7b...`),
+  loaded `CUDA0`/CPU, and executed real ggml CUDA F32 matmul on the RTX 3050
+  with CPU reference parity (`max_abs_diff=2.4e-7` proof, `3.34e-6`
+  benchmark), repeated operations, synchronization and zero-leak cleanup.
+  Evidence: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` (plus historical R12.1
+  blocker evidence).
 - Implemented and real CUDA driver-validated (R12.0): provider-neutral
   `forge_core::gpu` foundation plus `forge-staging` dynamic CUDA driver layer
   (`GPU_RUNTIME_CONTRACT_VERSION = 1`): device discovery/init, CPU host device,
@@ -491,8 +508,8 @@ and invalidation assumptions.
   observations and shutdown draining. Real RTX 3050 GPU validation: 7 opt-in
   CUDA driver tests pass; benchmark evidence under
   `docs/evidence/R12_0_GPU_FOUNDATION/`. No dense/expert/paged-KV CUDA
-  execution is claimed; pinned ggml CUDA backend build/load remains BLOCKED by
-  absent toolkit/runtime libraries (`nvcc`, headers, `libcudart.so.13`).
+  execution or full GPU model inference is claimed; the pinned ggml CUDA
+  backend build/load/real F32 compute was subsequently validated in R12.1.1.
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
   observation, scheduler trace and expert-routing observation; R12.0 real
@@ -524,8 +541,10 @@ and invalidation assumptions.
   isolated `/var/tmp/forge-toolchain/rustup` toolchain
   (`RUSTUP_TOOLCHAIN=1.88.0 cargo check --workspace --locked --all-targets`),
   and the default suite includes 3 new CPU-safe backend-integration tests.
-  R12.1 native CUDA backend execution proof remains blocked as described in the
-  R12.1 section above.
+  R12.1.1 passed a clean CUDA-enabled build default suite (same 501/0/49), real
+  R12.0 driver tests 7/7, staging ignored tests 9/9, the native ggml CUDA proof
+  test and example (`executed_on_gpu=true`, `max_abs_diff=2.4e-7`), and
+  benchmark evidence with zero-leak cleanup.
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28
@@ -537,8 +556,9 @@ and invalidation assumptions.
   in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`) and now
   include an MSRV job. Hosted CPU CI (docs/fixtures, CPU native build/lint/tests,
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
-- Remaining deferred work is recorded honestly in the roadmap: R12.0 adds the
-  provider-neutral GPU/device execution foundation, but there is still no
+- Remaining deferred work is recorded honestly in the roadmap: R12.0/R12.1.1
+  add the provider-neutral GPU/device execution foundation and validated ggml
+  CUDA backend compute path, but there is still no
   GPU/VRAM expert or dense streaming tier, no GPU/CUDA paged execution or
   device/quantized KV tier, no CUDA dense/expert/paged kernels, no async
   model-completion/overlap scheduler, and no real-model all-three validation

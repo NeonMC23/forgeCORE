@@ -423,7 +423,7 @@ Required on a dedicated machine/runner:
 - Existing R11.8/R11.9 evidence directories are untouched.
 
 
-## R12.1 CUDA native backend integration verification and evidence
+## R12.1 CUDA native backend integration verification and evidence (historical blocked run; completed in R12.1.1 below)
 
 - New CPU-safe tests: `gpu_backend_integration` (3 tests: truthful CPU/CUDA
   device mapping and explicit non-import resource contract, CPU ggml session
@@ -476,3 +476,89 @@ Required on a dedicated machine/runner:
 - Documentation links/fixtures, fmt, strict Clippy, rustdoc `-D warnings`,
   `sh scripts/verify.sh` pass. MSRV 1.88 check uses the isolated
   `/var/tmp/forge-toolchain/rustup` toolchain and passes.
+
+
+## R12.1.1 CUDA toolchain enablement and native GPU execution verification
+
+R12.1.1 resolved the R12.1 toolkit blocker by discovering a pre-existing
+extracted user-cache toolchain (no package installation) and validating every
+stage separately. It is reported as distinct categories below.
+
+### Environment/toolchain activation
+
+```sh
+CACHE="/home/neon/.cache/ramforge-toolchain/root"
+export CUDA_HOME="$CACHE/opt/cuda" CUDA_PATH="$CACHE/opt/cuda" CUDAToolkit_ROOT="$CACHE/opt/cuda"
+export PATH="$CACHE/usr/bin:$CACHE/opt/cuda/bin:$PATH"
+export LD_LIBRARY_PATH="$CACHE/opt/cuda/lib64:$CACHE/opt/cuda/targets/x86_64-linux/lib:$CACHE/usr/lib:$FRESH/build-cuda/bin:${LD_LIBRARY_PATH:-}"
+export FORGE_LLAMA_DIR="/var/tmp/forge-toolchain/native-r1211"
+export FORGE_LLAMA_BUILD_DIR="build-cuda"
+```
+
+- Toolchain: CUDA 13.5.37 (`nvcc`, headers, `libcudart.so.13`,
+  `libcublas.so.13`, `libcublasLt.so.13`), CMake 4.5.1, GCC 16.2.1 host
+  compiler; driver 620.85.02 / CUDA UMD 13.5, RTX 3050 Laptop GPU.
+- Fresh isolated checkout: `/var/tmp/forge-toolchain/native-r1211/src` at pin
+  `7fe450e19305b828c199d602c23a8337aaa1f03b` with all eight patches applied and
+  verified (24 files, clean replay). Build tree:
+  `/var/tmp/forge-toolchain/native-r1211/build-cuda`.
+
+### Commands and results
+
+```sh
+sh scripts/setup-native-cuda.sh --inspect --json docs/evidence/R12_1_1_CUDA_ENABLEMENT/environment_inspection.json
+sh scripts/setup-native-cuda.sh --check --json docs/evidence/R12_1_1_CUDA_ENABLEMENT/setup_check.json
+sh scripts/setup-native-cuda.sh --runtime-smoke --json docs/evidence/R12_1_1_CUDA_ENABLEMENT/cuda_runtime_smoke.json
+sh scripts/setup-native-cuda.sh --clean-build
+sh scripts/setup-native-cuda.sh --verify-artifact --json docs/evidence/R12_1_1_CUDA_ENABLEMENT/artifact_verification.json   --expected-sha256 1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207
+sh scripts/setup-native-cuda.sh --verify-load --json docs/evidence/R12_1_1_CUDA_ENABLEMENT/backend_load.json
+cargo test -p forge-core --test gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_backend_proof --locked > docs/evidence/R12_1_1_CUDA_ENABLEMENT/native_backend_proof.json
+cargo run --quiet -p forge-core --example cuda_backend_bench --locked > docs/evidence/R12_1_1_CUDA_ENABLEMENT/cuda_backend_benchmark.json
+```
+
+Results by category:
+
+1. **CUDA Runtime API smoke:** compile/run pass; `device_count=1`, RTX 3050
+   Laptop GPU, cc 8.6, `runtime_version=driver_version=13050`, 1 MiB
+   `cudaMalloc`/H2D/D2H/`cudaDeviceSynchronize` verified
+   (`allocation_transfer_sync_ok=true`).
+2. **ggml CUDA build/artifact/load:** clean build passed; artifact
+   `libggml-cuda.so.0.25.1` SHA-256
+   `1a1f6d7bbaf111edccecd11e0481ee0f7dbca9fbd530b9b926a1638c20ee4207`
+   (`GGML_CUDA=ON`, `GGML_CPU=ON`, `GGML_CPU_REPACK=ON`, `GGML_CUDA_FA=ON`,
+   `GGML_CUDA_GRAPHS=ON`, `GGML_CUDA_NCCL=OFF`, arch `86-real`, 1116 exported
+   symbols, all required CUDA exports, no missing runtime libraries, not
+   stale); dynamic load/runtime initialization passed with devices `CUDA0`
+   (GPU) and `CPU`.
+3. **R12.0 real CUDA Driver API tests:** `gpu_foundation_cuda` 7/7 pass
+   (including PCI bus id query); `forge-staging` ignored driver tests 9/9 pass.
+4. **R12.1 CPU-safe backend integration tests:** `gpu_backend_integration` 3/3
+   pass (CPU mapping, explicit non-import contract, CPU session/bridge/shutdown).
+5. **Native ggml CUDA computation:** `gpu_backend_cuda_real` 1/1 pass and
+   `cuda_backend_proof` status `complete`, `executed_on_gpu=true`; mapping
+   `PciBusId` (`0000:01:00.0` → `CUDA0`), backend `CUDA0`, default buffer type
+   `CUDA0`; F32 matmul `K=16,M=4,N=8` vs scalar CPU reference
+   `max_abs_diff=2.4e-7` (tolerance `1e-4`); R12.0 64 KiB async H2D/D2H data
+   verified; repeated operations, second session reopen and shutdown verified;
+   owned bytes/inflight/leases zero.
+6. **Default CPU suites:** CPU-only build `501 passed, 0 failed, 49 ignored`;
+   CUDA-enabled build default suite `501 passed, 0 failed, 49 ignored` (CPU
+   execution remains functional with CUDA build).
+7. **Docs/fixtures/lint/MRSV:** docs links, fixtures, fmt, strict Clippy,
+   rustdoc `-D warnings`, native pin/eight-patch replay, MSRV 1.88 check
+   (`RUSTUP_TOOLCHAIN=1.88.0 cargo check --workspace --locked --all-targets`),
+   and `sh scripts/verify.sh` pass.
+8. **Benchmark evidence:** `cuda_backend_benchmark.json` p50: backend open
+   144,104 ns; idle sync 1,881 ns; R12 alloc/release pair 840,321/287,686 ns;
+   R12 H2D/D2H 16 MiB 5,575,232/5,033,696 ns; ggml upload 44,679 ns; matmul
+   end-to-end 46,035 ns; download 19,195 ns; sync after compute 508 ns; parity
+   `max_abs_diff=3.34e-6`; cleanup zero.
+
+Evidence directory: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` including
+`environment_inspection.json`, `setup_check.json`, `cuda_runtime_smoke.json`,
+`toolchain_and_build_summary.json`, `native_cuda_build.log`,
+`artifact_verification.json`, `backend_load.json`, `native_backend_proof.json`,
+`native_proof_test.log`, `cuda_backend_benchmark.json` and logs. Original
+R12.0/R12.1 evidence is preserved. Details:
+[`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
