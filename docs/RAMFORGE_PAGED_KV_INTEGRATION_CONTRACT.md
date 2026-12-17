@@ -1,6 +1,6 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0/R12.1/R12.2 on 2026-12-17).
+Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0/R12.1/R12.2/R12.3 on 2026-12-17).
 This document defines the paged-KV adapter boundary RAMforge may consume. No
 RAMforge file was modified while producing R11.7/R11.8/R11.9/R12.0/R12.1; RAMforge's
 manager and policies remain RAMforge-owned. R11.8 adds unified resource/state
@@ -33,6 +33,12 @@ placements, generations, leases and deferred-release accounting, but that is
 protocol readiness only. See
 [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
+R12.3 adds external CUDA dynamic-expert streaming (`GpuExpertStreaming` /
+`Context::gpu_expert_*`, patch 0010) on the same shared resource substrate but
+does **not** change this paged-KV contract or add CUDA paged attention, device
+KV blocks, device block tables or any GPU KV execution; R12.4 remains future
+work. See [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md).
 
 ## 1. Ownership split
 

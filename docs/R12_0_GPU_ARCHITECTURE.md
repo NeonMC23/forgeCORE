@@ -403,3 +403,19 @@ device allocation. The shared `forge_core::native_streaming` registry and
 dense storage and transfer path; see
 [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
+
+## 9. R12.3 CUDA dynamic expert streaming update (2026-12-17)
+
+R12.3 reuses the R12.0 runtime allocations, views, streams and keepalive
+guards unchanged and adds patch 0010 for external CUDA routed-expert pointer
+tables/`MUL_MAT_ID` consumption plus model-level external-device placement.
+`GpuExpertStreaming` / `Context::gpu_expert_*` register immutable F32 routed
+expert slices and consume them directly in native ggml CUDA `MUL_MAT_ID`
+(zero staging copy, pointer/table identity verified, RTX 3050 standalone and
+real `tiny-qwen2moe` proof, parity `0` vs normal GPU, lifecycle/zero-leak
+cleanup). R12.3 does not change `GPU_RUNTIME_CONTRACT_VERSION = 1`, R12.0 C ABI
+layouts, R12.2 dense streaming, CPU streaming contracts or add CUDA paged
+KV/attention (R12.4 remains unsupported/not started). See
+[`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).

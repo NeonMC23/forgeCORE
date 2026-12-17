@@ -255,6 +255,42 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```
 
+### R12.3 CUDA dynamic expert streaming and patch 0010 (2026-12-17)
+
+R12.3 reuses the shared `forge_core::native_streaming` registry for externally
+managed CUDA routed experts. Standalone `forge_core::GpuExpertStreaming` and
+model-level `Context::gpu_expert_*` register immutable routed
+`blk.<layer>.*_exps.weight` slices from R12.0 device allocations/views,
+atomically bind/replace selected expert groups, and execute native ggml CUDA
+`MUL_MAT_ID` directly over the external device pointers with zero staging copy
+and native consumption counters. Real RTX 3050 validation covers standalone
+F32 expert slices (parity `4.8e-7`, in-place update/replacement, stale
+generation, deferred release) and the CUDA-offloaded `tiny-qwen2moe` fixture
+(24 external experts; GPU parity `0`, CPU parity `0.000015847385`; in-place
+external overwrite changes logits by `0.04974506`).
+
+Native patch `0010-cuda-external-expert-streaming.patch` adds non-owning
+expert-pointer-table buffer procs
+(`ggml_backend_cuda_buffer_from_expert_ptrs` /
+`ggml_backend_cuda_buffer_get_expert_ptr`), native `MUL_MAT_ID` external
+pointer consumption/counters plus CUDA graph/fusion bypass, and external-device
+placement validation/reporting (`LLAMA_STREAM_PLACEMENT_EXTERNAL_DEVICE`).
+Series is now **10 patches / 26 changed files**; upstream pin unchanged
+`v0.5.0` (`7fe450e19305b828c199d602c23a8337aaa1f03b`). Clean CUDA artifact
+`libggml-cuda.so.0.25.1` SHA-256
+`6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`.
+CUDA paged KV (R12.4) remains unsupported/not started. See
+[`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md),
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+and `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
+
+```sh
+# R12.3 real GPU external expert streaming:
+cargo test -p forge-core --test cuda_expert_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_expert_streaming_proof --locked
+cargo run --quiet -p forge-core --example cuda_expert_streaming_bench --locked
+```
+
 ### R12.2 CUDA dense streaming and patch 0009 (2026-12-17)
 
 R12.2 adds `forge_core::GpuDenseStreaming` and the shared

@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections through 2026-12-17; R12.2 latest)<br>
+**As of:** 2026-10-30 (with later dated sections through 2026-12-17; R12.3 latest)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,73 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## R12.3 CUDA dynamic expert streaming (2026-12-17)
+
+R12.3 builds on the shared `forge_core::native_streaming` substrate and adds
+additive native patch `0010-cuda-external-expert-streaming.patch` (full series
+**10 patches / 26 changed files**; upstream pin unchanged
+`7fe450e19305b828c199d602c23a8337aaa1f03b`). Existing CPU/CUDA contracts and
+C ABI layouts are preserved; new `CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1`
+and `StreamingPlacement::ExternalDevice`.
+
+- **Native patch 0010:** `ggml_backend_cuda_buffer_from_expert_ptrs` /
+  `ggml_backend_cuda_buffer_get_expert_ptr` non-owning per-expert pointer-table
+  buffer (128-byte alignment, up to 1,048,576 experts, null unbound slots, no
+  quant padding writes, standard CUDA buffer type/interface, registry procs);
+  ggml CUDA `MUL_MAT_ID` detects external pointer tables/`expert_data`, forces
+  the synced fallback, consumes exact external slice pointers, atomic-counts
+  consumption, rejects null/out-of-range/misaligned selected slots, and
+  bypasses CUDA graph/fusion fast paths; llama model validates/reports
+  `LLAMA_STREAM_PLACEMENT_EXTERNAL_DEVICE` for GPU-offloaded routed CUDA expert
+  resources.
+- **Standalone API:** `GpuExpertStreaming::{open, register_expert_buffer,
+  bind_expert_group, unbind_expert_group, bound_expert_ids, acquire_read_lease,
+  acquire_operation_lease, mul_mat_id_selected, release_expert_resource,
+  resource_observation, resources, state, synchronize, session, mapping,
+  resource_contract, backend_name, cuda_ordinal, shutdown}` with
+  `GpuExpertBufferDescriptor` and shared `mul_mat_id`; immutable
+  `blk.<layer>.*_exps.weight` slices on device-local CUDA buffers/views, common
+  F32/F16/BF16/quantized descriptor dtypes accepted, F32 hardware-validated.
+  Atomic full-group replacement validates all members/generations and rolls
+  back on failure; leases/operation tokens and deferred release reuse the R12.2
+  registry.
+- **Model-level API:** `Context::{gpu_expert_streaming_open,
+  gpu_expert_register_buffer, gpu_expert_bind_group, gpu_expert_unbind_group,
+  gpu_expert_release_buffer, gpu_expert_resource_observation,
+  gpu_expert_resources, gpu_expert_state, gpu_expert_bound_ids}` attaches
+  external pointers to model routed `tensor->expert_data`; bounded replacement
+  clears omitted native slots; `Context::Drop` unbinds/unregisters/shuts down.
+- **Real RTX 3050 proof:**
+  - Standalone: uploads after registration, pointer/table identity verified,
+    parity `4.8e-7`, update/replacement parity `4.8e-7`, output change
+    `4.10771751`, stale generation rejected, deferred destruction, zero-leak
+    cleanup.
+  - Real model (`tiny-qwen2moe.gguf`, fully CUDA-offloaded): 6 routed tensors /
+    24 external experts; 15 consumed resources / 15 native consumptions; GPU
+    parity `0`, CPU parity `0.000015847385`; overwriting all external expert
+    allocations in place changes logits by `0.04974506` and raises native
+    consumptions to 30 with `copied_bytes=0`; bounded replacement, unbind,
+    release, zero-leak cleanup.
+  - Shared sessions: two sessions share owner allocations via independent
+    read-only views; releasing one session does not invalidate the other;
+    validation/bad-selection errors leave counters unchanged.
+- **Benchmark/evidence:** clean ten-patch artifact SHA-256
+  `6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`;
+  benchmark direct external `MUL_MAT_ID` p50 4,596,836 ns vs contiguous
+  1,398,639 ns, parity cross-check within `0.01` (external vs contiguous `0.0`),
+  zero copy/leak counters (no speedup claim). Evidence under
+  `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
+- **Validation:** CUDA-enabled and CPU full suites **509 passed, 0 failed,
+  54 ignored**; real R12.3 expert tests 3/3, R12.2 dense 2/2, R12.1 proof 1/1,
+  R12.0 driver 7/7, staging ignored 9/9; fmt, strict Clippy, docs/fixtures,
+  rustdoc, MSRV 1.88, native ten-patch replay and clean CUDA build/load passed.
+- **Non-claims:** CUDA paged KV/attention (R12.4) remains **unsupported/not
+  started**; quantized external expert CUDA execution parity, mutable expert
+  resources, async expert completion/cancellation, full arbitrary model GPU
+  inference, raw foreign pointer/stream adoption and RAMforge changes are not
+  claimed. See [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md)
+  and [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## R12.2 CUDA dense streaming and shared native resource architecture (2026-12-17)
 
@@ -67,8 +134,9 @@ contracts, `GPU_RUNTIME_CONTRACT_VERSION = 1`, `STREAMING_CONTRACT_VERSION = 1`,
   `NativeStreamingState`. Supported dense scope is narrow and explicit:
   contiguous rank-2 F32 `blk.<layer>.*.weight`/`output.weight` on a mapped
   R12.0 CUDA device buffer/view, 128-byte aligned, immutable/read-only; no CPU
-  fallback. Quantized/repacked/non-F32/mutable/other ranks/names, CUDA experts
-  and CUDA paged KV return typed unsupported errors.
+  fallback. Quantized/repacked/non-F32/mutable/other ranks/names and (at R12.2
+  time) CUDA experts and CUDA paged KV return typed unsupported errors; R12.3
+  later adds immutable F32 routed CUDA experts (see the R12.3 section above).
 - **Direct RTX 3050 proof:** weights are uploaded to the R12.0 external device
   allocation *after* registration; native ggml CUDA `MUL_MAT` on `CUDA0`
   matches CPU reference (`max_abs_diff=7.2e-7`); in-place update of the same
@@ -91,10 +159,11 @@ contracts, `GPU_RUNTIME_CONTRACT_VERSION = 1`, `STREAMING_CONTRACT_VERSION = 1`,
   0/51**; real R12.2 dense tests 2/2, R12.1 proof 1/1, R12.0 driver 7/7,
   staging ignored 9/9; docs/fixtures/fmt/strict Clippy/rustdoc/MSRV 1.88/native
   replay passed.
-- **Non-claims:** CUDA dynamic experts (R12.3) and CUDA paged KV/attention
-  (R12.4) remain unsupported; no full GPU model streaming/inference,
-  asynchronous dense completion/cancellation, shared streams/events, or raw
-  foreign pointer registration is claimed. Handoff details:
+- **Non-claims (as of R12.2):** CUDA dynamic experts (R12.3, later added
+  above) and CUDA paged KV/attention (R12.4) remained unsupported at that time;
+  no full GPU model streaming/inference, asynchronous dense completion/
+  cancellation, shared streams/events, or raw foreign pointer registration was
+  claimed. Handoff details:
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
   and [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
 

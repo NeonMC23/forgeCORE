@@ -1,6 +1,6 @@
 # Unified native streaming execution (R11.8/R11.9)
 
-Status: **current reference** (R11.8, extended by R11.9/R12.2 on 2026-12-17). Native pin remains
+Status: **current reference** (R11.8, extended by R11.9/R12.2/R12.3 on 2026-12-17). Native pin remains
 `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; all native changes are
 in the ordered patch series plus machine-readable manifest under `patches/`
 (see [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)).
@@ -48,7 +48,8 @@ resources consumed by native inference:
   version 1) with runtime-minted buffers, streams/events/fences, transfers,
   leases and `GpuStreamingBinding` mapping `StreamingResourceKind` into the
   shared binding/observation infrastructure. It does **not** change this CPU
-  streaming contract, does not add CUDA dense/expert/paged-KV kernels, and
+  streaming contract, did not add CUDA dense/expert/paged-KV kernels in
+  R12.0 (R12.2/R12.3 later add external dense/expert consumption), and
   does not claim GPU model streaming; see
   [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 - R12.1 adds the R12.0↔ggml backend integration boundary
@@ -69,10 +70,20 @@ resources consumed by native inference:
   pointer-identity proof, CPU parity, replacement/generation/leases/deferred
   release, observations and zero-leak cleanup on the RTX 3050). Supported CUDA
   dense scope is contiguous rank-2 F32 `blk.N.*.weight`/`output.weight` only;
-  CUDA experts and CUDA paged KV remain unsupported in this milestone. See
+  CUDA experts and CUDA paged KV were unsupported at R12.2 time. See
   [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and the
   matrix in
   [`docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`](evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json).
+- R12.3 adds CUDA dynamic expert streaming on the same shared
+  `forge_core::native_streaming` registry: `GpuExpertStreaming` and
+  model-level `Context::gpu_expert_*` register external immutable F32 routed
+  expert slices, atomically bind/replace selected expert groups and execute
+  native ggml CUDA `MUL_MAT_ID` directly over external pointers (patch 0010),
+  with real RTX 3050 standalone and `tiny-qwen2moe` model proof. This does not
+  change the CPU streaming contract or add CUDA paged KV/attention (R12.4
+  remains unsupported/not started). See
+  [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
+  [`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`](evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json).
 - Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
   `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
   F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),

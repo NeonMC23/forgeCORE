@@ -1,34 +1,44 @@
-# Native Streaming Execution API — RAMforge handoff (R12.2)
+# Native Streaming Execution API — RAMforge handoff (R12.3)
 
-Status: **current handoff for R12.2** (2026-12-17). Read-only for RAMforge;
-no RAMforge file was modified. This document describes exactly what RAMforge
-may consume today, what remains CPU-only, and how to integrate without
+Status: **current handoff for R12.3** (2026-12-17). Read-only for RAMforge; no
+RAMforge file was modified. This document describes exactly what RAMforge may
+consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
 
 ## 1. Verdict and capability boundary
 
 - **Usable immediately for RAMforge-owned CUDA dense-weight registration and
-  direct native consumption:** `forge_core::GpuDenseStreaming` and the shared
-  `NativeStreaming*` observation/lease types, using R12.0 CUDA device buffers/
-  views as the storage supplied by RAMforge. Real native ggml CUDA kernels
-  consume the exact external device pointer (no weight copy) for contiguous
-  rank-2 F32 `blk.<layer>.*.weight`/`output.weight` matrices.
+  direct native consumption:** `forge_core::GpuDenseStreaming` plus shared
+  `NativeStreaming*` types, using R12.0 CUDA device buffers/views as storage.
+  Real native ggml CUDA `MUL_MAT` consumes the exact external device pointer
+  (no weight copy) for contiguous rank-2 F32
+  `blk.<layer>.*.weight`/`output.weight` matrices.
+- **Usable now for RAMforge-owned CUDA routed-expert registration and direct
+  native consumption (R12.3):** standalone `forge_core::GpuExpertStreaming` +
+  `GpuExpertBufferDescriptor`, and model-level `Context::gpu_expert_*` on a
+  CUDA-offloaded model. Real native ggml CUDA `MUL_MAT_ID` consumes externally
+  managed immutable F32 routed-expert slices
+  (`blk.<layer>.*_exps.weight`) directly from external device pointers, with
+  atomic group bind/replace, generation validation, leases, observations,
+  deferred release and zero staging copy.
 - **Usable CPU paths already integrated:** R11.8/R11.9 `Context::streaming_*`
   dense/expert API and R11.7 paged-KV CPU API remain unchanged.
-- **Not usable for GPU yet:** CUDA dynamic experts (R12.3), CUDA paged KV
-  attention (R12.4), full llama-model CUDA streaming/inference, asynchronous
-  dense completion/cancellation tokens, external foreign raw CUDA pointers
-  outside R12.0 allocation/view ownership.
+- **Not usable yet:** CUDA paged KV/attention (R12.4, not started), full
+  llama-model CUDA inference across arbitrary architectures, asynchronous
+  dense/expert completion/cancellation tokens, quantized external expert CUDA
+  parity claims (descriptor dtypes are accepted, F32 is hardware-validated),
+  mutable external expert resources, and foreign raw CUDA pointers outside
+  R12.0 allocation/view ownership.
 - Do **not** declare the complete three-mechanism native API ready for RAMforge
-  until R12.3 and R12.4 each have genuine native CUDA execution evidence and
-  the matrix rows move from `unsupported` to `validated`.
+  until R12.4 CUDA paged KV also has genuine native CUDA execution evidence and
+  its matrix column moves from `unsupported` to `validated`.
 
 ## 2. Which API RAMforge should consume
 
 Dependency direction stays `RAMforge -> forge-core -> forge-sys -> native`.
 Never call `forge-sys` or native FFI directly from RAMforge.
 
-### 2.1 CUDA dense path (available now)
+### 2.1 CUDA dense path (available, R12.2)
 
 Exact public types/methods (also re-exported at crate root):
 
@@ -124,103 +134,244 @@ use forge_core::{
       `GpuRuntime::shutdown()` returns `Busy` while streaming keepalive guards
       are live, by design.
 
-### 2.2 Existing CPU streaming/paged paths
+### 2.2 CUDA dynamic expert path (available, R12.3)
+
+Exact public types/methods (also re-exported at crate root):
+
+```rust
+use forge_core::{
+    GpuRuntime, GpuExpertStreaming, GpuExpertBufferDescriptor,
+    CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
+    NativeStreamingResourceRef, NativeStreamingObservation,
+    NativeStreamingPlacement, NativeStreamingState, NativeStreamingReleaseOutcome,
+    StreamingBindOutcome, StreamingPlacement, StreamingResourceKind,
+    DType, GpuError, Tensor, mul_mat_id,
+};
+```
+
+**Standalone session flow** (`GpuExpertStreaming` — useful for deterministic
+MoE decode, multi-session shared immutable expert storage and RAMforge-owned
+placement control):
+
+1. Open `let mut experts = GpuExpertStreaming::open(&runtime, cuda_device)?;`
+   — validates a mapped CUDA ggml backend/default CUDA buffer type and resolves
+   patch 0010 procs; CPU/unmapped devices fail explicitly (no CPU fallback).
+   `experts.session()` provides the ggml backend for activation/id tensors;
+   `experts.synchronize()` synchronizes the backend.
+2. For each routed expert slice, allocate R12.0 device storage:
+   ```rust
+   let owner = runtime.allocate_device(device, slice_bytes as u64)?;
+   let view = owner.device_view(0, slice_bytes as u64, GpuMemoryAccess::ReadOnly)?;
+   let obs = experts.register_expert_buffer(
+       view,
+       GpuExpertBufferDescriptor::new(
+           resource_id, generation,
+           "blk.0.ffn_gate_exps.weight", // routed tensor name
+           layer, expert, n_expert,
+           DType::F32,
+           [k, m],
+       ),
+   )?;
+   assert!(obs.direct_pointer_binding_verified);
+   assert_eq!(obs.copied_bytes, 0);
+   ```
+   Registration consumes the view into forgeCORE's shared registry, validates
+   name/layer/expert/bounds/device/128-byte alignment/layout and verifies native
+   pointer-table identity. Upload data after registration (or before first
+   execution) through R12.0 owner APIs; keep the owner alive for in-place
+   updates. The raw pointer never leaves forgeCORE.
+3. Atomically bind the selected complete expert group for a tensor:
+   ```rust
+   let refs = [NativeStreamingResourceRef::new(id0, generation0),
+               NativeStreamingResourceRef::new(id2, generation2)];
+   let bind = experts.bind_expert_group("blk.0.ffn_gate_exps.weight", &refs, 0)?;
+   ```
+   `expected_binding_generation` `0` accepts current state; otherwise pass the
+   last returned `binding_generation`. All members must be registered Expert
+   resources of that tensor with unique ids/experts; stale generations fail
+   without changing state. Replacing a group unbinds omitted old experts; native
+   failures roll back Rust/native state. `unbind_expert_group(&refs, gen)`
+   atomically unbinds selected resources.
+4. Execute native `MUL_MAT_ID` over the bound external pointers for selected
+   ids:
+   ```rust
+   let out = experts.mul_mat_id_selected(
+       "blk.0.ffn_gate_exps.weight",
+       &activation,   // contiguous F32 [K, 1, T] or [K] for one token
+       &ids,          // token-major flat ids: T * n_expert_used, per-token unique
+       n_expert_used,
+   )?;
+   // out shape [M, n_expert_used, T], F32
+   ```
+   Every id must be in `0..n_expert`, occur once per token, and be currently
+   bound; otherwise typed `InvalidArgument`/`InvalidState` is returned before
+   native execution and counters stay unchanged. On success selected resources'
+   `consume_count` increments from the shared registry; `copied_bytes` stays 0.
+5. Observe/lease/retire:
+   - `experts.acquire_read_lease(id, generation)?` -> `NativeStreamingLease`
+     (shared readers allowed; keeps payload alive).
+   - `experts.acquire_operation_lease(&[refs...])?` ->
+     `NativeStreamingOperationLease` (in-flight operation token; release while
+     held reports `deferred=true`).
+   - `experts.resource_observation(id, gen)`, `experts.resources()`,
+     `experts.state()`, `experts.bound_expert_ids(tensor_name)` for
+     observations/state.
+   - `experts.release_expert_resource(id, gen)?` removes active resource/binding
+     immediately and defers physical destruction while outputs/leases retain
+     it (`NativeStreamingReleaseOutcome`).
+   - `experts.shutdown()?` synchronizes, requests registry shutdown, clears
+     cached tensors and reports aggregate state. `Drop` does the same
+     best-effort. Release R12.0 owners after views/resources are gone; runtime
+     shutdown returns `Busy` while streaming keepalive guards live.
+
+**Model-level flow** (`Context::gpu_expert_*` — for a real CUDA-offloaded model
+whose routed expert tensors are already on the CUDA backend):
+
+1. Load the model with GPU layers (`GpuLayers::All`) and open a `Context` normally
+   on that GPU model; `Context::gpu_expert_streaming_open(&runtime, device)?`
+   validates `effective_gpu_layers > 0` and CUDA ggml backend/patch 0010 procs.
+2. For each routed tensor from `Model::expert_tensors()` where
+   `kind == ExpertTensorKind::Routed` and dtype/layout is supported, read its
+   real model bytes with `Model::read_tensor_bytes`, allocate R12.0 device
+   buffers/views per expert slice, call
+   `gpu_expert_register_buffer(view, descriptor)?`, then upload the external
+   bytes into the external owner allocation after registration.
+3. Call `gpu_expert_bind_group(tensor_name, &refs, expected_generation)?` to
+   attach the exact external pointers to the model routed tensor's native
+   `expert_data` slots atomically. `gpu_expert_bound_ids`,
+   `gpu_expert_resource_observation`, `gpu_expert_resources` and
+   `gpu_expert_state` read the shared observations/native counters;
+   `gpu_expert_unbind_group` and `gpu_expert_release_buffer` retire resources
+   (release requires unbound). `Context::Drop` unbinds/unregisters/shuts down
+   best-effort.
+4. Run normal `Context::decode`/`logits` on the streaming context. Native ggml
+   CUDA `MUL_MAT_ID` consumes bound external pointers directly and increments
+   native counters only for selected experts. Observed on the committed
+   `tiny-qwen2moe` fixture: 6 routed tensors / 24 external experts, 15 consumed
+   resources / 15 native consumptions, GPU parity `0`, CPU parity
+   `0.000015847385`; overwriting the external allocations in place changes
+   logits by `0.04974506` and raises consumptions to 30, proving no hidden
+   model-weight fallback/copy.
+5. Bounded replacement (`gpu_expert_bind_group` with a subset) clears omitted
+   native slots so excluded resources can be unbound/released. Do not mutate an
+   external allocation while a native operation is in flight; the validated
+   model/standalone paths are eager/synchronous.
+
+**Shared immutable 128-byte-aligned storage across sessions:** RAMforge
+may create two independent read-only R12.0 views of one owner allocation and
+register each view in its own `GpuExpertStreaming` session (unique resource
+ids/generations per session). Releasing one session's resource does not
+invalidate the other session's view or shared bytes; release both before
+dropping the owner. The validated shared-session test covers this.
+
+### 2.3 Existing CPU streaming/paged paths
 
 - Dense/expert host streaming: `Context::streaming_register_*`,
   `streaming_bind_*`, `streaming_unbind_resource`,
   `streaming_unregister_resource`, `StreamingExecution` in expert demand
   callbacks, and `StreamingExpertHandler` (contract version 1).
 - Paged KV CPU: `Context::{paged_kv_configure, paged_kv_register_blocks,
-  paged_kv_unregister_block, paged_kv_set_sequence, paged_kv_remove_sequence,
-  paged_kv_sequence_info}` plus `PagedKvExecutionBlock` and
-  `PagedKvBlockTable` (contract version 1).
-- Do not replace these with `GpuDenseStreaming` for CPU models; use the
-  appropriate placement-specific API and expose capability/placement explicitly
-  in RAMforge policy.
+  paged_kv_unregister_block, paged_kv_set_sequence,
+  paged_kv_remove_sequence, paged_kv_sequence_info}` plus
+  `PagedKvExecutionBlock` and `PagedKvBlockTable` (contract version 1).
+- Do not replace these with `GpuDenseStreaming`/`GpuExpertStreaming` for CPU
+  models; use the appropriate placement-specific API and expose
+  capability/placement explicitly in RAMforge policy.
 
 ## 3. Ownership and lifetime rules
 
 - **R12.0 runtime-owned** (`NativeStreamingOwnership::RuntimeOwned`): a
-  device-local `GpuBuffer` moved into `register_dense_buffer`; R12.0 owns the
-  CUDA allocation, forgeCORE's payload releases it on final drop.
+  device-local `GpuBuffer` moved into registration; R12.0 owns the CUDA
+  allocation, and forgeCORE's payload releases it on final drop.
 - **Registered/borrowed view** (`NativeStreamingOwnership::Registered`): a
-  `GpuBuffer` created with `device_view` (or host registration, though dense
-  requires device-local) is owned as an R12.0 handle while its underlying owner
-  allocation stays alive. R12.0 view reference counting prevents underlying
-  free while the view exists.
-- **Borrowed** (`NativeStreamingOwnership::Borrowed`, enum reserved for future
-  foreign memory contracts): raw arbitrary CUDA pointers are not accepted by the
-  safe public API today; RAMforge must allocate through R12.0 or provide a
-  future explicit safe external-registration contract.
+  `GpuBuffer` created with `device_view` (or host registration, though CUDA
+  streaming requires device-local) is owned as an R12.0 handle while its
+  underlying owner allocation stays alive. R12.0 view reference counting
+  prevents underlying free while the view exists.
+- **Borrowed** (`NativeStreamingOwnership::Borrowed`, reserved): raw arbitrary
+  CUDA pointers are not accepted by the safe public API today; RAMforge must
+  allocate through R12.0 or a future explicit safe external-registration
+  contract.
 - **Backend-owned** (`NativeStreamingOwnership::BackendOwned`): standard ggml
   backend buffers (for example matmul outputs, contiguous tensors) are owned by
   `Tensor`/ggml and never freed by the streaming registry.
-- **ggml wrapper**: patch 0009 creates a non-owning standard CUDA buffer
-  around the external pointer. Freeing the tensor frees only the wrapper
-  context, not the CUDA allocation.
-- **Safe release**: a release request never frees/overwrites memory while GPU
+- **ggml wrappers:** patch 0009 creates a non-owning standard CUDA buffer
+  around the external dense pointer; patch 0010 creates a non-owning CUDA
+  pointer-table/context for external expert slices (and model-level uses native
+  `expert_data` slots). Freeing tensors frees only wrapper metadata, never the
+  external CUDA allocations. No copy is made.
+- **Safe release:** a release request never frees/overwrites memory while GPU
   operations can access it; output tensors retain input resource history and
   operation leases retain resource cores. RAMforge must not mutate an external
   owner allocation while a native operation is in flight or while an exclusive
-  write lease is held; R12.2 dense execution is synchronous/eager, so a
-  completed `matmul_bound` call plus synchronized backend is quiescent.
-- **Runtime shutdown**: explicit `GpuRuntime::shutdown()` is rejected (`Busy`)
-  while any dense resource keepalive is live; dropping the runtime handle is
-  safe because native destruction waits for guards/handles to drain.
-- **Threading**: `GpuDenseStreaming`, tensors and `NativeStreaming*` handles are
-  single-threaded (`!Send + !Sync`); call them on the thread that opened the
-  backend. Concurrent multi-thread calls are not supported in R12.2.
-- **Cancellation**: synchronous dense operations currently cannot be cancelled
+  write lease is held; validated dense/expert execution is eager/synchronous.
+  Expert resources are immutable in the registry; in-place owner uploads are
+  performed only at quiescent boundaries (as in the proof/model tests).
+- **Runtime shutdown:** explicit `GpuRuntime::shutdown()` is rejected (`Busy`)
+  while any streaming resource keepalive is live; dropping the runtime handle
+  is safe because native destruction waits for guards/handles to drain.
+- **Threading:** `GpuDenseStreaming`, `GpuExpertStreaming`, `Context`, tensors
+  and `NativeStreaming*` handles are single-threaded (`!Send + !Sync`); call
+  them on the thread that opened the backend. Concurrent multi-thread calls are
+  not supported.
+- **Cancellation:** synchronous dense/expert operations cannot be cancelled
   mid-kernel (`GpuError::CancellationUnsupported` remains the R12.0 error for
-  cancellation APIs); errors before/after submission clean up leases and do not
-  increment native consumption. Asynchronous dense completion/cancellation is
+  cancellation APIs); validation errors before execution do not increment
+  native consumption. Asynchronous dense/expert completion/cancellation is
   future work.
 
 ## 4. What RAMforge must not duplicate
 
-- Do not create a separate device buffer registry or lifetime/generation
-  scheme; use `NativeStreaming*` observations/leases and `GpuDenseStreaming`.
-- Do not allocate a second long-lived copied weight allocation for the direct
-  path. If RAMforge needs staging, make it an explicit policy choice, measure
-  and account for its bytes/cost; R12.2's direct path reports zero execution
-  staging copy bytes.
+- Do not create a separate device buffer/expert registry or lifetime/generation
+  scheme; use `NativeStreaming*` observations/leases,
+  `GpuDenseStreaming` and `GpuExpertStreaming`/`Context::gpu_expert_*`.
+- Do not allocate a second long-lived copied weight/expert allocation for the
+  direct path. If RAMforge needs staging, make it an explicit policy choice,
+  measure and account for its bytes/cost; R12.2/R12.3 direct paths report zero
+  execution staging copy bytes.
 - Do not call `forge-sys`, dynamic CUDA driver FFI or raw device pointers
   directly, and do not rely on `GpuGgmlSession` to import streams/events (they
   remain independent; `shared_stream=false`, `shared_event_or_fence=false`).
 - RAMforge keeps policy ownership: budgets, placement/eviction/prefetch,
-  scheduling, sequence sharing/COW policy, and deciding when to release host or
-  device resources. forgeCORE owns validation, native lifetime, generations,
-  leases, deferred destruction, observations and safe tensor consumption.
+  scheduling, selected-expert policy, sequence sharing/COW policy, and deciding
+  when to release host or device resources. forgeCORE owns validation, native
+  pointer identity, generations, leases, deferred destruction, observations and
+  safe tensor consumption.
 
 ## 5. Recommended integration sequence for RAMforge
 
-1. Feature-detect via `GpuRuntime::ggml_integration()` and
-   `GpuDenseStreaming::open`; if unavailable, keep CPU streaming path and report
-   the typed unsupported reason. Never substitute CPU compute as CUDA success.
+1. Feature-detect via `GpuRuntime::ggml_integration()`,
+   `GpuDenseStreaming::open` and `GpuExpertStreaming::open`; if unavailable,
+   keep CPU streaming path and report the typed unsupported reason. Never
+   substitute CPU compute as CUDA success.
 2. At model/resource setup time, allocate R12.0 device storage for eligible
-   dense F32 weight matrices (`blk.N.*.weight`, `output.weight`), register each
-   with a nonzero `resource_id`/generation and exact shape/size, and record the
-   observation as the resource handle.
-3. Keep source bytes/owner `GpuBuffer` on the host/owner side if in-place
-   updates are needed; upload weights after registration (or before first
-   execution) and bind at a quiescent boundary. Track returned binding
-   generations and reject stale handles.
+   dense F32 matrices (`blk.N.*.weight`, `output.weight`) and immutable routed
+   F32 expert slices (`blk.N.*_exps.weight`), register each with nonzero
+   `resource_id`/generation and exact shape/size, and record observations.
+   Keep source bytes/owner `GpuBuffer` for in-place updates; upload weights
+   after registration (or before first execution) at a quiescent boundary.
+3. Bind dense resources or complete expert groups with generation checks; track
+   returned binding generations and reject stale handles. For bounded expert
+   residency, bind only the selected group and atomically replace it when the
+   selection changes; all selected ids passed to `mul_mat_id_selected` must be
+   bound.
 4. During decode/operation scheduling, create normal ggml activation tensors on
-   `dense.session().backend()` (or bridge from R12.0 pinned buffers), call
-   `matmul_bound` for bound external weights, and hold output tensors until
-   consumed by downstream ops. Check `consume_count`/`read_count` and
-   `copied_bytes==0` for the executed resources.
-5. Before replacing an external weight, either bind a new resource for the same
-   tensor name (replacement) or unbind the old one; release old resources and
-   drop outputs/leases when safe. Use `NativeStreamingOperationLease` for future
-   async planning; note physical destruction can occur only after all
-   retentions drop (`deferred_releases`/`destroyed_resources`).
-6. On model/context shutdown: synchronize native work, release all resources,
-   drop outputs/leases, check zero live/inflight and zero R12.0 registered/owned
-   bytes, then shut down R12.0 runtime.
-7. For experts and paged KV, keep using the CPU R11.8/R11.9/R11.7 adapters
-   until R12.3/R12.4 provide GPU implementations; report CPU-only capability
-   honestly.
+   the session backend (or bridge from R12.0 pinned buffers), execute
+   `matmul_bound` or `mul_mat_id_selected`/model decode, and hold output
+   tensors until consumed by downstream ops. Check `consume_count` and
+   `copied_bytes==0` for executed resources; model-level native counters are
+   synchronized into observations via `gpu_expert_*` queries.
+5. Before replacing an external weight/expert group, either bind a new group
+   (atomic replacement unbinds omitted members) or unbind old resources; release
+   old resources and drop outputs/leases when safe. Use
+   `NativeStreamingOperationLease` for future async planning; physical
+   destruction occurs only after all retentions drop
+   (`deferred_releases`/`destroyed_resources`).
+6. On model/context shutdown: synchronize native work, release all resources
+   (unbind model groups first), drop outputs/leases, check zero live/inflight
+   and zero R12.0 registered/owned bytes, then shut down R12.0 runtime.
+7. For paged KV, keep using the CPU R11.7/R11.8/R11.9 adapter until R12.4
+   provides GPU paged-KV execution; report CPU-only capability honestly.
 
 ## 6. Acceptance criteria for declaring all three mechanisms integrated
 
@@ -235,19 +386,25 @@ GPU streaming API ready:
    external expert slices; per-expert identity/layer/generation, shared immutable
    resources, selected-expert demand windows, in-flight leases, deferred release,
    consumption counters, cancellation/rollback and numerical parity validated
-   on real GPU (R12.3 required).
+   on real GPU. **R12.3 satisfies this for immutable F32 routed experts on the
+   RTX 3050** (standalone direct/multi-expert tests/proof/benchmark and
+   model-level real tiny-qwen2moe proof; 3/3 real tests). Quantized external
+   expert hardware parity, mutable expert resources and asynchronous
+   completion/cancellation are explicitly not claimed yet; add evidence before
+   using them.
 3. **CUDA paged KV:** external device KV blocks and sequence block tables
    consumed by native CUDA attention (not an internal contiguous cache);
    ownership, prefix sharing/COW, truncation/replacement, read/write leases,
    per-block observations, generation validation, deferred release and parity
-   validated on real GPU (R12.4 required).
-4. Native patch series (including any R12.3/R12.4 extensions) hashes, manifest,
-   fresh-pin replay, clean build and load verification pass; full CPU
-   regressions and real GPU tests pass; capability matrix states are updated
-   only from executed evidence; RAMforge handoff documents exact usable
-   placement and explicit unsupported combinations.
+   validated on real GPU (**R12.4 required; not started/unsupported**).
+4. Native patch series hashes, manifest, fresh-pin replay, clean build and load
+   verification pass; full CPU regressions and real GPU tests pass; capability
+   matrix states are updated only from executed evidence; handoff documents
+   exact usable placement and explicit unsupported combinations.
 
 Current matrix status and evidence:
-`docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`,
-`docs/R12_2_CUDA_DENSE_STREAMING.md`, and
+`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`,
+`docs/R12_3_CUDA_EXPERT_STREAMING.md`, and
+`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
+Historical R12.2 dense evidence:
 `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`.

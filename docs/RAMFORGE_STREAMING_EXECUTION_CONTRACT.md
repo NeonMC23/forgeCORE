@@ -1,6 +1,6 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2 on 2026-12-17). This
+Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2/R12.3 on 2026-12-17). This
 document defines the provider-neutral adapter boundary RAMforge may consume
 for unified CPU native streaming execution. No RAMforge file was modified
 while producing R11.8/R11.9/R12.0/R12.1;
@@ -45,10 +45,27 @@ matrices backed by R12.0 CUDA device allocations/views: registration, binding,
 replacement, generation validation, shared-read leases, operation leases,
 direct native `MUL_MAT` consumption with zero staging copy, consumption
 observations and deferred release are validated on the RTX 3050 with CPU
-parity. CUDA experts (R12.3) and CUDA paged KV (R12.4) remain unsupported; CPU
-R11.8/R11.9 contracts are unchanged. Follow
+parity. At R12.2 time CUDA experts (R12.3) and CUDA paged KV (R12.4) remained
+unsupported; R12.3 later adds external CUDA experts (section 0d) while CUDA
+paged KV remains unsupported. CPU R11.8/R11.9 contracts are unchanged. Follow
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
 and [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
+
+## 0d. R12.3 CUDA dynamic expert streaming note (read-only)
+
+R12.3 adds `forge_core::GpuExpertStreaming` plus model-level
+`Context::gpu_expert_*` for externally managed immutable routed CUDA expert
+slices (`blk.<layer>.*_exps.weight`) on R12.0 device buffers/views, using the
+same shared `native_streaming` resource lifecycle. Selected expert groups are
+atomically bound/replaced with generation validation and consumed directly by
+native ggml CUDA `MUL_MAT_ID` through patch 0010's external expert pointer
+table/`expert_data` fallback; no staging copy or CPU fallback is used. RTX
+3050 validation includes standalone direct consumption and real
+`tiny-qwen2moe` model decode (GPU parity `0`, CPU parity `0.000015847385`,
+in-place external overwrite logit change `0.04974506`). CUDA paged KV/attention
+(R12.4) remains unsupported; CPU R11.8/R11.9 contracts are unchanged. Follow
+[`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Ownership split
 
@@ -81,9 +98,11 @@ and [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
   `device_block_storage = false`.
 - CPU streaming contract version 1 remains CPU-only. Separately, R12.2 adds
   an additive `NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION = 1` CUDA dense path
-  (see `GpuDenseStreaming` and the handoff doc); there is still no GPU expert
-  or paged-KV execution, no asynchronous dense completion/fence API, no device
-  KV tier and no silent CPU fallback that claims CUDA execution.
+  (`GpuDenseStreaming`) and R12.3 adds `GpuExpertStreaming` /
+  `CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1` for external CUDA experts (see
+  the handoff doc); there is still no CUDA paged-KV execution, no asynchronous
+  dense/expert completion/fence API, no device KV tier and no silent CPU
+  fallback that claims CUDA execution.
 - Dense external resources are limited to CPU, host-buffer-backed, contiguous,
   unrepacked (`without_cpu_weight_repacking()`) rank-2 model matrices named
   `blk.N.*.weight` or `output.weight`; `token_embd.weight`/1-D tensors and

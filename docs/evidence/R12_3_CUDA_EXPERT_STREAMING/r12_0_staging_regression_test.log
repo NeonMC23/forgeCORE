@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (target/debug/build/forge-staging/f66d4544e39b6b74/out/forge_staging-f66d4544e39b6b74)
+
+running 9 tests
+test tests::allocation_failure_and_duplicate_release_are_typed ... ok
+engine: "NVIDIA GeForce RTX 3050 Laptop GPU"
+test tests::invalid_arguments_are_typed ... ok
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ok
+test tests::pageable_transfer_is_available_and_measured ... ok
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ok
+smollm_layer pinned bytes=2596608 H2D_med_ns=226239 H2D_p25_ns=225311 H2D_p75_ns=226687 D2H_med_ns=208416 D2H_p95_ns=213760 submit_med_ns=5460 H2D_GBps=11.48 D2H_GBps=12.46
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ok
+smollm_layer pageable bytes=2596608 H2D_med_ns=485247 H2D_p25_ns=366943 H2D_p75_ns=503135 D2H_med_ns=206208 D2H_p95_ns=936160 submit_med_ns=438772 H2D_GBps=5.35 D2H_GBps=12.59
+test batch_submission_starts_and_completes_with_external_pointers ... ok
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ok
+medium pinned bytes=16777216 H2D_med_ns=1439808 H2D_p25_ns=1422240 H2D_p75_ns=1457056 D2H_med_ns=1331904 D2H_p95_ns=1988576 submit_med_ns=6026 H2D_GBps=11.65 D2H_GBps=12.60
+medium pageable bytes=16777216 H2D_med_ns=3135263 H2D_p25_ns=2497760 H2D_p75_ns=3212287 D2H_med_ns=1375072 D2H_p95_ns=2084736 submit_med_ns=3057795 H2D_GBps=5.35 D2H_GBps=12.20
+large pinned bytes=67108864 H2D_med_ns=6281439 H2D_p25_ns=5864992 H2D_p75_ns=6504928 D2H_med_ns=6367968 D2H_p95_ns=6810111 submit_med_ns=19431 H2D_GBps=10.68 D2H_GBps=10.54
+large pageable bytes=67108864 H2D_med_ns=11827936 H2D_p25_ns=11662400 H2D_p75_ns=11922271 D2H_med_ns=5783167 D2H_p95_ns=6165760 submit_med_ns=11763246 H2D_GBps=5.67 D2H_GBps=11.60
+qwen_layer pinned bytes=191889408 H2D_med_ns=18554880 H2D_p25_ns=17502016 H2D_p75_ns=18816703 D2H_med_ns=17535551 D2H_p95_ns=18888223 submit_med_ns=37294 H2D_GBps=10.34 D2H_GBps=10.94
+snapshot_overhead_1000_ns=104521
+test benchmarks::transfer_benchmark_matrix ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1.19s
+
+   Doc-tests forge_staging
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

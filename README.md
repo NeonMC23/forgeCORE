@@ -416,11 +416,61 @@ bytes (no speedup claim). Evidence is under
 [`docs/R12_2_CUDA_DENSE_STREAMING.md`](docs/R12_2_CUDA_DENSE_STREAMING.md) and
 RAMforge integration guidance is in
 [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
-The machine-readable three-domain matrix marks CUDA dense rows evidence-backed,
-CPU rows preserved, and CUDA experts (R12.3) / CUDA paged KV (R12.4)
-unsupported. No CUDA expert kernel, CUDA paged attention, device KV block,
-full GPU model streaming/inference, raw foreign pointer registration or
-asynchronous dense cancellation is claimed.
+The R12.2 machine-readable three-domain matrix marked CUDA dense rows
+evidence-backed, CPU rows preserved, and CUDA experts (R12.3) / CUDA paged KV
+(R12.4) unsupported at that milestone (R12.3 later moves CUDA experts to
+validated; see below). No CUDA paged attention, device KV block, full GPU
+model streaming/inference, raw foreign pointer registration or asynchronous
+dense cancellation is claimed.
+
+## CUDA dynamic expert streaming (R12.3, COMPLETE for scope)
+
+R12.3 extends the shared `forge_core::native_streaming` registry to
+externally managed CUDA routed experts and adds additive native patch
+`0010-cuda-external-expert-streaming.patch` (**10 ordered patches / 26 changed
+files**, upstream pin unchanged). The patch exports non-owning expert pointer
+tables (`ggml_backend_cuda_buffer_from_expert_ptrs` /
+`ggml_backend_cuda_buffer_get_expert_ptr`), teaches ggml CUDA `MUL_MAT_ID` to
+consume external table/`expert_data` pointers through its synced fallback with
+atomic consumption counters (no hidden copy, no CUDA graph/fusion fast path),
+and adds `LLAMA_STREAM_PLACEMENT_EXTERNAL_DEVICE` /
+`LLAMA_STREAM_RESOURCE_FLAG_EXTERNAL_DEVICE` model-level validation/reporting.
+
+Public APIs: standalone `GpuExpertStreaming` +
+`GpuExpertBufferDescriptor` and model-level `Context::gpu_expert_*`
+(`gpu_expert_streaming_open`, `gpu_expert_register_buffer`,
+`gpu_expert_bind_group`, `gpu_expert_unbind_group`,
+`gpu_expert_release_buffer`, observations/resources/state/bound ids);
+`CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1`; shared `mul_mat_id` runtime op;
+`StreamingPlacement::ExternalDevice`. Supported scope is immutable routed
+`blk.<layer>.*_exps.weight` slices on 128-byte-aligned device-local CUDA
+buffers/views (common F32/F16/BF16/quantized descriptor dtypes accepted, F32
+hardware-validated); mutable/foreign/unsupported layouts and CPU fallback are
+typed errors.
+
+Real RTX 3050 validation (`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`):
+standalone direct/external `MUL_MAT_ID` proof (pointer/table identity verified,
+uploads after registration, parity `4.8e-7`, in-place update/replacement,
+stale-generation rejection, deferred release, zero leaks), a real
+CUDA-offloaded `tiny-qwen2moe` model proof (6 routed tensors / 24 external
+experts; 15 consumed resources / 15 native consumptions; GPU parity `0`, CPU
+parity `1.5847385e-5`; overwriting external experts in place changes logits by
+`0.04974506` and raises consumptions to 30), and shared-session/validation/
+bounded-replacement coverage (3/3 real tests). Benchmark: directed external
+`MUL_MAT_ID` p50 4,596,836 ns vs contiguous baseline 1,398,639 ns, parity
+cross-check `3.18861e-3` within `0.01` and external-vs-contiguous `0.0`,
+zero staging copy bytes, zero-leak cleanup (no speedup claim). Clean ten-patch
+CUDA artifact `libggml-cuda.so.0.25.1` SHA-256
+`6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`.
+
+CUDA paged KV/attention (R12.4) remains unsupported/not started; quantized
+external expert hardware execution, mutable experts, async expert
+completion/cancellation, full arbitrary-model GPU inference and raw foreign
+pointer/stream adoption are not claimed. See
+[`docs/R12_3_CUDA_EXPERT_STREAMING.md`](docs/R12_3_CUDA_EXPERT_STREAMING.md),
+[`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md),
+and the capability matrix under
+`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
 
 ## Controlled residency validation
 
@@ -481,6 +531,11 @@ and invalidation assumptions.
   R12.2 shared native streaming resource architecture, patch 0009, CUDA dense
   external device-buffer API, direct-consumption/parity/lifecycle proof,
   benchmark, capability matrix and remaining R12.3/R12.4 requirements.
+- [`docs/R12_3_CUDA_EXPERT_STREAMING.md`](docs/R12_3_CUDA_EXPERT_STREAMING.md) —
+  R12.3 CUDA dynamic expert streaming: patch 0010, external routed-expert
+  registration, atomic group binding/replacement, direct native `MUL_MAT_ID`
+  consumption, standalone/model-level proof, lifecycle/parity/benchmark,
+  capability matrix and R12.4 boundary.
 - [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
   — RAMforge handoff: exact usable public types/methods, ownership/lifetime
   rules, recommended integration sequence and acceptance criteria.
@@ -498,7 +553,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -537,6 +592,18 @@ and invalidation assumptions.
   benchmark), repeated operations, synchronization and zero-leak cleanup.
   Evidence: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` (plus historical R12.1
   blocker evidence).
+- Implemented and real-CUDA-validated (R12.3):
+  `forge_core::gpu::expert` `GpuExpertStreaming` and model-level
+  `Context::gpu_expert_*` using the shared `native_streaming` registry and
+  patch 0010 external expert pointer tables. Direct native CUDA `MUL_MAT_ID`
+  consumption is validated on the RTX 3050 for immutable F32 routed experts,
+  including real `tiny-qwen2moe` model decode (GPU parity `0`, CPU parity
+  `1.5847385e-5`), in-place external overwrite proof, atomic group replacement
+  including bounded model-level replacement, shared immutable owner views
+  across sessions, lease/deferred-release/zero-leak cleanup. Evidence:
+  `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/` and
+  `docs/R12_3_CUDA_EXPERT_STREAMING.md`. CUDA paged KV (R12.4) remains
+  unsupported.
 - Implemented and real-CUDA-validated (R12.2):
   `forge_core::native_streaming` shared resource registry/lifecycle and
   `forge_core::GpuDenseStreaming` external CUDA dense-weight registration,
@@ -548,8 +615,8 @@ and invalidation assumptions.
   clean nine-patch build. RTX 3050 proof/benchmark, 2 real dense tests,
   capability matrix and logs are under
   `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`; supported scope is contiguous
-  rank-2 F32 `blk.N.*.weight`/`output.weight` only. CUDA experts (R12.3) and
-  CUDA paged KV (R12.4) remain unsupported. See
+  rank-2 F32 `blk.N.*.weight`/`output.weight` only. At R12.2 time CUDA experts
+  (R12.3, later added above) and CUDA paged KV (R12.4) remained unsupported. See
   `docs/R12_2_CUDA_DENSE_STREAMING.md` and
   `docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`.
 - Implemented and real CUDA driver-validated (R12.0): provider-neutral
@@ -588,7 +655,7 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Current CPU test result:
-  **506 passed, 0 failed, 51 ignored**; ignored tests are explicit
+  **509 passed, 0 failed, 54 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   R12.0 also ran 7 opt-in real CUDA driver tests and the real benchmark
   (evidence linked above). R12.1 ran the MSRV 1.88 check successfully with the
@@ -602,7 +669,12 @@ and invalidation assumptions.
   and CPU full suites at **506 passed, 0 failed, 51 ignored** on the isolated
   nine-patch tree, real R12.2 dense tests 2/2, R12.1 proof 1/1, R12.0 driver
   7/7, staging ignored 9/9, strict Clippy/fmt/rustdoc/docs/fixtures/MSRV 1.88
-  and native 9-patch replay.
+  and native 9-patch replay. R12.3 passed both CUDA-enabled and CPU full
+  suites at **509 passed, 0 failed, 54 ignored** on the isolated ten-patch
+  tree, real R12.3 expert tests 3/3, R12.1 proof 1/1, R12.2 dense 2/2, R12.0
+  driver 7/7, staging ignored 9/9, strict Clippy/fmt/rustdoc/docs/fixtures/
+  MSRV 1.88, native 10-patch replay, clean CUDA artifact/load (SHA above),
+  standalone proof and benchmark.
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28
@@ -617,8 +689,9 @@ and invalidation assumptions.
 - Remaining deferred work is recorded honestly in the roadmap: R12.0/R12.1.1
   add the provider-neutral GPU/device execution foundation and validated ggml
   CUDA backend compute path, and R12.2 adds external CUDA dense-weight
-  streaming with the shared resource substrate, but there is still no
-  CUDA dynamic-expert execution (R12.3), no CUDA paged KV/attention (R12.4),
+  streaming with the shared resource substrate, and R12.3 adds validated
+  CUDA dynamic-expert streaming (standalone + tiny-qwen2moe model-level), but
+  there is still no CUDA paged KV/attention (R12.4),
   no full GPU model streaming/inference, no async model-completion/overlap
   scheduler/cancellation, and no real-model all-three validation
   (only local real MoE uses MLA rejected by validated paged-KV scope;

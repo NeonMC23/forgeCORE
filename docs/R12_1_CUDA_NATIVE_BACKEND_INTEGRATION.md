@@ -1,5 +1,9 @@
 # R12.1 CUDA native backend integration
 
+> **Historical R12.1 snapshot:** R12.2/R12.3 later add CUDA dense and
+> dynamic-expert streaming; statements about future milestones below describe
+> the R12.1 submission state.
+
 Status: **COMPLETE via R12.1.1** (2026-12-17; originally submitted as
 PARTIALLY COMPLETE on 2026-12-17). R12.1 delivered the build/inspection
 pipeline, native device identity bridge, safe ggml backend session, explicit
@@ -330,7 +334,7 @@ patch may be justified only with a concrete API need and reproducible build.
   streams/leases; CUDA dense kernel consumption; parity/evidence. Current
   R12.1 gives device mapping, session, ownership contract, bridge copies and
   proof scaffolding only.
-- **R12.3 Expert Streaming (future):** requires dynamic expert GPU slice
+- **R12.3 Expert Streaming (implemented later in R12.3):** requires dynamic expert GPU slice
   binding/import contract (not supported by pinned CUDA backend), per-expert
   lifetime streams/leases, mixed dense/expert scheduling and real MoE GPU
   evidence.

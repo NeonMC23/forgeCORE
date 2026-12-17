@@ -1,0 +1,5 @@
+cuda-backend verify-load: status=ok stage=runtime_initialization
+  artifact: /var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1 sha256=6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c missing_libs=[]
+  detail: loaded ggml backend registry with 1 CUDA device(s)
+  probe_stage=runtime_ok error=None
+  backend_devices=[{'index': 0, 'name': 'CUDA0', 'description': 'NVIDIA GeForce RTX 3050 Laptop GPU', 'device_type': 1}, {'index': 1, 'name': 'CPU', 'description': '11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz', 'device_type': 0}]

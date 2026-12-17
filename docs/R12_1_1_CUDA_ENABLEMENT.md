@@ -321,4 +321,4 @@ be compared with `--verify-artifact --expected-sha256 <recorded-hash>`.
 
 R12.1.1 closes R12.1 native backend integration. It does **not** implement
 dense/expert/paged-KV CUDA streaming or full GPU model inference; those remain
-R12.2/R12.3/R12.4.
+R12.2/R12.3/R12.4 (R12.2/R12.3 were subsequently implemented; R12.4 remains future).

@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -165,7 +165,9 @@ lockstep.
   unchanged at R12.0 time (R12.2 later adds patch 0009). The low-level
   `forge_staging::gpu_driver` module is
   `#[doc(hidden)]` internal FFI; callers must use `forge_core::gpu` or
-  `forge_core::staging`. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
+  `forge_core::staging`. R12.2/R12.3 later add external CUDA dense/expert
+  consumption; arbitrary GPU model inference, peer allocations and unified
+  memory remain unclaimed. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 - **CUDA native backend integration (R12.1, complete via R12.1.1 / advanced):**
   `forge_core::gpu::backend` and root exports `GpuGgmlIntegration`,
   `GpuGgmlIntegrationStatus`, `GpuGgmlDeviceMapping`,
@@ -214,11 +216,35 @@ lockstep.
   backend registry proc. Supported dense scope is contiguous rank-2 F32
   `blk.<layer>.*.weight`/`output.weight` on external R12.0 CUDA device
   buffers/views (`direct_pointer_binding_verified=true`, zero staging copy);
-  quantized/repacked/mutable/other layouts, CUDA experts and CUDA paged KV are
-  explicitly unsupported. Public API is single-threaded (`!Send + !Sync`), no
+  quantized/repacked/mutable/other layouts were unsupported, and CUDA experts
+  and CUDA paged KV were explicitly unsupported at R12.2 time (R12.3 later adds
+  immutable F32 routed CUDA experts; CUDA paged KV remains unsupported). Public API is single-threaded (`!Send + !Sync`), no
   raw CUDA pointer escapes, and explicit `GpuRuntime::shutdown()` returns
   `Busy` while a streaming keepalive is live. See
   [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+- **CUDA dynamic expert streaming (R12.3 / advanced):** root `GpuExpertStreaming`,
+  `GpuExpertBufferDescriptor`, `CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1`,
+  `mul_mat_id`, `StreamingPlacement::ExternalDevice` and native flag/placement
+  constants; shared `NativeStreaming*` types reused. Standalone methods:
+  `open`, `register_expert_buffer`, `bind_expert_group`, `unbind_expert_group`,
+  `bound_expert_ids`, `acquire_read_lease`, `acquire_operation_lease`,
+  `mul_mat_id_selected`, `release_expert_resource`, `resource_observation`,
+  `resources`, `state`, `synchronize`, `session`, `mapping`,
+  `resource_contract`, `backend_name`, `cuda_ordinal`, `shutdown`.
+  Model-level `Context::{gpu_expert_streaming_open, gpu_expert_register_buffer,
+  gpu_expert_bind_group, gpu_expert_unbind_group, gpu_expert_release_buffer,
+  gpu_expert_resource_observation, gpu_expert_resources, gpu_expert_state,
+  gpu_expert_bound_ids}` uses the same registry and attaches external pointers
+  to model routed `tensor->expert_data`; `Context::Drop` cleans up. Native
+  patch 0010 adds non-owning external-expert pointer-table buffer procs and
+  ggml CUDA `MUL_MAT_ID` consumption with placement validation. Supported
+  scope: immutable `blk.<layer>.*_exps.weight` slices on 128-byte-aligned
+  device-local CUDA buffers/views (common F32/F16/BF16/quantized descriptor
+  dtypes accepted; F32 hardware-validated). Mutable/foreign/unsupported
+  layouts, CPU fallback, quantized CUDA parity, CUDA paged KV (R12.4), async
+  expert cancellation and full arbitrary-model inference are unsupported. See
+  [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
@@ -344,6 +370,9 @@ when notification/version changes are made.
 
 R12.2 adds shared `native_streaming` unit coverage and opt-in real CUDA dense
 tests for `GpuDenseBufferDescriptor`, `GpuDenseStreaming` and the shared
-`NativeStreaming*` types on top of the preserved R11/R12.x surfaces; the default
-CPU suite remains green and real CUDA dense execution is ignored/opt-in as
-documented in `VERIFICATION.md`.
+`NativeStreaming*` types on top of the preserved R11/R12.x surfaces. R12.3
+adds CPU `mul_mat_id`/CPU-refusal contract tests and opt-in real CUDA expert
+tests (`cuda_expert_streaming_real`, 3 tests) for `GpuExpertStreaming`,
+`GpuExpertBufferDescriptor`, `Context::gpu_expert_*` and the shared
+`NativeStreaming*` types; the default CPU suite remains green and real CUDA
+execution is ignored/opt-in as documented in `VERIFICATION.md`.

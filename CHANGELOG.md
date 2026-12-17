@@ -5,6 +5,67 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R12.3 CUDA dynamic expert streaming (2026-12-17)
+
+### Added
+
+- Additive native patch `0010-cuda-external-expert-streaming.patch` (series
+  **10 patches / 26 changed files**, upstream pin unchanged): non-owning
+  expert-pointer-table CUDA buffer
+  (`ggml_backend_cuda_buffer_from_expert_ptrs`,
+  `ggml_backend_cuda_buffer_get_expert_ptr`, registry proc exposure, no
+  quant-padding writes/views), direct native `MUL_MAT_ID` fallback consumption
+  of external pointer tables and model `expert_data` pointers with atomic
+  consumption counters and CUDA graph/fusion bypass, and
+  `LLAMA_STREAM_PLACEMENT_EXTERNAL_DEVICE` /
+  `LLAMA_STREAM_RESOURCE_FLAG_EXTERNAL_DEVICE` llama-model validation/placement
+  reporting.
+- Standalone public `forge_core::GpuExpertStreaming` +
+  `GpuExpertBufferDescriptor` (`CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1`)
+  and shared `forge_core::mul_mat_id`: external device-local routed-expert
+  slice registration with pointer/table identity verification, atomic
+  `bind_expert_group_replacing`/`unbind_expert_group`, bounded expert ids,
+  shared-read/operation leases, directly consumed native `MUL_MAT_ID`,
+  observations synced from native counters, deferred release, ID reuse and
+  shutdown. Immutable `blk.<layer>.*_exps.weight` slices, 128-byte aligned,
+  common F32/F16/BF16/quantized descriptor dtypes (F32 hardware-validated).
+- Model-level `Context::gpu_expert_{streaming_open, register_buffer,
+  bind_group, unbind_group, release_buffer, resource_observation, resources,
+  state, bound_ids}` on CUDA-offloaded models, using the same `ExpertStore` /
+  `NativeStreamingRegistry` and native `tensor->expert_data` pointers;
+  `StreamingPlacement::ExternalDevice`, native placement/flag constants;
+  bounded replacement clears omitted native slots.
+- Real RTX 3050 proof/tests/examples: `cuda_expert_streaming_real` (3 ignored
+  tests: standalone direct/dynamic/exchange, real `tiny-qwen2moe`
+  model-level 6 tensors/24 experts with GPU parity `0`, CPU parity
+  `1.5847385e-5` and in-place overwrite logit change `0.04974506`, shared
+  session/validation/release), `cuda_expert_streaming_proof` JSON (`status=
+  complete`, parity `4.8e-7`, zero copy bytes), `cuda_expert_streaming_bench`
+  (direct external `MUL_MAT_ID` p50 4,596,836 ns vs contiguous 1,398,639 ns,
+  cross-check parity, zero-leak cleanup, no speedup claim), and CPU contract
+  tests for `mul_mat_id`/CPU refusal.
+- Evidence `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/` and
+  `docs/R12_3_CUDA_EXPERT_STREAMING.md`; clean ten-patch CUDA artifact
+  `libggml-cuda.so.0.25.1` SHA-256
+  `6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`;
+  updated capability matrix (`cuda_experts` -> `validated_for_f32_external_
+  routed_experts`), handoff, API compatibility, native maintenance/NATIVE,
+  project state, verification, streaming/RAMforge contracts, roadmap, README,
+  docs index and changelog.
+
+### Validation
+
+- CUDA-enabled default workspace suite and full CPU `scripts/verify.sh` on
+  isolated ten-patch tree: **509 passed, 0 failed, 54 ignored**; real R12.3
+  expert tests **3/3**; R12.2 dense **2/2**; R12.1 proof **1/1**; R12.0 driver
+  **7/7**; `forge-staging` ignored **9/9**; clean CUDA build/artifact/load
+  passed (`CUDA0`+`CPU`); fmt, strict Clippy, docs/fixtures, rustdoc and MSRV
+  1.88 passed.
+- Non-claims: no CUDA paged KV/attention (R12.4 not started), no quantized
+  external expert CUDA parity claim, no mutable experts, no async
+  completion/cancellation, no full arbitrary-model GPU inference, no CPU
+  fallback/hidden copy, no RAMforge modification.
+
 ## Unreleased — R12.2 CUDA dense streaming and shared native resources (2026-12-17)
 
 ### Added

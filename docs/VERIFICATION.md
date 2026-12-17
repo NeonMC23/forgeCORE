@@ -74,6 +74,7 @@ cargo test -p forge-core --test r11_9_native_cancel --locked
 cargo test -p forge-core --test public_api_contract --locked
 cargo test -p forge-core --test gpu_foundation --locked
 cargo test -p forge-core --test gpu_backend_integration --locked
+cargo test -p forge-core --test native_streaming_cpu_contract --locked
 
 # Opt-in real-model paged-KV validation (requires a local standard-attention
 # GGUF, e.g. Qwen2.5-1.5B). `paged_kv_native_real` validates native external
@@ -563,6 +564,70 @@ Evidence directory: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` including
 R12.0/R12.1 evidence is preserved. Details:
 [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
+
+## R12.3 CUDA dynamic expert streaming verification
+
+R12.3 was validated on a clean ten-patch native checkout at
+`/var/tmp/forge-toolchain/native-r1211` using the pre-existing cached CUDA
+13.5.37/CMake 4.5.1 toolchain (no package installation or system change).
+Artifact `libggml-cuda.so.0.25.1` SHA-256
+`6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`; patch 0010
+SHA-256 `eac158e6c83bc59ed58b49c18afab94f9d2be018bfc9b6ce912398b94806a2a0`;
+upstream pin unchanged `7fe450e19305b828c199d602c23a8337aaa1f03b` (10 patches,
+26 changed files).
+
+Commands (CUDA environment activated as in section R12.1.1):
+
+```sh
+python3 scripts/native_patches.py hash-check
+python3 scripts/native_patches.py verify-series /var/tmp/forge-toolchain/native-r1211/src
+FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 sh scripts/setup-native-cuda.sh --clean-build
+sh scripts/setup-native-cuda.sh --verify-artifact --expected-sha256 6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c
+sh scripts/setup-native-cuda.sh --verify-load
+sh scripts/setup-native-cuda.sh --runtime-smoke
+cargo test -p forge-core --test cuda_expert_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_expert_streaming_proof --locked
+cargo run --quiet -p forge-core --example cuda_expert_streaming_bench --locked
+cargo test --workspace --locked            # CUDA-enabled build
+# CPU-only full verification on isolated ten-patch tree:
+FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 FORGE_LLAMA_BUILD_DIR=build \
+  sh scripts/verify.sh
+```
+
+Results by category:
+
+1. **Native patch replay/clean build/load:** 10 patches apply cleanly to the
+   pinned v0.5.0 commit and reproduce 26 changed files; clean CUDA and CPU
+   builds passed; artifact verification requires/observes both patch 0010
+   exports plus the R12.2 device-pointer export; load probe registered `CUDA0`
+   + `CPU`; runtime smoke passed.
+2. **Real R12.3 CUDA expert tests:** `cuda_expert_streaming_real` **3/3
+   passed** — standalone direct/policy/lifecycle test, real CUDA-offloaded
+   `tiny-qwen2moe` model test (6 tensors / 24 experts, 15/15 native
+   consumption, GPU parity `0`, CPU parity `0.000015847385`, overwrite logit
+   change `0.04974506`, 30 total consumptions, bounded replacement, zero-leak
+   cleanup), and shared-session/validation/release test. R12.2 dense
+   regression **2/2**, R12.1 proof **1/1**, R12.0 driver **7/7**,
+   `forge-staging` ignored **9/9**.
+3. **CUDA-enabled default workspace suite:** **509 passed, 0 failed, 54
+   ignored** (includes new `mul_mat_id`/CPU-refusal contract tests and shared
+   registry coverage; all R11.4–R12.2 tests preserved).
+4. **CPU-only full verification:** `scripts/verify.sh` on the isolated
+   ten-patch tree passed: docs 259 links/0 missing, 28 structural fixtures,
+   fixture SHA manifest, native pin replay, rustfmt, strict Clippy, workspace
+   tests **509 passed, 0 failed, 54 ignored**, and `devices` example. Proof
+   example emits `status=complete`, `executed_on_gpu=true`, pointer/table
+   identity verified, `execution_staging_copy_bytes=0`, parity `4.8e-7`;
+   benchmark emits `status=complete`, parity/cross-check within tolerance,
+   zero staging copy and zero-leak cleanup.
+5. **Additional checks:** `cargo fmt --all -- --check`, strict Clippy,
+   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, and
+   MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` passed.
+
+Evidence: `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/` (`README.md` there lists
+every JSON/log). Capability matrix:
+`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`. R12.4 CUDA
+paged KV remains unsupported/not started.
 
 ## R12.2 CUDA dense streaming and shared resource architecture verification
 
