@@ -5,6 +5,62 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R12.1 CUDA native backend integration groundwork (2026-12-17, partial)
+
+### Added
+
+- Safe `forge_core::gpu::backend` module and root exports:
+  `GpuGgmlIntegration`, `GpuGgmlIntegrationStatus`, `GpuGgmlDeviceMapping`,
+  `GpuGgmlDeviceMappingState`, `GpuGgmlIdentityMatch`, `GpuGgmlBackendCaps`,
+  `GpuGgmlContextModel`, `GpuGgmlResourceContract`, `GpuGgmlSession`,
+  `GpuGgmlSynchronization`; `GpuRuntime::{ggml_integration,
+  open_ggml_backend, device_pci_bus_id}`; `GpuGgmlSession::{mapping,
+  resource_contract, backend, backend_name, backend_device_type, synchronize,
+  upload_tensor_from_host_buffer, download_tensor_to_host_buffer}`.
+- Native Driver API PCI identity query `fgpu_device_pci_bus_id`
+  (`cuDeviceGetPCIBusId`) in `forge-staging`/`forge-core`; raw Rust FFI
+  binding; `forge-sys` binding for `ggml_backend_dev_backend_reg`; no existing
+  C ABI struct layout or contract version changed.
+- Explicit integration contract: PCI/ordinal device mapping; separate
+  R12.0/ggml buffer ownership; `external_device_pointer_import=false`;
+  `buffer_from_host_ptr` limitation exposed; no shared stream/event/fence;
+  owner-API copy bridge only. Pinned ggml CUDA backend cannot accept external
+  device pointer/stream/event, so no new native patch was added.
+- Build/load pipeline: new `scripts/cuda_backend_check.py` and extended
+  `scripts/setup-native-cuda.sh` with separated `--inspect`, `--check`,
+  configure/build, `--verify-artifact` (hash/config/symbols/staleness/ldd),
+  `--verify-load` (isolated dynamic load + registry runtime probe),
+  `--clean-build`, optional JSON output and `--expected-sha256` reproducibility
+  checks.
+- Tests/example: `gpu_backend_integration` (3 CPU-safe tests), ignored
+  `gpu_backend_cuda_real` native CUDA execution proof, `cuda_backend_proof`
+  JSON example with timings/R12.0 roundtrip/CPU-reference parity when unblocked
+  or explicit blocked JSON otherwise.
+- Evidence `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`:
+  `environment_inspection.json`, `existing_artifact_verification.json`,
+  `existing_artifact_load_probe.json`, `native_backend_proof_blocked.json`.
+- Documentation `docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`; updated
+  R12.0/GPU/API/native/maintenance/streaming/paged-KV/RAMforge contract/
+  verification/project-state/roadmap/readme/index docs.
+
+### Validation / limitations (partial)
+
+- Default workspace suite: **501 passed, 0 failed, 49 ignored**; existing R12.0
+  real CUDA driver tests 7/7 and staging ignored tests 9/9 remain green; MSRV
+  1.88 check passes with isolated toolchain; native pin/eight patches unchanged
+  and verified.
+- Existing prebuilt `native/build-cuda` artifact verifies structurally
+  (SHA-256, symbols, config `GGML_CUDA=ON`, CUDA 13.2.51) but is stale relative
+  to current patched source and fails dynamic load:
+  `libcudart.so.13: cannot open shared object file` plus missing
+  `libcublas.so.13`/`libcublasLt.so.13`. The blocked proof records
+  `driver_runtime_only`, `executed_on_gpu=false`.
+- **Blocked:** CMake and CUDA development toolkit (`nvcc`, headers,
+  `libcudart`/`libcublas`/`libcublasLt`) are absent; pinned ggml CUDA backend
+  cannot be rebuilt/loaded and native GPU compute proof (`gpu_backend_cuda_real`
+  / `cuda_backend_proof`) cannot run. No dense/expert/paged-KV CUDA execution
+  or full model GPU inference is claimed. R12.2–R12.4 remain future work.
+
 ## Unreleased — R12.0 provider-neutral GPU/device execution foundation (2026-12-17)
 
 ### Added

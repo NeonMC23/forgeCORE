@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -165,6 +165,28 @@ lockstep.
   unchanged. The low-level `forge_staging::gpu_driver` module is
   `#[doc(hidden)]` internal FFI; callers must use `forge_core::gpu` or
   `forge_core::staging`. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
+- **CUDA native backend integration (R12.1, partially complete / advanced):**
+  `forge_core::gpu::backend` and root exports `GpuGgmlIntegration`,
+  `GpuGgmlIntegrationStatus`, `GpuGgmlDeviceMapping`,
+  `GpuGgmlDeviceMappingState`, `GpuGgmlIdentityMatch`, `GpuGgmlBackendCaps`,
+  `GpuGgmlContextModel`, `GpuGgmlResourceContract`, `GpuGgmlSession`,
+  `GpuGgmlSynchronization`; additions `GpuRuntime::{ggml_integration,
+  open_ggml_backend, device_pci_bus_id}` and `GpuGgmlSession::{mapping,
+  resource_contract, backend, backend_name, backend_device_type, synchronize,
+  upload_tensor_from_host_buffer, download_tensor_to_host_buffer}`. Existing
+  `GpuError` variants and R12.0 contract version are unchanged; missing native
+  CUDA backend returns `GpuError::Unsupported`. Mapping uses PCI bus id or
+  explicit ordinal-name fallback; ownership/interoperability is explicit
+  (`external_device_pointer_import=false`, `shared_stream=false`,
+  `shared_event_or_fence=false`, `cross_runtime_buffer_sharing=false`,
+  copy-between-owners required). `GpuGgmlSession` opens the real ggml backend
+  for a mapped device (including the CPU host mapping) and synchronizes on
+  explicit call/drop; host↔tensor bridge copies F32 bytes only through owner
+  APIs. Native patch series/pin unchanged; `forge-staging` adds
+  `fgpu_device_pci_bus_id` without changing existing struct layouts;
+  `forge-sys` adds internal `ggml_backend_dev_backend_reg` binding. Native CUDA
+  backend build/load/execution proof is blocked by missing CMake/toolkit; see
+  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime

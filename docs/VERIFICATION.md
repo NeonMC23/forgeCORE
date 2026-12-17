@@ -72,6 +72,8 @@ cargo test -p forge-core --test streaming_execution --locked
 cargo test -p forge-core --test r11_9_cpu_completion --locked
 cargo test -p forge-core --test r11_9_native_cancel --locked
 cargo test -p forge-core --test public_api_contract --locked
+cargo test -p forge-core --test gpu_foundation --locked
+cargo test -p forge-core --test gpu_backend_integration --locked
 
 # Opt-in real-model paged-KV validation (requires a local standard-attention
 # GGUF, e.g. Qwen2.5-1.5B). `paged_kv_native_real` validates native external
@@ -414,9 +416,63 @@ Required on a dedicated machine/runner:
   to load missing those libraries. This is a ggml CUDA backend limitation only;
   R12.0 validates the CUDA driver API without a toolkit and does not claim
   dense/expert/paged-KV CUDA kernels or GPU model execution.
-- Local `sh scripts/verify.sh`, strict Clippy, fmt and rustdoc `-D warnings`
-  pass. Local toolchains available were stable 1.100.1 and 1.99.1 (no Rust
-  1.88 toolchain installed), so the MSRV 1.88 command was not re-executed
-  locally; CI retains the MSRV job, and R12.0 adds no post-1.88 language or
-  library feature beyond those already used (MSRV remains 1.88).
+- R12.0 baseline: `sh scripts/verify.sh`, strict Clippy, fmt and rustdoc
+  `-D warnings` passed; at R12.1 the MSRV 1.88 check was re-run successfully
+  with the isolated `/var/tmp/forge-toolchain/rustup` toolchain (see R12.1
+  section below).
 - Existing R11.8/R11.9 evidence directories are untouched.
+
+
+## R12.1 CUDA native backend integration verification and evidence
+
+- New CPU-safe tests: `gpu_backend_integration` (3 tests: truthful CPU/CUDA
+  device mapping and explicit non-import resource contract, CPU ggml session
+  open/synchronize/host-buffer bridge/shutdown behavior, unknown-device and
+  shutdown typed errors). Workspace default result with R12.1:
+  **501 passed, 0 failed, 49 ignored**; all existing R11.4–R11.9 and R12.0
+  CPU-safe suites remain green.
+- Real R12.0 hardware tests remain green: 7/7 `gpu_foundation_cuda` (including
+  the new `device_pci_bus_id` query) and 9/9 ignored `forge-staging` driver
+  tests. R12.0 benchmark evidence under `docs/evidence/R12_0_GPU_FOUNDATION/`
+  is preserved.
+- New ignored real backend proof test (requires CUDA-enabled native build +
+  runtime libraries + GPU): `cargo test -p forge-core --test
+  gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1`.
+  It maps R12.0↔ggml CUDA identity, verifies an R12.0 pinned/device roundtrip,
+  runs deterministic F32 matmul through ggml CUDA using R12.0 pinned host
+  buffers through the safe copy bridge, compares with a scalar CPU reference
+  (`<= 1e-4`), synchronizes and asserts cleanup. **Not run on this host**:
+  blocked by missing CUDA toolkit/CMake; see below.
+- Separated CUDA backend pipeline commands and actual results on 2026-12-17:
+
+  ```sh
+  sh scripts/setup-native-cuda.sh --inspect --json docs/evidence/R12_1_CUDA_NATIVE_BACKEND/environment_inspection.json
+  sh scripts/setup-native-cuda.sh --check
+  sh scripts/setup-native-cuda.sh --verify-artifact --json docs/evidence/R12_1_CUDA_NATIVE_BACKEND/existing_artifact_verification.json
+  sh scripts/setup-native-cuda.sh --verify-load --json docs/evidence/R12_1_CUDA_NATIVE_BACKEND/existing_artifact_load_probe.json
+  cargo run --quiet -p forge-core --example cuda_backend_proof --locked > docs/evidence/R12_1_CUDA_NATIVE_BACKEND/native_backend_proof_blocked.json
+  ```
+
+  Observed: inspect exit 0 with status `blocked` listing missing CMake, `nvcc`,
+  CUDA headers, `libcudart`/`libcublas`/`libcublasLt`; DRIVER API works (13.5,
+  1 GPU RTX 3050 Laptop GPU, driver 620.85.02); `--check` exits non-zero;
+  `--verify-artifact` exit 0 (prebuilt artifact SHA-256
+  `2145d762fb7be3b0cbc8b021ce48cefebfdab332be1d8da5bb1444024b227a8a`, symbols
+  present, `GGML_CUDA=ON`, CUDA compiler 13.2.51, but stale vs current patched
+  source and missing runtime libraries); `--verify-load` exit 4 with
+  `libcudart.so.13: cannot open shared object file`;
+  `cuda_backend_proof` exit 2 with structured blocked JSON
+  (`driver_runtime_only`, `executed_on_gpu=false`).
+- `--clean-build` removes only an external build directory inside
+  `FORGE_LLAMA_DIR` after safety validation, and `--expected-sha256` enables
+  clean-rebuild artifact hash comparison. Not runnable here without toolkit.
+- Native pin/eight-patch replay remains unchanged and verified by
+  `sh scripts/verify-native-pin.sh`; no new upstream patch added.
+- **Blocked:** pinned ggml CUDA backend rebuild/load and native GPU execution
+  proof require CMake and a CUDA development toolkit (`nvcc`, headers,
+  `libcudart.so.13`/`libcublas.so.13`/`libcublasLt.so.13`). See
+  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+  for the minimal unlock procedure.
+- Documentation links/fixtures, fmt, strict Clippy, rustdoc `-D warnings`,
+  `sh scripts/verify.sh` pass. MSRV 1.88 check uses the isolated
+  `/var/tmp/forge-toolchain/rustup` toolchain and passes.

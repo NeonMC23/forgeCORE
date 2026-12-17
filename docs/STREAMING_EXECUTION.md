@@ -51,6 +51,14 @@ resources consumed by native inference:
   streaming contract, does not add CUDA dense/expert/paged-KV kernels, and
   does not claim GPU model streaming; see
   [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
+- R12.1 adds the R12.0↔ggml backend integration boundary
+  (`forge_core::gpu::backend`): PCI/ordinal device mapping, explicit
+  buffer/stream/event ownership and non-import contract, owned ggml backend
+  sessions and owner-API host-buffer↔F32-tensor bridges. It does not change
+  this CPU streaming contract and does not claim CUDA dense/expert/paged-KV
+  execution; native ggml CUDA build/load remains blocked by missing toolkit/
+  CMake/runtime libraries. See
+  [`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
 - Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
   `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
   F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),

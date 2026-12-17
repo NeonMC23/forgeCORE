@@ -31,6 +31,48 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
+## R12.1 CUDA native backend integration (2026-12-17, partially complete)
+
+R12.1 adds the real boundary between the R12.0 GPU runtime and the pinned ggml
+backend registry. `forge_core::gpu::backend` provides explicit R12.0↔ggml
+device identity mapping by canonical PCI bus id (new `fgpu_device_pci_bus_id`
+Driver API query; ordinal/name fallback only when ggml reports no PCI id),
+overall `GpuGgmlIntegrationStatus` (`NativeCudaAvailable`/`DriverRuntimeOnly`/
+`NoCudaDeviceAvailable`/`DeviceMappingMismatch`), and an explicit
+`GpuGgmlResourceContract`: R12.0 and ggml own separate buffers; pinned CUDA has
+no external device-pointer import and `buffer_from_host_ptr=false`; streams and
+events/fences are not shared; cross-runtime data movement requires owner-API
+copy. `GpuRuntime::open_ggml_backend` opens an owned ggml backend session for a
+mapped device (CPU mapping works on CPU-only builds; unmapped CUDA returns typed
+`Unsupported`), `synchronize` checks runtime-open state and measures wait, Drop
+synchronizes before free, and safe F32 host-buffer↔tensor bridge methods move
+bytes only through R12.0 and ggml owner APIs without exposing raw pointers.
+No new upstream patch was needed; pin/eight patches/24 files are unchanged.
+
+A reproducible build/load pipeline is delivered in `scripts/cuda_backend_check.py`
+and extended `scripts/setup-native-cuda.sh`: `--inspect`, `--check`,
+configure/build, `--verify-artifact` (hash/config/symbols/staleness/ldd),
+`--verify-load` (isolated dynamic load + runtime device probe), `--clean-build`
+and `--expected-sha256`, with separated exit codes for missing prerequisites,
+artifact failure, load failure and runtime init failure.
+
+Validation: CPU-safe `gpu_backend_integration` (3 tests) passes; default suite
+is **501 passed, 0 failed, 49 ignored**; existing R12.0 CPU and real CUDA
+driver tests (7/7) plus staging ignored tests (9/9) remain green; MSRV 1.88
+passes with the isolated toolchain. Real R12.1 native backend execution is
+**BLOCKED** on this host: CMake, `nvcc`, CUDA toolkit headers and
+`libcudart.so.13`/`libcublas.so.13`/`libcublasLt.so.13` are absent. The
+prebuilt `native/build-cuda` artifact verifies structurally (SHA-256
+`2145d762fb7be3b0cbc8b021ce48cefebfdab332be1d8da5bb1444024b227a8a`, symbols
+present, `GGML_CUDA=ON`, CUDA 13.2.51) but is stale vs current patched source
+and fails load on `libcudart.so.13`. Evidence (environment inspection,
+artifact verification, load probe, blocked proof JSON) is under
+`docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`; details and minimal unlock steps
+are in
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+No dense/expert/paged-KV CUDA kernels or GPU model inference are claimed;
+R12.2–R12.4 remain future work.
+
 ## R12.0 provider-neutral GPU/device foundation (2026-12-17)
 
 `forge_core::gpu` (contract version 1) adds a safe, provider-neutral device
@@ -68,11 +110,10 @@ this host because `nvcc`, CUDA toolkit headers and
 `native/build-cuda` cannot load and cannot be rebuilt here. R12.0 validates the
 real CUDA **driver API** only and makes no dense/expert/paged-KV CUDA kernel,
 GPU model execution, peer-allocation or unified-memory claim. The upstream pin
-and eight-patch series are unchanged (no new native patch). Full default
-workspace suite: **498 passed, 0 failed, 48 ignored**; local toolchain had no
-Rust 1.88 toolchain installed for a local MSRV re-run (CI retains MSRV 1.88
-and R12.0 introduces no post-1.88 feature). R11.4/R11.6/R11.7/R11.8/R11.9 CPU
-APIs/evidence are preserved.
+and eight-patch series are unchanged (no new native patch). At R12.0
+the local baseline was **498 passed, 0 failed, 48 ignored**; R12.1 re-ran with
+the isolated Rust 1.88 toolchain and passed MSRV 1.88. R11.4/R11.6/R11.7/R11.8/
+R11.9 CPU APIs/evidence are preserved.
 
 ## Real GPU validation (2026-12-01)
 

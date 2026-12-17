@@ -1,8 +1,8 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0 on 2026-12-17).
+Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0/R12.1 on 2026-12-17).
 This document defines the paged-KV adapter boundary RAMforge may consume. No
-RAMforge file was modified while producing R11.7/R11.8/R11.9; RAMforge's
+RAMforge file was modified while producing R11.7/R11.8/R11.9/R12.0/R12.1; RAMforge's
 manager and policies remain RAMforge-owned. R11.8 adds unified resource/state
 observations over the same R11.7 blocks and R11.9 extends validated
 architecture eligibility to standard-attention Qwen2MoE (patch 0008); see
@@ -15,6 +15,13 @@ runtime-minted device buffers, streams/events/fences, transfers and bindings.
 It leaves this paged-KV contract and R11.7/R11.9 CPU paged execution
 unchanged and does not add CUDA paged attention, device KV blocks or a device
 paged-KV adapter. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
+
+R12.1 adds the `forge_core::gpu::backend` integration boundary mapping R12.0
+devices to ggml registry devices, opening owned ggml backend sessions and
+stating explicit buffer/stream/event non-import limitations; no CUDA paged
+attention or device KV execution is added, and native ggml CUDA build/load
+remains blocked on missing CMake/toolkit/runtime libraries. See
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
 
 ## 1. Ownership split
 

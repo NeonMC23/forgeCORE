@@ -253,6 +253,38 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```
 
+### R12.1 CUDA backend build/load pipeline and integration status (2026-12-17)
+
+R12.1 adds `scripts/cuda_backend_check.py` and extends
+`scripts/setup-native-cuda.sh` with separated environment inspection, preflight
+(`--check`), configure/build, artifact verification
+(`--verify-artifact`), dynamic load/runtime probe (`--verify-load`) and safe
+`--clean-build`, plus JSON output and `--expected-sha256` for reproducibility
+comparisons. The pipeline reports stages independently: missing prerequisite
+(Python exit 2), artifact discovery/config/symbol failure (3), dynamic load
+failure (4), runtime initialization failure (5). It never installs packages or
+modifies the pinned checkout.
+
+`forge_core::gpu::backend` maps R12.0 devices to ggml registry devices by PCI
+bus id/ordinal and opens an owned ggml backend session for a mapped device. The
+pinned ggml CUDA backend does not support external device-pointer buffer import
+or adopting R12.0 streams/events; the safe API exposes these limits explicitly
+and bridges data only by owner-API copies. No upstream patch was needed. On the
+validation host CMake, `nvcc`, CUDA headers and
+`libcudart`/`libcublas`/`libcublasLt` are absent; the prebuilt `build-cuda`
+artifact is stale and fails load on `libcudart.so.13`. Native ggml CUDA
+execution proof is therefore blocked, while driver API R12.0 validation
+remains green. See
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+and evidence under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
+
+```sh
+sh scripts/setup-native-cuda.sh --inspect --json /tmp/cuda-inspect.json
+sh scripts/setup-native-cuda.sh --check
+sh scripts/setup-native-cuda.sh --verify-artifact --json /tmp/cuda-artifact.json
+sh scripts/setup-native-cuda.sh --verify-load --json /tmp/cuda-load.json
+```
+
 ### Memory breakdown bridge
 
 The pinned native context already computes model, KV/context, and compute byte

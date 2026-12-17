@@ -348,7 +348,40 @@ is in
 with architecture, API, validation results, benchmark table and non-claims in
 [`docs/R12_0_GPU_ARCHITECTURE.md`](docs/R12_0_GPU_ARCHITECTURE.md).
 
-## Controlled residency validation
+## CUDA native backend integration (R12.1, partially complete)
+
+R12.1 connects the R12.0 provider-neutral GPU runtime to the pinned ggml
+backend registry and adds a reproducible CUDA backend build/load verification
+pipeline. It adds `forge_core::gpu::backend`: explicit R12.0↔ggml device
+identity mapping (new driver `cuDeviceGetPCIBusId` fact), `GpuGgmlIntegration`
+status (`NativeCudaAvailable` / `DriverRuntimeOnly` /
+`NoCudaDeviceAvailable` / `DeviceMappingMismatch`), explicit resource/ownership
+contract (`external_device_pointer_import=false`, `shared_stream=false`,
+`shared_event_or_fence=false`, `cross_runtime_buffer_sharing=false`, separate
+owner buffers, explicit copy requirement), owned `GpuGgmlSession` with
+synchronize-on-drop, and safe owner-API host-buffer↔ggml-tensor bridges (no raw
+pointers). It also adds `gpu_backend_integration` (3 CPU-safe tests), ignored
+`gpu_backend_cuda_real` execution proof and the `cuda_backend_proof` JSON
+example.
+
+The pinned ggml CUDA backend has no external device-pointer buffer import or
+shared-stream/event adoption API (`buffer_from_host_ptr = false`), so those
+limitations are reported explicitly rather than pretending R12.0 buffers are
+consumed by ggml kernels. No new native patch was required; the pinned upstream
+revision and eight-patch series are unchanged.
+
+R12.1 is **PARTIALLY COMPLETE** on this host: `scripts/cuda_backend_check.py`
+and `scripts/setup-native-cuda.sh` (inspect/check/configure/build/verify-
+artifact/verify-load/clean-build) are implemented and validated, but the
+pinned ggml CUDA backend cannot be rebuilt or loaded because CMake, `nvcc`,
+CUDA toolkit headers and `libcudart.so.13`/`libcublas*.so.13` are absent. The
+prebuilt `native/build-cuda` artifact is stale and fails dynamic load on
+`libcudart.so.13`; the proof example emits explicit blocked JSON with
+`executed_on_gpu=false` and exits 2. No native GPU computation is claimed.
+Evidence is under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/` and details are in
+[`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
+R12.2/R12.3/R12.4 GPU dense/expert/paged-KV execution remain future work.
+
 ## Controlled residency validation
 
 `forge_core::residency_experiment` provides an isolated Linux validation
@@ -397,6 +430,10 @@ and invalidation assumptions.
   provider-neutral GPU/device execution foundation, safe API, native driver
   layer, real CUDA validation, benchmark evidence, blocked toolkit build and
   non-claims.
+- [`docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](docs/R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+  — R12.1 CUDA native backend integration (partially complete): build/load
+  pipeline, explicit R12.0↔ggml mapping/ownership contract, safe session/host
+  bridge, blocked native proof and exact toolkit blocker.
 - [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
   modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
   callback resources) and lifecycle.
@@ -411,7 +448,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration groundwork):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -433,6 +470,17 @@ and invalidation assumptions.
   DeepSeek dense+dynamic-experts validation, lifecycle/cancellation hardening;
   real all-three blocked only by absence of a local standard-attention MoE
   model / MLA paged limitation).
+- Implemented (R12.1, prerequisite-independent portion; native proof blocked):
+  `forge_core::gpu::backend` explicit R12.0↔ggml device identity mapping via
+  PCI bus id, resource ownership/interoperability contract (no external device
+  pointer import, no shared streams/events, explicit copy bridge), owned
+  `GpuGgmlSession` with synchronization/drop semantics, safe host-buffer↔tensor
+  bridges, and `scripts/cuda_backend_check.py`/extended
+  `scripts/setup-native-cuda.sh` (inspect/check/build/verify-artifact/
+  verify-load/clean-build + reproducible hash check). Validated on CPU and
+  existing prebuilt artifact; native ggml CUDA build/load/execution remains
+  BLOCKED by missing CMake/CUDA toolkit/runtime libraries, recorded as
+  explicit blocked JSON under `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`.
 - Implemented and real CUDA driver-validated (R12.0): provider-neutral
   `forge_core::gpu` foundation plus `forge-staging` dynamic CUDA driver layer
   (`GPU_RUNTIME_CONTRACT_VERSION = 1`): device discovery/init, CPU host device,
@@ -469,13 +517,15 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **498 passed, 0 failed, 48 ignored**; ignored tests are explicit
+  **501 passed, 0 failed, 49 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   R12.0 also ran 7 opt-in real CUDA driver tests and the real benchmark
-  (evidence linked above). The local environment has no Rust 1.88 toolchain
-  (stable 1.100 / 1.99.1 only), so the MSRV 1.88 command was not re-executed
-  locally; CI retains the MSRV job and R12.0 adds no post-1.88 language or
-  library feature (`offset_of!`/`let-else`/stable APIs already used).
+  (evidence linked above). R12.1 ran the MSRV 1.88 check successfully with the
+  isolated `/var/tmp/forge-toolchain/rustup` toolchain
+  (`RUSTUP_TOOLCHAIN=1.88.0 cargo check --workspace --locked --all-targets`),
+  and the default suite includes 3 new CPU-safe backend-integration tests.
+  R12.1 native CUDA backend execution proof remains blocked as described in the
+  R12.1 section above.
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28

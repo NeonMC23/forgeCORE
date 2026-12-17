@@ -1,6 +1,6 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0/R12.1, 2026-12-17). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -9,7 +9,9 @@ procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
 contract, [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) for the
 complete CPU combination matrix and evidence, and
 [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) for the R12.0
-provider-neutral GPU/device foundation (no new patch).
+provider-neutral GPU/device foundation and
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md)
+for the R12.1 ggml CUDA integration pipeline (both with no new patch).
 
 ## 1. Pin and source-of-truth layout
 
@@ -161,6 +163,20 @@ The foundation provides discovery/init, CPU virtual host device,
 pageable/pinned/device allocations, external host registration, device views,
 streams/events/fences, transfers, leases/bindings, deferred drop, observations
 and safe shutdown. It does not add dense/expert/paged-KV CUDA kernels.
+For R12.1, no upstream file change was necessary or made: the pinned CUDA
+backend is integrated through its public ggml backend registry/device APIs and
+the existing `forge-staging` driver layer. The safe `forge_core::gpu::backend`
+module maps R12.0 PCI/ordinal device identity to ggml CUDA device ids, exposes
+explicit ownership/non-import facts (pinned CUDA has
+`buffer_from_host_ptr=false`, no external device-pointer import, no shared
+stream/event API), opens owned ggml backend sessions, and bridges host buffers
+via owner-API copies. Build/load verification now runs through
+`scripts/cuda_backend_check.py` and `scripts/setup-native-cuda.sh`
+(`--inspect`, `--check`, `--verify-artifact`, `--verify-load`,
+`--clean-build`, `--expected-sha256`). If future milestones (R12.2–R12.4) need
+external CUDA buffer/stream/event adoption, add a focused new ordered patch
+with manifest hashes and clean-replay verification per sections 5–7; keep the
+explicit contract truthful until then.
 On the 2026-12-17 validation host, real CUDA driver validation passed via
 `cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored`
 (7 tests) and `cargo run --quiet -p forge-core --example
@@ -269,4 +285,12 @@ cargo run --quiet -p forge-core --example streaming_native_bench --locked
 cargo test -p forge-core --test gpu_foundation --locked
 cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --nocapture --test-threads=1
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
+cargo test -p forge-core --test gpu_backend_integration --locked
+# Requires CUDA-enabled native build + runtime libraries + GPU:
+# cargo test -p forge-core --test gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1
+# cargo run --quiet -p forge-core --example cuda_backend_proof --locked
+sh scripts/setup-native-cuda.sh --inspect
+sh scripts/setup-native-cuda.sh --check
+sh scripts/setup-native-cuda.sh --verify-artifact
+sh scripts/setup-native-cuda.sh --verify-load
 ```

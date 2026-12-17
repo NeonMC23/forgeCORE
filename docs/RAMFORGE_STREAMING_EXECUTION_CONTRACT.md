@@ -1,9 +1,9 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, extended by R11.9/R12.0 on 2026-12-17). This
+Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1 on 2026-12-17). This
 document defines the provider-neutral adapter boundary RAMforge may consume
 for unified CPU native streaming execution. No RAMforge file was modified
-while producing R11.8/R11.9/R12.0;
+while producing R11.8/R11.9/R12.0/R12.1;
 RAMforge owns budgets, placement/eviction/scheduling policy, async demand
 planning and cache managers. ForgeCORE owns validation, native lifetime and
 synchronization gates, direct host-buffer consumption and truthful
@@ -22,6 +22,17 @@ streaming adapter. RAMforge remains the policy owner if a future device
 adapter uses this foundation. Evidence and validation:
 [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) and
 `docs/evidence/R12_0_GPU_FOUNDATION/`. No RAMforge file was modified.
+
+## 0b. R12.1 backend integration note (read-only)
+
+R12.1 adds `forge_core::gpu::backend` explicit R12.0↔ggml device mapping,
+resource ownership/interoperability facts (separate buffers; no external
+device-pointer/host-pointer import in pinned CUDA; no shared stream/event;
+owner-API copy bridge) and owned `GpuGgmlSession`s. It leaves this CPU streaming
+adapter contract API unchanged and does not claim GPU dense/expert/paged-KV
+execution; native ggml CUDA build/load/execution proof is blocked on missing
+CMake/toolkit/runtime libraries. See
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
 
 ## 1. Ownership split
 

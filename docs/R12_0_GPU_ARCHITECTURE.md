@@ -359,3 +359,15 @@ helper's asynchronous path.
   toolkit/runtime libraries as detailed in section 4.1.
 - Existing R11.9 CPU completion evidence and all earlier evidence directories
   are untouched.
+
+
+## 6. R12.1 backend integration follow-up (2026-12-17)
+
+R12.1 extends this foundation with `forge_core::gpu::backend`: PCI bus id
+queries via `cuDeviceGetPCIBusId`, explicit R12.0↔ggml device identity
+mapping, truthful resource/ownership non-import facts, `GpuGgmlSession`
+lifecycle and owner-API host-buffer↔F32-tensor bridges. The R12.0 C ABI struct
+layouts and `GPU_RUNTIME_CONTRACT_VERSION = 1` are unchanged. Native ggml CUDA
+build/load/execution proof remains blocked by missing CMake/CUDA toolkit/
+runtime libraries; see
+[`R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md`](R12_1_CUDA_NATIVE_BACKEND_INTEGRATION.md).
