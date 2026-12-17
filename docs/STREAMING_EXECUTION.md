@@ -43,6 +43,14 @@ resources consumed by native inference:
   The callback callback-scoped mutation path is authorized only for the sole
   active and in-flight context; other contexts/layouts return typed busy or
   layout errors atomically.
+- R12.0 adds a shared provider-neutral GPU/device execution foundation in
+  `forge_core::gpu` (real CUDA driver API via `forge-staging`, contract
+  version 1) with runtime-minted buffers, streams/events/fences, transfers,
+  leases and `GpuStreamingBinding` mapping `StreamingResourceKind` into the
+  shared binding/observation infrastructure. It does **not** change this CPU
+  streaming contract, does not add CUDA dense/expert/paged-KV kernels, and
+  does not claim GPU model streaming; see
+  [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 - Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
   `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
   F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),
@@ -370,9 +378,12 @@ Commands and machine-readable evidence are in
 
 ## 6. Explicit limitations and non-claims
 
-- CPU only. No GPU/CUDA/Vulkan/VRAM resource streaming, device paged KV or
-  device expert tier. GPU placement requests fail with explicit unsupported or
-  busy errors; no silent CPU fallback is claimed to satisfy a GPU request.
+- This streaming contract is CPU only. R12.0 provides a separate
+  provider-neutral GPU/device execution foundation (`forge_core::gpu`) with
+  real CUDA driver validation, but no GPU/CUDA/Vulkan/VRAM model streaming,
+  CUDA kernels, device paged KV or device expert tier. GPU placement requests
+  fail with explicit unsupported or busy errors; no silent CPU fallback is
+  claimed to satisfy a GPU request.
 - No asynchronous completion/event/fence API, overlap, prefetch, eviction or
   global memory manager. `synchronize()` and the existing context lifetime
   boundary define quiescence; between-operation replacement is synchronous.

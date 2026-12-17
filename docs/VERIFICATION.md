@@ -362,3 +362,61 @@ Required on a dedicated machine/runner:
   1.88, real tests and benchmark reproducibility are run at completion; local
   workspace result: **492 passed, 0 failed, 41 ignored** (see README for
   latest verified count).
+
+
+## R12.0 provider-neutral GPU/device foundation verification and evidence
+
+- Default deterministic suite additions: `forge-staging` `gpu_driver` unit
+  tests (2: C ABI struct layout/offset assertions, contract version query) and
+  `crates/forge-core/tests/gpu_foundation.rs` (4 CPU-safe tests: CPU runtime/
+  device/default stream/observation, pageable host IO and H2H transfer with
+  stats/errors, leases/bindings/deferred drop, placement/cross-runtime errors
+  and runtime shutdown with live handles). Workspace default result:
+  **498 passed, 0 failed, 48 ignored**.
+- Native pin/patch series unchanged: `sh scripts/verify-native-pin.sh` and
+  `python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"`
+  clean-replay the eight patches and reproduce 24 changed files from pin
+  `v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`. No new native patch
+  was added; the GPU driver layer lives in `crates/forge-staging/native/`.
+- Real CUDA driver validation (opt-in/ignored, requires `libcuda.so` and a
+  CUDA GPU; not run in ordinary CPU CI):
+
+  ```sh
+  cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --nocapture --test-threads=1
+  ```
+
+  Local result on 2026-12-17: **7 passed, 0 failed** on NVIDIA GeForce RTX
+  3050 Laptop GPU (compute 8.6, 4 GiB total, driver 620.85.02, CUDA UMD 13.5).
+  Coverage: discovery/init/capabilities, pinned async H2D/D2D/D2H + pageable
+  synchronous H2D/D2H + H2H, external host registration (no copy), runtime-
+  minted device views, leases/bindings/busy/deferred drop, events/fences and
+  cross-stream handoff, same-stream reuse/unordered conflict, cancellation
+  refusal (`CancellationUnsupported`) with non-destructive wait, typed OOM
+  and allocation churn with counters returning to zero, shutdown with pending
+  work. The existing 9 ignored `forge-staging` real-driver tests also pass.
+- Benchmark/evidence:
+
+  ```sh
+  cargo run --quiet -p forge-core --example gpu_foundation_bench --locked \
+    > docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json
+  ```
+
+  JSON covers allocation/release, host registration, device views, pinned vs
+  pageable transfers (latency and throughput sizes), D2D, H2H, stream/event/
+  fence overhead, observation overhead, measured single-vs-dual stream wall
+  time, final zero-leak stats and byte-verification flags. See
+  [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) for the selected
+  results table. Multi-stream numbers are measured host wall time only; no
+  deterministic overlap or kernel concurrency claim is made.
+- **Blocked:** pinned ggml CUDA backend build/load (`native/build-cuda` /
+  `FORGE_LLAMA_BUILD_DIR=build-cuda`) because `nvcc`, CUDA toolkit headers and
+  `libcudart.so.13`/`libcublas*.so.13` are absent; the existing artifact fails
+  to load missing those libraries. This is a ggml CUDA backend limitation only;
+  R12.0 validates the CUDA driver API without a toolkit and does not claim
+  dense/expert/paged-KV CUDA kernels or GPU model execution.
+- Local `sh scripts/verify.sh`, strict Clippy, fmt and rustdoc `-D warnings`
+  pass. Local toolchains available were stable 1.100.1 and 1.99.1 (no Rust
+  1.88 toolchain installed), so the MSRV 1.88 command was not re-executed
+  locally; CI retains the MSRV job, and R12.0 adds no post-1.88 language or
+  library feature beyond those already used (MSRV remains 1.88).
+- Existing R11.8/R11.9 evidence directories are untouched.

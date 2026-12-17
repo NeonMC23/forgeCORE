@@ -36,6 +36,13 @@ Validated native scope:
   bitwise on the validated deterministic and real-model cases (including
   F16/BF16 CPU dot/softmax/tinyBLAS-equivalent arithmetic).
 
+R12.0 adds a separate provider-neutral GPU/device execution foundation
+(`forge_core::gpu`, real CUDA driver API via `forge-staging`) with device
+buffers, streams/events/fences, transfers and `GpuStreamingBinding` resource
+kinds. It does not change this paged-KV contract or add CUDA paged attention,
+device KV blocks or device block tables; see
+[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
+
 Explicit non-claims: no GPU/CUDA or device KV tier, no quantized KV format, no
 async completion/fence guarantee, no general sparse-position or hybrid/SWA/MLA
 paged memory, no throughput guarantee. Unsupported configurations fail

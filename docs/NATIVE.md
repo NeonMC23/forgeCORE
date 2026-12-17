@@ -138,6 +138,17 @@ The tracked series adds several narrow capabilities:
   deterministic all-three execution on `tiny-qwen2moe.gguf`; real dense+experts
   validation on DeepSeek-Coder-V2-Lite and full seven-combination lifecycle
   matrix. See [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md).
+- R12.0 provider-neutral GPU/device foundation (no upstream patch): the
+  existing `forge-staging` native driver layer (`native/gpu_runtime.{h,cpp}`)
+  dynamically loads `libcuda.so.1` and implements safe runtime-minted device,
+  buffer, external host registration, device-view, stream/event/fence,
+  transfer, lease/binding, observation and shutdown primitives exposed through
+  `forge_core::gpu` (`GPU_RUNTIME_CONTRACT_VERSION = 1`). It needs no CUDA
+  toolkit headers, `nvcc` or `libcudart`, leaves the eight-patch native series
+  and pin unchanged, and preserves the legacy staging APIs. Real CUDA driver
+  validation and benchmark evidence are in
+  [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md); no GPU model
+  execution or dense/expert/paged-KV CUDA kernels are claimed.
 - Build-time ABI verification: `forge-sys/build.rs` requires the pinned
   headers unconditionally, checks every bound `llama_*`/`ggml_*` declaration
   against those headers, compiles a small C probe against the actual headers,
@@ -219,6 +230,28 @@ A CUDA build was compiled and physically validated on the reference machine:
 
 Use `FORGE_LLAMA_BUILD_DIR=build-cuda` when running forgeCORE or downstream
 crates against the CUDA tree. The default `build` tree remains CPU-only.
+
+### R12.0 driver-API validation versus blocked ggml CUDA build (2026-12-17)
+
+On the 2026-12-17 validation host an RTX 3050 Laptop GPU (driver 620.85.02,
+CUDA UMD 13.5, `/usr/lib/libcuda.so.1`) is present, but `nvcc`, CUDA toolkit
+headers / `/usr/local/cuda*` and runtime libraries
+`libcudart.so.13`/`libcublas.so.13`/`libcublasLt.so.13` are absent. The
+existing `native/build-cuda` artifact cannot load without those runtime
+libraries and cannot be rebuilt without the toolkit: the pinned ggml CUDA
+backend build/load is **BLOCKED** and is not claimed. The R12.0
+provider-neutral GPU runtime uses only the CUDA **driver API** through
+`dlopen("libcuda.so.1")`, so it works without the toolkit and was validated
+against the real GPU (7 opt-in CUDA driver tests plus benchmark JSON under
+`docs/evidence/R12_0_GPU_FOUNDATION/`). See
+[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md). To reproduce the
+driver-level validation:
+
+```sh
+cargo test -p forge-core --test gpu_foundation --locked
+cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
+```
 
 ### Memory breakdown bridge
 

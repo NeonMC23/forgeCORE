@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections)<br>
+**As of:** 2026-10-30 (with later dated sections through 2026-12-17)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,49 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## R12.0 provider-neutral GPU/device foundation (2026-12-17)
+
+`forge_core::gpu` (contract version 1) adds a safe, provider-neutral device
+execution foundation over the existing `forge-staging` dynamic CUDA driver
+layer (`native/gpu_runtime.{h,cpp}`). Handles are runtime-minted opaque IDs
+with generation checks; no raw CUDA pointer/context/stream/event crosses the
+safe API and runtime ownership is protected by an alive read/write gate.
+Implemented: CPU virtual host device + CUDA discovery/initialization,
+pageable/pinned/device allocation with alignment and typed errors, external
+host registration borrowed as `GpuExternalHostBuffer<'a>` (no hidden copy),
+runtime-minted device views with non-broadening access and owner/view
+accounting, non-blocking default plus user streams, events/fences with
+transitive stream-wait ordering, asynchronous pinned H2D/D2H/D2D, synchronous
+pageable H2D/D2H and H2H, explicit operation-access/lease tables,
+`GpuStreamingBinding` over `StreamingResourceKind::{Dense,Expert,PagedKv}`
+plus `Staging`, strict `Busy` release and deferred drop, cumulative stats,
+`observe()` snapshots, cancellation refusal and safe shutdown draining.
+
+Validation: default CPU-safe `gpu_foundation` (4 tests) and `forge-staging`
+`gpu_driver` layout/contract tests (2) pass; real CUDA driver validation on
+the local NVIDIA GeForce RTX 3050 Laptop GPU (compute 8.6, 4 GiB, driver
+620.85.02, CUDA UMD 13.5, `/usr/lib/libcuda.so.1`) passes all 7 opt-in/ignored
+`gpu_foundation_cuda` tests (discovery/init, pinned async + pageable sync +
+H2H transfers, external registration, device views, leases/bindings/busy/
+deferred drop, events/fences/cross-stream handoff, same-stream reuse/unordered
+conflict, cancellation refusal/OOM/churn/shutdown pending work). Benchmark
+evidence with allocations, registration, transfers, sync/events, observation
+overhead and measured single-vs-dual stream wall time is under
+`docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json`; full
+details in [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
+
+Limitations: the pinned ggml CUDA backend build/load remains **BLOCKED** on
+this host because `nvcc`, CUDA toolkit headers and
+`libcudart.so.13`/`libcublas*.so.13` are absent; the existing
+`native/build-cuda` cannot load and cannot be rebuilt here. R12.0 validates the
+real CUDA **driver API** only and makes no dense/expert/paged-KV CUDA kernel,
+GPU model execution, peer-allocation or unified-memory claim. The upstream pin
+and eight-patch series are unchanged (no new native patch). Full default
+workspace suite: **498 passed, 0 failed, 48 ignored**; local toolchain had no
+Rust 1.88 toolchain installed for a local MSRV re-run (CI retains MSRV 1.88
+and R12.0 introduces no post-1.88 feature). R11.4/R11.6/R11.7/R11.8/R11.9 CPU
+APIs/evidence are preserved.
 
 ## Real GPU validation (2026-12-01)
 
@@ -103,8 +146,8 @@ Invalid, Native}` is exposed by forge-core. See `docs/NATIVE.md` and
 - `crates/forge-sys` — hand-written FFI to the pinned ggml/libllama C API.
   The native tree is external; this crate does not compile or download it.
 - `crates/forge-core` — safe Rust API. Active modules: backend, batch, buffer,
-  context, device, dtype, error, gguf, graph, memory, model, quant, reference,
-  runtime, sampler, tensor, tokenizer.
+  context, device, dtype, error, gguf, gpu, graph, memory, model, quant,
+  reference, runtime, sampler, tensor, tokenizer.
 
 ## Native baseline
 

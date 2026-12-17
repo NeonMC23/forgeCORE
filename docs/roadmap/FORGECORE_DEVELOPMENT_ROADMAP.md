@@ -62,11 +62,11 @@ Guardrails for all future milestones:
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Implemented locally (2026-12-16):** metadata/MSRV 1.88, API_COMPATIBILITY/CHANGELOG policy, contract test; tag/release and publishing deliberately deferred | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Context modularization complete (2026-12-16):** context/{trace,dispatch,staging,expert}.rs; backend-neutral staging abstraction remains FC-5; orphan files removed in FC-0 | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Implemented locally (2026-12-16):** unconditional header/symbol checks, C ABI probe + compile-time layout assertions, expert FFI hardening, MSRV CI; CUDA hardware validation still environment-dependent/non-reproducible | Medium |
-| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **CPU streaming foundation complete for validated scope (R11.3/R11.7/R11.8/R11.9, 2026-12-17):** static + callback-scoped dynamic external experts, dense external direct `MUL_MAT`, external paged-KV including `qwen2moe`, unified observations/lifecycle; all seven combinations + simultaneous all-three deterministic Qwen2MoE fixture validated, real Qwen dense+paged and DeepSeek dense+experts validated (`R11_9_CPU_COMPLETION.md`); R11.6 bridge retained. Buffer facts-only, CUDA-specific staging, generic bufts/overrides, GPU/device KV/streaming, async completion and real all-three (MLA) still open | High |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **CPU streaming foundation complete for validated scope (R11.3/R11.7/R11.8/R11.9, 2026-12-17):** static + callback-scoped dynamic external experts, dense external direct `MUL_MAT`, external paged-KV including `qwen2moe`, unified observations/lifecycle; all seven combinations + simultaneous all-three deterministic Qwen2MoE fixture validated, real Qwen dense+paged and DeepSeek dense+experts validated (`R11_9_CPU_COMPLETION.md`); R11.6 bridge retained. **R12.0 (2026-12-17):** provider-neutral safe `forge_core::gpu` device execution foundation + `forge-staging` dynamic CUDA driver layer (allocations, external registration, views, streams/events/fences, transfers, leases/bindings, observations) real-GPU validated (`R12_0_GPU_ARCHITECTURE.md`). CUDA dense/expert/paged-KV kernels, GPU model streaming/KV, generic bufts/overrides, async model scheduling and real all-three (MLA) still open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
-| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Missing** | High |
-| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **CUDA-only experimental** | High |
-| FC-9 | Concurrency / thread-safety model | ADVANCED | P3 | FC-3, FC-7 (if needed) | **Single-thread/process model**; staging global lock | Medium–High |
+| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Partial primitives (R12.0, 2026-12-17):** runtime-level streams/events/fences/leases/observations on real CUDA driver; model-level async compute/copy scheduler, overlap guarantees and cancellation remain missing | High |
+| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **Partial foundation (R12.0, 2026-12-17):** provider-neutral safe runtime with dynamic CUDA driver backend; no dense/expert/paged-KV kernels, no second GPU backend, no ggml CUDA backend rebuild (toolkit blocked) | High |
+| FC-9 | Concurrency / thread-safety model | ADVANCED | P3 | FC-3, FC-7 (if needed) | **Process/thread-confined model**; R12.0 runtime alive read/write gate plus native global mutex; no concurrent model/staging redesign | Medium–High |
 | FC-10 | Automated external-oracle / parity regression harness | OPTIONAL / RESEARCH | P4 | FC-6, FC-1 | **Partial/manual evidence** | Medium |
 | FC-11 | Residency/observation research hardening | OPTIONAL / RESEARCH | P4 | FC-7/FC-8 as needed | **Experimental, CPU/pin-specific** | Medium–High |
 
@@ -297,6 +297,20 @@ downloads are disallowed. CPU execution foundation is complete for the
 validated scope; GPU/device streaming, async scheduler/events and real MLA
 paged-KV remain future work. Evidence:
 `docs/R11_9_CPU_COMPLETION.md` and `docs/evidence/R11_9_CPU_COMPLETION/`.
+
+**R12.0 provider-neutral GPU/device foundation progress (2026-12-17):**
+`forge_core::gpu` adds safe runtime-minted handles and validated device
+primitives over a dynamic CUDA driver layer in `forge-staging`: CPU virtual
+host device, CUDA discovery/init, pageable/pinned/device allocations, external
+host registration, device views, streams/events/fences, pinned async/pageable
+sync transfers, leases/bindings, deferred drop and observations. Seven real
+CUDA driver tests and benchmark evidence pass on an RTX 3050 Laptop GPU; the
+upstream pin/eight patches are unchanged and the pinned ggml CUDA backend
+build/load remains blocked by missing toolkit/runtime libraries. This is
+device/runtime foundation progress only: no CUDA dense/expert/paged-KV
+kernels, GPU model streaming or real-model CUDA inference is claimed. See
+`docs/R12_0_GPU_ARCHITECTURE.md` and
+`docs/evidence/R12_0_GPU_FOUNDATION/`.
 
 **Acceptance criteria**
 - `Buffer`/buffer-type/transfer APIs are usable end-to-end with tests on CPU

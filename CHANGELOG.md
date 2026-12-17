@@ -5,6 +5,67 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R12.0 provider-neutral GPU/device execution foundation (2026-12-17)
+
+### Added
+
+- Safe provider-neutral `forge_core::gpu` API (`GPU_RUNTIME_CONTRACT_VERSION = 1`)
+  and root exports: `GpuRuntime`, `GpuDeviceId`, `GpuDeviceInfo`,
+  `GpuDeviceCapabilities`, `GpuCapability`, `GpuBackend`, `GpuDeviceKind`,
+  `GpuDeviceState`, `GpuDriverInfo`, `GpuMemoryInfo`, `GpuMemoryPlacement`,
+  `GpuMemoryAccess`, `GpuMemoryOwnership`, `GpuBuffer`, `GpuBufferInfo`,
+  `GpuExternalHostBuffer<'a>`, `GpuResourceId`, `GpuStream`, `GpuStreamKind`,
+  `GpuStreamInfo`, `GpuStreamState`, `GpuSyncReport`, `GpuEvent`,
+  `GpuEventInfo`, `GpuEventState`, `GpuResourceFence`, `GpuTransferRequest`,
+  `GpuTransferEndpoint`, `GpuTransferDirection`, `GpuTransfer`,
+  `GpuTransferReport`, `GpuLeaseMode`, `GpuResourceLease`, `GpuResourceKind`,
+  `GpuStreamingBinding`, `GpuBindingInfo`, `GpuBindingState`,
+  `GpuRuntimeStats`, `GpuObservation`, `GpuError`,
+  `DEFAULT_GPU_BUFFER_ALIGNMENT`.
+- Dynamic CUDA driver layer in existing `forge-staging`
+  (`crates/forge-staging/native/gpu_runtime.{h,cpp}`) plus `#[doc(hidden)]`
+  `forge_staging::gpu_driver` FFI bridge and layout tests; no CUDA toolkit
+  headers, `nvcc` or `libcudart` required to compile. Existing
+  `forge-staging::Engine`/staging APIs are unchanged. No new native patch:
+  pin and eight-patch series/manifest remain untouched.
+- Implemented primitives: CPU virtual host device, CUDA discovery and primary
+  context initialization, non-blocking default and user streams, pageable/
+  pinned/device-local aligned allocations, external host registration borrowed
+  as `GpuExternalHostBuffer<'a>` without hidden copy, runtime-minted device
+  views with access/bounds validation, events and `GpuResourceFence` with
+  transitive stream-wait ordering, pinned async H2D/D2H/D2D, synchronous
+  pageable H2D/D2H and H2H, auto operation accesses + explicit lease table,
+  `GpuStreamingBinding` for existing `StreamingResourceKind::{Dense,Expert,
+  PagedKv}` (+ `Staging`), strict `Busy` release and deferred drop, truthful
+  stats/observations, explicit cancellation-unsupported refusal and safe
+  runtime/stream/event/buffer shutdown draining.
+- Tests: `crates/forge-core/tests/gpu_foundation.rs` (4 CPU-safe default
+  tests), `crates/forge-core/tests/gpu_foundation_cuda.rs` (7 opt-in real
+  CUDA driver tests), `forge-staging` `gpu_driver` layout/contract tests (2).
+- Benchmark/example `crates/forge-core/examples/gpu_foundation_bench.rs` and
+  real evidence
+  `docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json`.
+- Documentation: new `docs/R12_0_GPU_ARCHITECTURE.md`; updated streaming/
+  paged-KV/RAMforge contracts, `NATIVE.md`,
+  `NATIVE_BACKEND_MAINTENANCE.md`, `API_COMPATIBILITY.md`,
+  `PROJECT_STATE.md`, `VERIFICATION.md`, README, roadmap and docs index.
+
+### Validation / limitations
+
+- Local default workspace suite: **498 passed, 0 failed, 48 ignored**; 7 real
+  CUDA driver tests pass on NVIDIA GeForce RTX 3050 Laptop GPU (compute 8.6,
+  4 GiB, driver 620.85.02, CUDA UMD 13.5) plus existing 9 staging ignored
+  tests; real benchmark emitted under `docs/evidence/R12_0_GPU_FOUNDATION/`.
+  Strict Clippy, fmt, rustdoc `-D warnings`, docs/fixtures and native
+  pin/eight-patch clean replay pass. Local MSRV 1.88 toolchain was not
+  installed; CI MSRV gate remains and no post-1.88 feature is introduced.
+- **Blocked:** pinned ggml CUDA backend build/load (`native/build-cuda`)
+  because `nvcc`, CUDA toolkit headers and
+  `libcudart.so.13`/`libcublas*.so.13` are absent. R12.0 validates only the
+  real CUDA driver API and does not implement or claim CUDA dense/expert/
+  paged-KV kernels, GPU model inference, peer allocations/transfers or unified
+  memory.
+
 ## Unreleased — R11.9 complete CPU unified streaming execution (2026-12-17)
 
 ### Added

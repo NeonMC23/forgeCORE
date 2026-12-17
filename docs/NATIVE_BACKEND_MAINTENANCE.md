@@ -1,13 +1,15 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0, 2026-12-17). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
 [`PAGED_KV.md`](PAGED_KV.md) for the paged-KV contract,
 [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) for the unified streaming
-contract and [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) for the
-complete CPU combination matrix and evidence.
+contract, [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) for the
+complete CPU combination matrix and evidence, and
+[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) for the R12.0
+provider-neutral GPU/device foundation (no new patch).
 
 ## 1. Pin and source-of-truth layout
 
@@ -59,7 +61,7 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full 7-patch series in order, and compares the result
+  archive`, applies the full 8-patch series in order, and compares the result
   byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
   `*.pyc`).
 
@@ -144,6 +146,30 @@ K/V store and paged-attention custom ops, while its routed MoE graph uses the
 existing R11.8 external expert/dense overrides. This enables the deterministic
 `tiny-qwen2moe.gguf` all-three fixture; no upstream pin or GPU path changed.
 
+### R12.0 GPU/device foundation (no new native patch)
+
+R12.0 adds provider-neutral device execution primitives in the existing
+`forge-staging` native driver layer
+(`crates/forge-staging/native/gpu_runtime.{h,cpp}`) and safe Rust API
+`forge_core::gpu`. It requires **no upstream llama.cpp/ggml change**, so the
+tracked series stays at eight patches (`0001`..`0008`, 24 changed files) and
+`patches/native-manifest.json` + pin are unchanged. The new C ABI `fgpu_*` is
+runtime-minted/opaque and lives in `forge-staging`, not in the pinned
+upstream headers; dynamic `libcuda.so.1` loading avoids CUDA toolkit headers,
+`nvcc` and `libcudart`. The legacy `forge-staging::Engine` APIs are unchanged.
+The foundation provides discovery/init, CPU virtual host device,
+pageable/pinned/device allocations, external host registration, device views,
+streams/events/fences, transfers, leases/bindings, deferred drop, observations
+and safe shutdown. It does not add dense/expert/paged-KV CUDA kernels.
+On the 2026-12-17 validation host, real CUDA driver validation passed via
+`cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored`
+(7 tests) and `cargo run --quiet -p forge-core --example
+gpu_foundation_bench --locked`; the pinned ggml CUDA backend build/load
+remains blocked because `nvcc`, CUDA toolkit headers and
+`libcudart.so.13`/`libcublas*.so.13` are absent. See
+[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) and evidence under
+`docs/evidence/R12_0_GPU_FOUNDATION/`.
+
 ## 4. Reproducing the native build
 
 ```sh
@@ -194,7 +220,8 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
    - preserve R11.7 external-block/no-internal-cache guarantees, R11.8
      direct external dense/expert pointer consumption with zero hidden copies,
      R11.9 standard-attention `qwen2moe` paged eligibility and the explicit
-     unsupported-feature rejections;
+     unsupported-feature rejections; R12.0's `forge-staging` GPU driver
+     foundation is independent of the upstream tree and must keep working;
    - refresh each patch diff and manifest hashes.
 4. Rebuild `forge-sys` (its build script compiles a C ABI probe against the
    actual headers and fails on layout/symbol drift).
@@ -239,4 +266,7 @@ FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.ggu
   cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
 cargo run --quiet -p forge-core --example paged_kv_native_bench --locked
 cargo run --quiet -p forge-core --example streaming_native_bench --locked
+cargo test -p forge-core --test gpu_foundation --locked
+cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```

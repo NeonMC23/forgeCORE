@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -12,7 +12,7 @@ no tags and all three crates remain at version `0.1.0`.
 | Crate | Role | Stability surface |
 |---|---|---|
 | `forge-core` | Safe Rust API over the pinned llama.cpp/ggml build | Primary consumption surface for RAMforge; versioned under the policy below |
-| `forge-staging` | Bounded native staging buffers and CUDA transfer primitives | Advanced/backend-specific; consumed through `forge_core::staging` and explicit staging APIs |
+| `forge-staging` | Bounded native staging buffers, CUDA transfer primitives and dynamic driver-layer GPU runtime | Advanced/backend-specific; consumed through `forge_core::staging` and safe `forge_core::gpu`; raw `gpu_driver` FFI is hidden/internal |
 | `forge-sys` | Raw `unsafe extern "C"` declarations, C-layout mirrors, header/ABI probe | Implementation detail of `forge-core`; not a stable direct consumer API |
 
 Workspace package metadata is the single source of truth for version,
@@ -133,6 +133,38 @@ lockstep.
   `streaming_state` observation surface with per-block native read/write
   counters. See `docs/PAGED_KV.md`, `docs/R11_9_CPU_COMPLETION.md` and
   `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`.
+- **Provider-neutral GPU/device foundation (contract version 1, R12.0):**
+  `forge_core::gpu` and root exports: `GpuRuntime`, `GpuDeviceId`,
+  `GpuResourceId`, `GpuDeviceInfo`, `GpuDeviceCapabilities`, `GpuCapability`,
+  `GpuBackend`, `GpuDeviceKind`, `GpuDeviceState`, `GpuDriverInfo`,
+  `GpuMemoryInfo`, `GpuMemoryPlacement`, `GpuMemoryAccess`,
+  `GpuMemoryOwnership`, `GpuBuffer`, `GpuBufferInfo`,
+  `GpuExternalHostBuffer<'a>`, `GpuStream`, `GpuStreamKind`, `GpuStreamInfo`,
+  `GpuStreamState`, `GpuSyncReport`, `GpuEvent`, `GpuEventInfo`,
+  `GpuEventState`, `GpuResourceFence`, `GpuTransferRequest`,
+  `GpuTransferEndpoint`, `GpuTransferDirection`, `GpuTransfer`,
+  `GpuTransferReport`, `GpuLeaseMode`, `GpuResourceLease`,
+  `GpuResourceKind`, `GpuStreamingBinding`, `GpuBindingInfo`,
+  `GpuBindingState`, `GpuRuntimeStats`, `GpuObservation`, `GpuError`,
+  `DEFAULT_GPU_BUFFER_ALIGNMENT` and
+  `GPU_RUNTIME_CONTRACT_VERSION = 1`. Handles are runtime-minted opaque
+  identifiers with generation checks; the safe API exposes no raw CUDA
+  pointers or driver handles. `GpuError` is a typed error enum (not the
+  string-backed `Error`) implementing `Display`/`Error` and `status_code()`.
+  The module provides device discovery/initialization, a virtual CPU host
+  device, pageable/pinned/device allocations, external host registration
+  borrowed as `GpuExternalHostBuffer<'a>`, runtime-minted device views,
+  ordered streams/events/fences with transitive stream-wait ordering,
+  asynchronous pinned H2D/D2H/D2D, synchronous pageable H2D/D2H and H2H,
+  explicit leases/bindings, strict `Busy` release/deferred drop, observations
+  and safe runtime shutdown. The existing `streaming` API maps
+  `StreamingResourceKind::{Dense, Expert, PagedKv}` into
+  `GpuStreamingBinding` for the shared lease/observation foundation. No
+  dense/expert/paged-KV CUDA kernels, GPU model execution, peer allocations or
+  unified memory are claimed. Native pin and the eight-patch series are
+  unchanged. The low-level `forge_staging::gpu_driver` module is
+  `#[doc(hidden)]` internal FFI; callers must use `forge_core::gpu` or
+  `forge_core::staging`. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -158,12 +190,12 @@ lockstep.
   changing a documented invariant, changing a native contract version, or
   making an optional feature mandatory requires a major version.
 - **Contract versions:** `RESIDENCY_CONTRACT_VERSION = 1`,
-  `EXPERT_CONTRACT_VERSION = 1`, `PAGED_KV_CONTRACT_VERSION = 1` and
-  `STREAMING_CONTRACT_VERSION = 1` are checked against native
-  (`llama_model_residency_contract_version`,
+  `EXPERT_CONTRACT_VERSION = 1`, `PAGED_KV_CONTRACT_VERSION = 1`,
+  `STREAMING_CONTRACT_VERSION = 1` and `GPU_RUNTIME_CONTRACT_VERSION = 1`
+  are checked against native (`llama_model_residency_contract_version`,
   `llama_model_expert_contract_version`, `llama_paged_kv_contract_version`,
-  `llama_streaming_contract_version`). Increment these only for incompatible
-  native semantic changes.
+  `llama_streaming_contract_version`, `fgpu_runtime_contract_version`).
+  Increment these only for incompatible native semantic changes.
 - **Error compatibility:** `Error` remains a string-backed type with stable
   domain prefixes (`invalid: `, `unsupported: `, `model error: `,
   `context error: `, `decode error: `, `logits error: `, `batch error: `,

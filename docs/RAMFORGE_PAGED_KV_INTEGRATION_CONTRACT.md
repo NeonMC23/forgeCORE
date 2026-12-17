@@ -1,6 +1,6 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, updated R11.8/R11.9 on 2026-12-17).
+Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0 on 2026-12-17).
 This document defines the paged-KV adapter boundary RAMforge may consume. No
 RAMforge file was modified while producing R11.7/R11.8/R11.9; RAMforge's
 manager and policies remain RAMforge-owned. R11.8 adds unified resource/state
@@ -8,6 +8,13 @@ observations over the same R11.7 blocks and R11.9 extends validated
 architecture eligibility to standard-attention Qwen2MoE (patch 0008); see
 [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
 for dense buffers and dynamic expert resources and the combined adapter flow.
+
+R12.0 adds a separate provider-neutral GPU/device execution foundation
+(`forge_core::gpu`, real CUDA driver API via `forge-staging`) with
+runtime-minted device buffers, streams/events/fences, transfers and bindings.
+It leaves this paged-KV contract and R11.7/R11.9 CPU paged execution
+unchanged and does not add CUDA paged attention, device KV blocks or a device
+paged-KV adapter. See [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 
 ## 1. Ownership split
 

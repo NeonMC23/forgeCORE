@@ -1,13 +1,27 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, extended by R11.9 on 2026-12-17). This
+Status: **current contract** (R11.8, extended by R11.9/R12.0 on 2026-12-17). This
 document defines the provider-neutral adapter boundary RAMforge may consume
 for unified CPU native streaming execution. No RAMforge file was modified
-while producing R11.8/R11.9;
+while producing R11.8/R11.9/R12.0;
 RAMforge owns budgets, placement/eviction/scheduling policy, async demand
 planning and cache managers. ForgeCORE owns validation, native lifetime and
 synchronization gates, direct host-buffer consumption and truthful
 observations. Implementation details: [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).
+
+## 0. R12.0 device foundation status (read-only note)
+
+R12.0 adds a provider-neutral safe GPU/device execution foundation
+`forge_core::gpu` (real CUDA driver API via `forge-staging`, contract version
+1) with runtime-minted buffers, external host registration, device views,
+streams/events/fences, transfers, explicit leases and `GpuStreamingBinding`
+(for `StreamingResourceKind::{Dense, Expert, PagedKv}` plus `Staging`). It does
+not change the R11.8/R11.9 CPU streaming API or CPU behavior and does not
+claim GPU model execution, CUDA dense/expert/paged-KV kernels or a GPU
+streaming adapter. RAMforge remains the policy owner if a future device
+adapter uses this foundation. Evidence and validation:
+[`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md) and
+`docs/evidence/R12_0_GPU_FOUNDATION/`. No RAMforge file was modified.
 
 ## 1. Ownership split
 

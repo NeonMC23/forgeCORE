@@ -314,6 +314,40 @@ See [`docs/R11_9_CPU_COMPLETION.md`](docs/R11_9_CPU_COMPLETION.md),
 [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) and
 [`docs/evidence/R11_9_CPU_COMPLETION/`](docs/evidence/R11_9_CPU_COMPLETION/).
 
+## Provider-neutral GPU/device execution foundation (R12.0)
+
+R12.0 adds a shared device execution foundation without changing the upstream
+pin or adding another native patch. `forge_core::gpu` exposes a safe,
+provider-neutral API (`GPU_RUNTIME_CONTRACT_VERSION = 1`) for device discovery
+and initialization, CPU virtual host device, pageable/pinned host and
+device-local allocations, external host registration without copying,
+runtime-minted opaque device views, ordered streams, events/fences,
+transfers, explicit leases, streaming bindings, deferred lifetimes,
+observations and typed errors. Handles are runtime-minted identifiers and
+never expose raw CUDA pointers.
+
+The native implementation lives in the existing `forge-staging` driver layer
+(`native/gpu_runtime.{h,cpp}`) and dynamically loads `libcuda.so.1`; no CUDA
+headers, `nvcc` or `libcudart` are needed to compile it. Real CUDA driver
+validation passed on an NVIDIA GeForce RTX 3050 Laptop GPU (driver 620.85.02,
+CUDA UMD 13.5, 4 GiB): discovery/init, pinned async H2D/D2D/D2H, pageable
+synchronous transfers, H2H, external registration, device views, leases/busy
+and deferred drop, events/fences with cross-stream handoff, same-stream reuse,
+ordered conflict rejection, cancellation refusal, typed OOM, allocation churn
+and shutdown with pending work. Existing CPU streaming contracts and all eight
+native patches are unchanged; no dense/expert/paged-KV CUDA kernels or
+real-model CUDA execution are claimed.
+
+The pinned ggml CUDA backend build/load remains **BLOCKED** in this
+environment because `nvcc`, CUDA toolkit headers and
+`libcudart.so.13`/`libcublas*.so.13` are absent; the existing
+`native/build-cuda` cannot load and cannot be rebuilt here. The CUDA driver
+API used by R12.0 works without the toolkit. Reproducible benchmark evidence
+is in
+[`docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json`](docs/evidence/R12_0_GPU_FOUNDATION/gpu_foundation_benchmark.json),
+with architecture, API, validation results, benchmark table and non-claims in
+[`docs/R12_0_GPU_ARCHITECTURE.md`](docs/R12_0_GPU_ARCHITECTURE.md).
+
 ## Controlled residency validation
 ## Controlled residency validation
 
@@ -359,6 +393,10 @@ and invalidation assumptions.
 - [`docs/R11_9_CPU_COMPLETION.md`](docs/R11_9_CPU_COMPLETION.md) — R11.9 complete
   CPU architecture, seven-combination matrix, all-three fixture, lifecycle
   guarantees, real-model limits, benchmarks and CUDA-remaining boundary.
+- [`docs/R12_0_GPU_ARCHITECTURE.md`](docs/R12_0_GPU_ARCHITECTURE.md) — R12.0
+  provider-neutral GPU/device execution foundation, safe API, native driver
+  layer, real CUDA validation, benchmark evidence, blocked toolkit build and
+  non-claims.
 - [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
   modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
   callback resources) and lifecycle.
@@ -373,7 +411,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -395,10 +433,26 @@ and invalidation assumptions.
   DeepSeek dense+dynamic-experts validation, lifecycle/cancellation hardening;
   real all-three blocked only by absence of a local standard-attention MoE
   model / MLA paged limitation).
+- Implemented and real CUDA driver-validated (R12.0): provider-neutral
+  `forge_core::gpu` foundation plus `forge-staging` dynamic CUDA driver layer
+  (`GPU_RUNTIME_CONTRACT_VERSION = 1`): device discovery/init, CPU host device,
+  pageable/pinned/device allocations, external host registration, opaque
+  runtime-minted device views, default/user streams, events/fences with
+  transitive stream-wait ordering, async pinned H2D/D2H/D2D, sync pageable H2D/
+  D2H and H2H, lease/binding tables, deferred drop/strict Busy release,
+  observations and shutdown draining. Real RTX 3050 GPU validation: 7 opt-in
+  CUDA driver tests pass; benchmark evidence under
+  `docs/evidence/R12_0_GPU_FOUNDATION/`. No dense/expert/paged-KV CUDA
+  execution is claimed; pinned ggml CUDA backend build/load remains BLOCKED by
+  absent toolkit/runtime libraries (`nvcc`, headers, `libcudart.so.13`).
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
-  observation, scheduler trace and expert-routing observation. Recorded
-  CUDA/Vulkan/multi-device validation is documented in
+  observation, scheduler trace and expert-routing observation; R12.0 real
+  CUDA driver runtime validation (allocations, external registration, views,
+  streams/events/fences, transfers, leases/bindings, deferred/shutdown
+  behavior and benchmark evidence) is recorded in
+  `docs/R12_0_GPU_ARCHITECTURE.md` and requires `libcuda.so` plus a CUDA GPU.
+  Recorded CUDA/Vulkan/multi-device model validation is documented in
   `docs/PROJECT_STATE.md` and `docs/NATIVE.md`; it requires matching native
   builds and runtime libraries and is not claimed by ordinary CPU CI.
 - Foundation consolidation: `docs/API_COMPATIBILITY.md` defines the public /
@@ -415,10 +469,13 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **492 passed, 0 failed, 41 ignored**; ignored tests are explicit
+  **498 passed, 0 failed, 48 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
-  MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` and
-  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass.
+  R12.0 also ran 7 opt-in real CUDA driver tests and the real benchmark
+  (evidence linked above). The local environment has no Rust 1.88 toolchain
+  (stable 1.100 / 1.99.1 only), so the MSRV 1.88 command was not re-executed
+  locally; CI retains the MSRV job and R12.0 adds no post-1.88 language or
+  library feature (`offset_of!`/`let-else`/stable APIs already used).
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28
@@ -430,12 +487,14 @@ and invalidation assumptions.
   in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`) and now
   include an MSRV job. Hosted CPU CI (docs/fixtures, CPU native build/lint/tests,
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
-- Remaining deferred work is recorded honestly in the roadmap: no GPU/VRAM
-  expert or dense streaming tier, no GPU/CUDA paged execution or device/
-  quantized KV tier, no async completion/overlap scheduler, and no real-model
-  all-three validation (only local real MoE uses MLA rejected by validated
-  paged-KV scope; deterministic `tiny-qwen2moe.gguf` covers all three and real
-  dense+paged Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are
-  validated separately), no generic backend-neutral staging abstraction yet
-  (FC-5), no async/multi-backend scheduler (FC-7+), and no release tag/published
-  crates.
+- Remaining deferred work is recorded honestly in the roadmap: R12.0 adds the
+  provider-neutral GPU/device execution foundation, but there is still no
+  GPU/VRAM expert or dense streaming tier, no GPU/CUDA paged execution or
+  device/quantized KV tier, no CUDA dense/expert/paged kernels, no async
+  model-completion/overlap scheduler, and no real-model all-three validation
+  (only local real MoE uses MLA rejected by validated paged-KV scope;
+  deterministic `tiny-qwen2moe.gguf` covers all three and real dense+paged
+  Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are validated
+  separately), no model-level backend-neutral staging abstraction yet (FC-5;
+  R12.0 provides device/runtime primitives), no async/multi-backend model
+  scheduler (FC-7+), and no release tag/published crates.
