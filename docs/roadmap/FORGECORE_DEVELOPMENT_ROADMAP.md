@@ -62,7 +62,7 @@ Guardrails for all future milestones:
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Implemented locally (2026-12-16):** metadata/MSRV 1.88, API_COMPATIBILITY/CHANGELOG policy, contract test; tag/release and publishing deliberately deferred | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Context modularization complete (2026-12-16):** context/{trace,dispatch,staging,expert}.rs; backend-neutral staging abstraction remains FC-5; orphan files removed in FC-0 | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Implemented locally (2026-12-16):** unconditional header/symbol checks, C ABI probe + compile-time layout assertions, expert FFI hardening, MSRV CI; CUDA hardware validation still environment-dependent/non-reproducible | Medium |
-| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Partial (R11.3/R11.7, 2026-12-17):** CPU routed-expert static host-slab binding + actual-demand boundary (`EXPERT_BOUNDARY.md`); R11.7 native CPU external paged-KV execution with direct external-block attention, block tables, COW/truncation/lifecycle validation (`PAGED_KV.md`); R11.6 copy bridge retained; Buffer facts-only, CUDA-specific staging, generic explicit bufts/overrides, GPU/device KV and generic staging remain open | High |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **Partial (R11.3/R11.7/R11.8, 2026-12-17):** CPU routed-expert static host-slab + callback-scoped dynamic external expert streaming, dense external host-matrix direct `MUL_MAT`, unified resource/state observations with `copied_bytes=0` (`EXPERT_BOUNDARY.md`, `STREAMING_EXECUTION.md`); R11.7 native CPU external paged-KV execution with direct external-block attention, block tables, COW/truncation/lifecycle validation (`PAGED_KV.md`); R11.6 copy bridge retained; Buffer facts-only, CUDA-specific staging, generic explicit bufts/overrides, GPU/device KV/streaming, async completion and generic staging remain open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
 | FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Missing** | High |
 | FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **CUDA-only experimental** | High |
@@ -271,6 +271,20 @@ device KV, quantized KV and backend-neutral buffer/generic staging remain open.
 See `docs/PAGED_KV.md`, `docs/NATIVE_BACKEND_MAINTENANCE.md` and
 `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`. This is partial progress
 toward FC-5, not full completion.
+
+**R11.8 unified streaming execution progress (2026-12-17):** a model-scoped
+external resource registry extends the patched native CPU backend so unrepacked
+dense host matrices feed `MUL_MAT`, callback-selected routed experts feed
+`MUL_MAT_ID`, and R11.7 paged blocks expose per-block read/write observations
+through one lifecycle/generation/observation contract. Dense/expert native
+consumption is direct (`copied_bytes=0`) with busy/stale/duplicate/rollback
+checks; real Qwen2.5-1.5B dense+paged and DeepSeek-Coder-V2-Lite dynamic-expert
+validation pass bitwise, deterministic combined expert+dense/dense+paged tests
+pass, and JSON benchmark/evidence are recorded. CPU only; no GPU/device
+streaming, async scheduler/events, global budget policy or all-three
+single-model validation is claimed. See `docs/STREAMING_EXECUTION.md`,
+`docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md` and
+`docs/evidence/R11_8_STREAMING_EXECUTION/`.
 
 **Acceptance criteria**
 - `Buffer`/buffer-type/transfer APIs are usable end-to-end with tests on CPU

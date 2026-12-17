@@ -1,0 +1,214 @@
+# RAMforge streaming execution integration contract (read-only for RAMforge)
+
+Status: **current contract** (R11.8, 2026-12-17). This document defines the
+provider-neutral adapter boundary RAMforge may consume for unified CPU native
+streaming execution. No RAMforge file was modified while producing R11.8;
+RAMforge owns budgets, placement/eviction/scheduling policy, async demand
+planning and cache managers. ForgeCORE owns validation, native lifetime and
+synchronization gates, direct host-buffer consumption and truthful
+observations. Implementation details: [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).
+
+## 1. Ownership split
+
+- **RAMforge owns:** memory budgets, which experts/layers/tensors to stream,
+  loading/prefetch scheduling and asynchronous demand planning, cache/eviction
+  policy, paged block allocation/reuse/COW policy, sequence scheduling,
+  diagnostics presentation and deciding when host buffers can be released.
+- **forgeCORE owns:** safe Rust handles (`StreamingHostBuffer`,
+  `StreamingExecution`, resource types), validation of model/tensor/expert/KV
+  identity and layout, the model-owned aligned buffer lifetime, native
+  registration/binding/generation enforcement, callback-scoped expert
+  authorization, native busy/quiescence enforcement, direct native CPU
+  consumption and unified resource/state observations.
+- **Pinned llama.cpp/ggml (patched series through patch 0007):** performs CPU
+  `MUL_MAT` over external dense host pointers, CPU `MUL_MAT_ID` over bound
+  routed-expert slots, and R11.7 direct paged attention over external host K/V
+  blocks; no hidden weight copy or contiguous KV allocation occurs on these
+  validated paths.
+- **Dependency direction is fixed:** `RAMforge → forge-core → forge-sys →
+  native`. RAMforge must not call `forge-sys` or llama.cpp/ggml FFI directly.
+
+## 2. Contract version and capability facts
+
+- `forge_core::STREAMING_CONTRACT_VERSION == 1`, matching native
+  `llama_streaming_contract_version() == 1`.
+- `PAGED_KV_CONTRACT_VERSION == 1` and `PagedKvCapabilities::current()` remain:
+  `native_attention_external_blocks = true`,
+  `explicit_host_copy_boundary = true`, `host_block_storage = true`,
+  `device_block_storage = false`.
+- Supported native scope is **CPU only**. There is no GPU/device streaming,
+  no asynchronous completion/fence API, no device KV tier and no silent
+  fallback that claims device execution.
+- Dense external resources are limited to CPU, host-buffer-backed, contiguous,
+  unrepacked (`without_cpu_weight_repacking()`) rank-2 model matrices named
+  `blk.N.*.weight` or `output.weight`; `token_embd.weight`/1-D tensors and
+  repacked layouts return `UnsupportedLayout`.
+- Expert external resources require a CPU MoE model with bindable routed
+  `*_exps` tensors; callback-scoped binding is authorized only when the
+  calling context is the sole active and sole in-flight context.
+- Paged KV retains the R11.7 requirements (CPU `llama`/`qwen2` standard
+  attention, homogeneous geometry, F32/F16/BF16 host blocks, equal safe-API
+  K/V format; see [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)).
+
+## 3. Adapter flows
+
+### 3.1 Dense weight host buffers
+
+1. Open a CPU context (and call `Context::synchronize()` / ensure quiescence
+   between operations). Load the exact GGUF tensor bytes for a supported layer
+   matrix or `output.weight` into a `StreamingHostBuffer`
+   (`StreamingHostBuffer::from_bytes(&bytes)` or `zeroed` + `as_mut_slice`).
+2. Register: `Context::streaming_register_dense_buffer(resource_id,
+   resource_generation, tensor_name, buffer)` (IDs and generations must be
+   nonzero). Validation happens before native mutation; returned observation
+   carries identity/size/placement and zero copied bytes.
+3. Bind: `Context::streaming_bind_dense_buffer(resource_id,
+   resource_generation, expected_binding_generation)` (`0` accepts current
+   generation; supply the returned `binding_generation` afterwards to reject
+   stale handles). Bind/replace only at a quiescent boundary; while a graph is
+   in flight the call returns `Busy`.
+4. Decode normally with the context. Native `MUL_MAT` reads the model-owned
+   external pointer directly; `observation.consume_count > 0` and
+   `copied_bytes == 0` prove execution consumed it. Replace the binding
+   between steps by registering a new external buffer for the same tensor and
+   binding it with the current expected generation (the previous resource is
+   marked unbound and remains registered until explicitly unregistered).
+5. Retire: after synchronization, `streaming_unbind_resource(Dense, id,
+   generation, expected_binding_generation)` then
+   `streaming_unregister_resource(Dense, id, generation, 0)`. The buffer is
+   dropped by forgeCORE only after native accepts unregister. Unregister while
+   bound returns `Busy`; double release returns `NotFound`; stale resource or
+   binding generations return `StaleGeneration`.
+
+### 3.2 Dynamic callback-scoped expert binding
+
+1. Install a `StreamingExpertHandler` with
+   `Context::set_streaming_expert_demand_handler(Box::new(handler))` (CPU
+   model only; mutually exclusive with the classic `ExpertDemandHandler`).
+   The handler runs synchronously on the decode thread.
+2. In `on_expert_demand(execution, request)` use the
+   `request.unique_experts`, `request.layer`, `request.n_tokens` and
+   `request.execution_generation` to obtain exactly the actually selected
+   routed-expert slices for that layer. RAMforge may read/load bytes into
+   `StreamingHostBuffer`s on demand (callback-scoped; do not pre-bind the full
+   expert set). Call `execution.register_expert_buffer(...)` and
+   `execution.bind_expert_resource(...)` for each actual selected expert/tensor
+   slice, then return an opaque nonzero window id. Do not borrow `Context`
+   inside the callback; use the supplied `StreamingExecution` handle.
+3. Native `MUL_MAT_ID` consumes bound external pointers and increments each
+   resource's native `consume_count`. Returned observations prove identity,
+   generation, placement and zero native copy bytes. If binding is skipped
+   natively, the model falls back to model storage only when no binding was
+   installed; failures abort decode cleanly rather than substituting stale
+   data.
+4. In `on_expert_release(execution, request)` (outcome `Completed` or
+   `Cancelled`) inspect `execution.resources(Some(StreamingResourceKind::Expert))`
+   for consume counts, then explicitly unbind/unregister the window's
+   resources. Even if the handler skips explicit cleanup, errors or panics in
+   release, the Rust trampoline automatically retires resources registered for
+   that window after the callback returns. Demand callback errors/panics
+   automatically roll back resources registered during that failed demand
+   before decode returns an error; no active window or stale binding survives.
+5. Constraint: callback-scoped registration/binding is accepted only when
+   `model.active_contexts() == 1 && model.inflight_contexts() == 1` and this
+   context is inside the native callback. Opening a second context or binding
+   while another context is in flight returns `Busy` without changing state.
+   Between steps, expert resources may also be registered/bound/unbound only
+   when the model is quiescent.
+
+### 3.3 Unified paged-KV and combined execution
+
+1. Follow the R11.7 paged-KV adapter sequence (configure layout, register
+   external `PagedKvExecutionBlock`s, bind per-sequence block tables with
+   generations, decode, COW/truncate/update tables as needed, unbind sequences
+   then unregister blocks after synchronization). R11.6 copy-bridge APIs
+   remain available unchanged.
+2. Paged-KV blocks are visible through the same unified observation surface:
+   `Context::streaming_resources(None)` includes `StreamingResourceKind::PagedKv`
+   entries with block id/generation/immutable/bound/refcount, read/write
+   counts (`consume_count == read_count`) and `copied_bytes = 0`.
+   `Context::streaming_state()` combines registered/bound dense and expert
+   counts, total expert/dense consumptions, paged block reads/token writes,
+   paged registered blocks/active sequences, last table generation, model
+   binding generation, execution generation, in-flight/synchronized state,
+   active expert windows and `total_copy_bytes = 0`.
+3. Dense external buffers and paged KV blocks may be used together on a
+   supported dense model (validated on real Qwen2.5-1.5B Q4_0; four
+   flash/no-flash × F16/F32 cases matched contiguous logits bitwise with both
+   counters positive). Dynamic expert streaming plus dense external buffers may
+   be used together on a supported MoE model (validated deterministically on
+   `tiny-dsv4.gguf`, and dynamic experts validated on real
+   DeepSeek-Coder-V2-Lite). No single validated model supports all three at
+   once because paged-KV execution is restricted to dense `llama`/`qwen2`
+   attention while native expert demand is a MoE boundary; the adapter must
+   not claim a combined all-three model path outside that scope.
+
+## 4. Error mapping and lifecycle guarantees
+
+| `StreamingError` | Meaning / RAMforge action |
+|---|---|
+| `InvalidArgument(String)` / `Unsupported(String)` | Adapter/request bug or unsupported placement/policy; do not retry unchanged |
+| `UnsupportedLayout(String)` | Repacked/wrong-rank/unsupported tensor/name/layout; keep model-storage fallback or provide supported bytes |
+| `SizeMismatch(String)` | Buffer byte count differs from exact model tensor/slice size; reject slice |
+| `Duplicate(String)` / `NotFound(String)` | Resource id collision / unknown or already released resource; stale handle |
+| `NotBound(String)` | Unbind/unregister lifecycle mismatch; query observations and repair |
+| `StaleGeneration` | Caller used stale resource or binding generation; refresh via observation/state |
+| `Busy` | In-flight execution or non-sole callback/context; synchronize or retry at quiescent boundary |
+| `Conflict(String)` | Competing host-slab/legacy or other binding conflict; resolve before retrying |
+| `Allocation(String)` / `Native { operation, status }` | Allocation/native failure; do not assume state changed; inspect via observations |
+
+Native safety invariants enforced at the FFI boundary:
+
+- No release while native execution can access a resource: unregister requires
+  unbound; dense/unregister mutations take the exclusive execution gate and
+  reject while any model context is in flight; expert callback mutations
+  require sole active/in-flight context; paged-KV mutations retain busy rules.
+- Generation/resource identity is checked on every bind/unbind/unregister and
+  included in observations; no stale handle silently targets a reused id.
+- The Rust model store owns external buffers until native unregister succeeds,
+  preventing use-after-free/double-release; context drop while bound leaves
+  model-owned buffers valid; model drop frees native state before store drop.
+- Validation failures are atomic; native bind map updates and Rust callback
+  resource rollback prevent partial bindings after allocation errors, handler
+  errors or panics.
+
+## 5. Evidence and verification commands
+
+Deterministic CPU tests (default workspace suite):
+
+```sh
+cargo test -p forge-core --test streaming_execution --locked
+cargo test -p forge-core --test public_api_contract --locked
+cargo test -p forge-core --test expert_boundary --locked
+cargo test -p forge-core --test expert_boundary_cancel --locked
+cargo test -p forge-core --test expert_boundary_ffi_safety --locked
+cargo test -p forge-core --test paged_kv --locked
+cargo test -p forge-core --test paged_kv_execution --locked
+```
+
+Opt-in real-model validation (local models; not required in CPU CI):
+
+```sh
+FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
+  cargo test -p forge-core --test streaming_native_real --locked -- --ignored --nocapture
+FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf \
+  cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
+FORGE_PAGED_KV_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
+  cargo test -p forge-core --test paged_kv_native_real --locked -- --ignored --nocapture
+```
+
+Machine-readable evidence:
+
+- `docs/evidence/R11_8_STREAMING_EXECUTION/streaming_native_benchmark.json`
+  (deterministic dense/expert/paged/unified benchmark JSON);
+- `docs/evidence/R11_8_STREAMING_EXECUTION/real_qwen25_1_5b_dense_paged.json`
+  (dense-only + combined dense/paged four-case bitwise parity and corruption
+  proof);
+- `docs/evidence/R11_8_STREAMING_EXECUTION/real_deepseek_coder_v2_lite_dynamic_experts.json`
+  (dynamic expert parity, 1290 native consumptions, corruption proof);
+- R11.7 paged evidence remains under `docs/evidence/R11_7_PAGED_KV/`.
+
+Honest limitations: CPU only; no GPU/CUDA/device tier; no async completion/
+overlap/prefetch/eviction policy in forgeCORE; no all-three single-model
+validation with available validated model scopes; exact supported tensor/model
+scopes and rejection rules are listed in [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).

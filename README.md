@@ -228,7 +228,7 @@ attention models with homogeneous geometry, F32/F16/BF16 host blocks, and no
 quantized KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap, device KV
 tier or GPU/CUDA paged claim; unsupported configurations fail explicitly.
 Native changes are isolated in the tracked ordered patch series
-(`patches/0001..0006` + `patches/native-manifest.json`) with maintenance
+(`patches/0001..0007` + `patches/native-manifest.json`) with maintenance
 procedures in [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md).
 See [`docs/PAGED_KV.md`](docs/PAGED_KV.md),
 [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md),
@@ -236,6 +236,51 @@ See [`docs/PAGED_KV.md`](docs/PAGED_KV.md),
 [`docs/evidence/R11_7_PAGED_KV/`](docs/evidence/R11_7_PAGED_KV/), and the
 preserved R11.6 evidence under
 [`docs/evidence/R11_6_PAGED_KV/`](docs/evidence/R11_6_PAGED_KV/).
+
+## Unified streaming execution (R11.8)
+
+`forge_core::streaming` provides one CPU-native lifecycle/generation and
+observation contract for externally supplied host resources consumed by native
+execution, with `STREAMING_CONTRACT_VERSION = 1` and `copied_bytes = 0` on
+direct paths:
+
+1. **Dynamic routed experts** — `StreamingExpertHandler` receives a
+   callback-scoped `StreamingExecution` handle in the actual pre-layer demand
+   callback; it can register actual selected `*_exps` slices as model-owned
+   64-byte-aligned `StreamingHostBuffer`s and bind them for CPU `MUL_MAT_ID`
+   without borrowing `Context`. Failed/panicked demand callbacks roll back
+   created resources; release completion/cancel/failure/panic retires remaining
+   window resources automatically. Callback mutation is authorized only for the
+   sole active and in-flight context. The R11.4 `ExpertDemandHandler` and
+   static host-slab APIs remain available.
+2. **Dense host weight buffers** — `Context::streaming_register_dense_buffer`/
+   `streaming_bind_dense_buffer` accept exact, unrepacked, rank-2 matrix bytes
+   for CPU layer weights (`blk.N.*.weight`) or `output.weight` (embeddings and
+   1-D tensors are rejected explicitly). Native CPU `MUL_MAT` reads the
+   model-owned aligned allocation directly; binding replacement and release are
+   quiescence/generation checked.
+3. **Paged KV blocks** — R11.7 external paged blocks keep their existing APIs,
+   and per-block native `read_count`/`write_count` are exposed through the same
+   `streaming_resources`/`streaming_state` observation surface with zero copy
+   bytes.
+
+`StreamingResourceObservation`, `StreamingBindOutcome`, `StreamingExecutionState`
+and typed `StreamingError` report resource/binding generations, native consume
+or read/write counts, identity, placement and explicit unsupported/busy/stale/
+rollback facts. Native validation is enforced in the C++ boundary (patch 0007),
+not only by Rust borrows; `forge-sys` probes all new layouts/constants. CPU
+only: GPU/VRAM/device streaming, async completion tokens, global budget policy
+and hidden weight copies are explicit non-claims. No single available validated
+model supports all three categories at once (paged-KV scope is dense
+`llama`/`qwen2`, expert demand is MoE): local real Qwen2.5-1.5B-Instruct Q4_0
+validated dense-only parity `0.0` plus combined dense external + external paged
+KV parity `0.0` across flash/no-flash × F16/F32; local real
+DeepSeek-Coder-V2-Lite-Instruct Q4_K_M validated dynamic expert streaming parity
+`0.0` with 1290 native consumptions and zero copied bytes. See
+[`docs/STREAMING_EXECUTION.md`](docs/STREAMING_EXECUTION.md),
+[`docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
+and evidence under
+[`docs/evidence/R11_8_STREAMING_EXECUTION/`](docs/evidence/R11_8_STREAMING_EXECUTION/).
 
 ## Controlled residency validation
 
@@ -270,7 +315,14 @@ and invalidation assumptions.
   synthetic fixtures.
 - `docs/GGUF_OWNERSHIP.md` — deliberate forgeCORE/RAMforge GGUF split.
 - [`docs/PAGED_KV.md`](docs/PAGED_KV.md) — R11.7 native external paged-KV
-  execution, R11.6 copy/repack bridge, validation/evidence and non-claims.
+  execution, R11.6 copy/repack bridge, R11.8 unified observations,
+  validation/evidence and non-claims.
+- [`docs/STREAMING_EXECUTION.md`](docs/STREAMING_EXECUTION.md) — R11.8 unified
+  native streaming execution architecture/API, lifecycle/rollback behavior,
+  validation evidence and limitations.
+- [`docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
+  — read-only RAMforge adapter contract for dense, expert and paged-KV unified
+  streaming.
 - [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md) —
   tracked native patch series, manifest, verification and upgrade/porting rules.
 - [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)
@@ -282,7 +334,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -291,10 +343,14 @@ and invalidation assumptions.
   inspection, checked quantization geometry, Linux residency contract
   primitives, the CPU host-slab expert boundary/static MoE placement contract
   (contract version 1), the R11.6 paged-KV descriptor/layout contract with its
-  explicit synchronous native sequence-state copy/repack bridge, and the R11.7
+  explicit synchronous native sequence-state copy/repack bridge, the R11.7
   native CPU external paged-KV execution path (direct external-block attention
   through per-sequence block tables; no internal contiguous KV allocation/copy
-  in paged mode; CPU llama/qwen2 F32/F16/BF16 scope).
+  in paged mode; CPU llama/qwen2 F32/F16/BF16 scope), and the R11.8 unified
+  CPU streaming execution contract (model-owned external host buffers for
+  dynamic routed experts and dense matrices with direct native consumption,
+  `copied_bytes = 0`, unified observations over expert/dense/paged-KV
+  resources, callback rollback/cleanup and generation/busy enforcement).
 - Implemented, hardware/opt-in dependent: static GPU offload configuration,
   CUDA layer staging/transfer lifecycle, bounded node-dispatch/mincore
   observation, scheduler trace and expert-routing observation. Recorded
@@ -315,7 +371,7 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Default CPU test result:
-  **465 passed, 0 failed, 38 ignored**; ignored tests are explicit
+  **477 passed, 0 failed, 40 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` and
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass.
@@ -330,6 +386,9 @@ and invalidation assumptions.
   include an MSRV job. Hosted CPU CI (docs/fixtures, CPU native build/lint/tests,
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
 - Remaining deferred work is recorded honestly in the roadmap: no GPU/VRAM
-  expert tier, no GPU/CUDA paged execution or device/quantized KV tier, no
-  generic backend-neutral staging abstraction yet (FC-5), no async/multi-
-  backend scheduler (FC-7+), and no release tag/published crates.
+  expert or dense streaming tier, no GPU/CUDA paged execution or device/
+  quantized KV tier, no async completion/overlap scheduler or all-three
+  single-model validation (paged-KV and expert-demand model scopes are
+  disjoint in the validated set), no generic backend-neutral staging
+  abstraction yet (FC-5), no async/multi-backend scheduler (FC-7+), and no
+  release tag/published crates.

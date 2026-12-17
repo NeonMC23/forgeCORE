@@ -232,6 +232,75 @@ export FORGE_LLAMA_DIR="/home/neon/Documents/CODE LOCAL/forge/native"
   verification are documented in `docs/NATIVE_BACKEND_MAINTENANCE.md` and
   `docs/VERIFICATION.md`.
 
+## R11.8 unified native streaming execution (2026-12-17)
+
+- **Verdict:** complete for the validated CPU scope. One unified external
+  resource lifecycle, generation/busy gate and observation surface now covers
+  dynamic routed-expert buffers, dense host weight buffers and R11.7 paged KV
+  blocks. GPU/VRAM/device streaming, asynchronous completion tokens, device KV
+  tiers and hidden copies remain explicit non-claims. R11.4 expert boundary,
+  R11.6 copy bridge and R11.7 native paged execution are preserved.
+- **Native changes (patch 0007):** model-scoped external resource registry
+  (`stream_resources`, dense tensor and `(tensor, expert)` binding maps,
+  binding generations, retired consume totals); native C ABI
+  `llama_streaming_contract_version() == 1` with resource desc/ref/bind/
+  observation/state structs and context register/unregister/bind/unbind/query
+  functions; CPU `MUL_MAT` reads the external dense pointer from the model
+  tensor's `expert_data[0]` override (generic/llamafile/IQP paths) and counts
+  actual consumption; expert `MUL_MAT_ID` uses bound external slots; paged-KV
+  cache adds per-block atomic read/write counters. Dense layout validation is
+  limited to CPU, host-backed, contiguous, unrepacked, rank-2
+  `blk.N.*.weight`/`output.weight` matrices (token embeddings and 1-D tensors
+  reject explicitly). Mutations enforce quiescence/exclusive gate, except
+  callback-scoped expert mutations for the sole active and in-flight context;
+  stale/duplicate/size/alignment/busy/not-bound/conflict errors reject
+  atomically and bind map updates are allocation-exception safe.
+- **forgeCORE API (contract version 1):** new `forge_core::streaming` module
+  and root exports: `StreamingError`, 64-byte-aligned `StreamingHostBuffer`
+  (model-owned store, context-drop safe), `StreamingResourceKind`,
+  `StreamingPlacement`, `StreamingResourceObservation`, `StreamingBindOutcome`,
+  `StreamingExecutionState`, `StreamingExpertHandler`, callback-scoped
+  `StreamingExecution`, and `Context::{streaming_register_resource,
+  streaming_register_dense_buffer, streaming_register_expert_buffer,
+  streaming_bind_resource, streaming_bind_dense_buffer,
+  streaming_bind_expert_resource, streaming_unbind_resource,
+  streaming_unregister_resource, streaming_resources, streaming_state,
+  streaming_resource_bytes, set_streaming_expert_demand_handler,
+  clear_streaming_expert_demand_handler}`. The Rust callback trampoline rolls
+  back resources registered during failed/panicked demand and guarantees
+  cleanup of window resources after release (completed/cancelled/error/panic);
+  classic `ExpertDemandHandler` remains mutually exclusive and compatible.
+- **Validation:** `streaming_execution` (10 deterministic tests) covers dense
+  layer-matrix external parity/consumption/zeroed-corruption/replacement and
+  context-drop lifetime; dynamic expert callback consumption/parity/corruption/
+  replacement/auto-cleanup; partial demand failure and panic rollback; combined
+  expert+dense and dense+paged execution; generation/stale/busy/duplicate/
+  validation errors; host-buffer alignment/clone. `public_api_contract`
+  exercises streaming exports/version/buffer validation. All R11.4 expert,
+  R11.6 copy-bridge and R11.7 paged tests remain green.
+- **Real-model evidence:** local Qwen2.5-1.5B-Instruct Q4_0 dense external
+  layer matrix (`blk.0.attn_q.weight`, Q4_0) matched contiguous baseline
+  prompt/next logits `0.0`; zeroing external bytes changed logits by
+  `2.740715981`; combined dense external + external paged KV across
+  flash/no-flash × F16/F32 matched baseline with diff `0.000000000` in all
+  four cases and positive dense/KV counters. Local DeepSeek-Coder-V2-Lite
+  Q4_K_M dynamic expert streaming matched baseline prompt/next logits `0.0`
+  across 26 MoE layers/52 windows with 1290 native expert consumptions and zero
+  copied bytes; zeroing first MoE layer external slices changed logits by
+  `15.349809647`. Deterministic JSON benchmark covers dense/expert/paged/
+  combined/lifecycle.
+- **Evidence:**
+  `docs/evidence/R11_8_STREAMING_EXECUTION/{streaming_native_benchmark.json,
+  real_qwen25_1_5b_dense_paged.json,
+  real_deepseek_coder_v2_lite_dynamic_experts.json}`; R11.7 paged evidence
+  remains under `docs/evidence/R11_7_PAGED_KV/`.
+- **Honest limit:** no single available validated model supports all three
+  categories at once (native paged-KV execution is limited to dense
+  `llama`/`qwen2` models while native expert demand is MoE); expert+dense and
+  dense+paged combinations are validated separately and deterministically
+  combined where applicable. See [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)
+  and [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md).
+
 ## R11.6 native paged-KV boundary (2026-12-16)
 
 - **Verdict:** partially complete / native PagedAttention blocked on pinned

@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, 2026-12-16).
+Status: **current reference** (FC-2, updated R11.8 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -82,6 +82,28 @@ lockstep.
   the decode thread and must not re-enter decode/context mutation. A binding
   call from inside a demand callback is permitted only when the context is the
   sole active and in-flight context; otherwise it returns `Busy`.
+- **Unified streaming execution (contract version 1, R11.8):**
+  `forge_core::streaming` and root exports: `STREAMING_CONTRACT_VERSION = 1`,
+  `StreamingError`, `StreamingHostBuffer` (64-byte-aligned model-owned host
+  allocation), `StreamingPlacement`, `StreamingResourceKind`,
+  `StreamingResourceObservation`, `StreamingBindOutcome`,
+  `StreamingExecutionState`, `StreamingExpertHandler`, `StreamingExecution`,
+  and `Context::{streaming_register_resource, streaming_register_dense_buffer,
+  streaming_register_expert_buffer, streaming_bind_resource,
+  streaming_bind_dense_buffer, streaming_bind_expert_resource,
+  streaming_unbind_resource, streaming_unregister_resource,
+  streaming_resources, streaming_state, streaming_resource_bytes,
+  set_streaming_expert_demand_handler,
+  clear_streaming_expert_demand_handler}`. CPU-only callback-scoped dynamic
+  routed-expert binding, unrepacked host dense-matrix binding consumed directly
+  by native `MUL_MAT`, and unified observations over expert/dense/paged-KV
+  resources. Native CPU direct consumption has `copied_bytes = 0`; legacy
+  R11.4 host-slab binding and R11.7/R11.6 paged-KV APIs remain available.
+  Typed `StreamingError` maps into stable `Error` prefixes (`invalid: `,
+  `unsupported: `, `context error: `, `backend error: `). No GPU/VRAM/device
+  streaming, async completion tokens or hidden copies are claimed; see
+  [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) and
+  [`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md).
 - **Paged KV boundary (contract version 1, R11.7):**
   `forge_core::paged_kv::{PagedKvFormat, PagedKvLayout, PagedKvBlockId,
   PagedKvBlockTable, PagedKvBlockMut, PagedKvBlockRef, PagedKvCapabilities,
@@ -102,7 +124,10 @@ lockstep.
   sequences, shared prefix/COW, truncation and lifecycle validation; quantized
   KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap models and
   GPU/CUDA paged execution are explicit unsupported/non-claims. See
-  `docs/PAGED_KV.md` and `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`.
+  R11.8 exposes paged blocks through the unified `streaming_resources`/
+  `streaming_state` observation surface with per-block native read/write
+  counters. See `docs/PAGED_KV.md` and
+  `docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`.
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -127,17 +152,21 @@ lockstep.
 - **1.0+:** standard semantic versioning. Removing/renaming a public item,
   changing a documented invariant, changing a native contract version, or
   making an optional feature mandatory requires a major version.
-- **Contract versions:** `RESIDENCY_CONTRACT_VERSION = 1` and
-  `EXPERT_CONTRACT_VERSION = 1` are checked against native
-  (`llama_model_residency_contract_version`, `llama_model_expert_contract_version`).
-  Increment these only for incompatible native semantic changes.
+- **Contract versions:** `RESIDENCY_CONTRACT_VERSION = 1`,
+  `EXPERT_CONTRACT_VERSION = 1`, `PAGED_KV_CONTRACT_VERSION = 1` and
+  `STREAMING_CONTRACT_VERSION = 1` are checked against native
+  (`llama_model_residency_contract_version`,
+  `llama_model_expert_contract_version`, `llama_paged_kv_contract_version`,
+  `llama_streaming_contract_version`). Increment these only for incompatible
+  native semantic changes.
 - **Error compatibility:** `Error` remains a string-backed type with stable
   domain prefixes (`invalid: `, `unsupported: `, `model error: `,
   `context error: `, `decode error: `, `logits error: `, `batch error: `,
   `staging error: `, `memory error: `, `state error: `, `gguf error: `,
   `tokenizer error: `, `sample error: `, `embeddings error: `, `backend error: `).
-  `ResidencyError` and `PagedKvError` are explicit enums. Callers may match
-  prefixes/typed errors; changing an existing prefix is breaking.
+  `ResidencyError`, `PagedKvError` and `StreamingError` are explicit enums.
+  Callers may match prefixes/typed errors; changing an existing prefix is
+  breaking.
 - **Deprecation:** public compatibility items are removed only after a
   documented deprecation/migration window; no compatibility API is removed in
   this campaign.
@@ -202,9 +231,11 @@ lockstep.
   concurrent same-context cancellation guarantee is claimed; native FFI is
   not to be called concurrently on the same context.
 - `Context` destruction releases native callbacks/observers before freeing the
-  native context. Model-scoped static expert bindings remain owned by the
-  native model and stay valid across context destruction until explicit unbind
-  or model unload; slabs are freed with the model.
+  native context. Model-scoped static expert bindings and R11.8 streaming
+  resource bindings remain owned by the native model; R11.8 external buffers
+  are owned by a model-level Rust store and stay valid across context
+  destruction until explicit unregister or model unload. Classic expert slabs
+  are freed with the model.
 - The native execution gate permits one synchronous `synchronize` boundary;
   it is not a promise of async scheduling or safe intra-decode release.
 
@@ -212,6 +243,7 @@ lockstep.
 
 `crates/forge-core/tests/public_api_contract.rs` exercises the public root
 re-exports, option/error contracts, contract-version constants, model/context
-lifetime basics, buffer facts, and expert-boundary type surface using the
-committed deterministic fixtures. It runs in the default CPU test suite and
-must remain green when notification/version changes are made.
+lifetime basics, buffer facts, expert-boundary and paged-KV type surfaces, and
+the R11.8 streaming surface/version/host-buffer validation using the committed
+deterministic fixtures. It runs in the default CPU test suite and must remain
+green when notification/version changes are made.

@@ -68,6 +68,7 @@ cargo test -p forge-core --test expert_boundary_cancel --locked
 cargo test -p forge-core --test expert_boundary_ffi_safety --locked
 cargo test -p forge-core --test paged_kv --locked
 cargo test -p forge-core --test paged_kv_execution --locked
+cargo test -p forge-core --test streaming_execution --locked
 cargo test -p forge-core --test public_api_contract --locked
 
 # Opt-in real-model paged-KV validation (requires a local standard-attention
@@ -79,7 +80,14 @@ FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
 FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
   cargo test -p forge-core --test paged_kv_real --locked -- --ignored --nocapture
 
-# Reproducible JSON microbenchmarks: R11.7 native paged execution and R11.6 bridge
+# Opt-in real-model R11.8 dense+paged and dynamic-expert streaming validation
+FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
+  cargo test -p forge-core --test streaming_native_real --locked -- --ignored --nocapture
+FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf \
+  cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
+
+# Reproducible JSON microbenchmarks: R11.8 streaming, R11.7 native paged and R11.6 bridge
+cargo run --quiet -p forge-core --example streaming_native_bench --locked
 cargo run --quiet -p forge-core --example paged_kv_native_bench --locked
 cargo run --quiet -p forge-core --example paged_kv_bench --locked
 
@@ -122,6 +130,12 @@ cargo run --quiet -p forge-core --example devices --locked
      `paged_kv_native_real` (R11.7 native external paged execution across
      flash/no-flash F32/F16) and `paged_kv_real` (R11.6 explicit copy/repack
      bridge preservation).
+   - R11.8 streaming real-model validation:
+     `FORGE_STREAMING_NATIVE_MODEL=<dense GGUF>` (falls back to
+     `FORGE_PAGED_KV_NATIVE_MODEL`/`FORGE_PAGED_KV_MODEL`) for
+     `streaming_native_real` (dense external buffer + combined dense/paged),
+     and `FORGE_STREAMING_EXPERT_MODEL=<MoE GGUF>` for
+     `streaming_expert_native_real` (callback dynamic expert binding).
 
    Run them explicitly with `cargo test ... -- --ignored`. If the required
    environment variable is missing, the test fails with a clear prerequisite
@@ -207,7 +221,7 @@ and checks:
 - native checkout HEAD equals the declared commit SHA and manifest pin;
 - exact tag matches when available;
 - no unexpected untracked/modified files exist in the native source tree;
-- every series patch hash matches the manifest;
+- every series patch hash matches the manifest (currently 7 ordered patches);
 - the series applies cleanly in order to a fresh pinned checkout materialized
   from `git archive` and reproduces all 24 changed files byte-for-byte.
 
@@ -269,3 +283,39 @@ Required on a dedicated machine/runner:
   `docs/evidence/R11_7_PAGED_KV/paged_kv_native_benchmark.json`.
 - Native integrity is checked against the manifest/patch series rather than a
   monolithic patch; see `docs/NATIVE_BACKEND_MAINTENANCE.md`.
+
+## R11.8 unified streaming execution verification and evidence
+
+- Default CPU workspace result at this revision: **477 passed, 0 failed, 40
+  ignored**; deterministic R11.8 coverage is `streaming_execution` (10 tests)
+  and the updated `public_api_contract` (6 tests) plus preserved
+  `expert_boundary` (8), `expert_boundary_cancel` (1),
+  `expert_boundary_ffi_safety` (1), `paged_kv_execution` (9) and `paged_kv`
+  (8).
+- `streaming_execution` covers external dense layer-matrix parity, native
+  `MUL_MAT` consume counts with `copied_bytes = 0`, zeroed-buffer corruption,
+  binding replacement, context-drop buffer lifetime, dynamic external expert
+  callback registration/binding/consumption/replacement/auto-cleanup,
+  partial-demand and panic rollback, combined expert+dense and dense+paged
+  execution, generation/stale/busy/duplicate/unsupported-layout rejection and
+  64-byte host-buffer alignment/clone.
+- Opt-in real-model validation (`--ignored`):
+  - `streaming_native_real` on local Qwen2.5-1.5B-Instruct Q4_0: dense-only
+    `blk.0.attn_q.weight` Q4_0 parity `0.0`, zeroed external diff
+    `2.740715981`, combined dense+paged flash/no-flash × F16/F32 parity
+    `0.000000000`, dense consume >0 and paged reads/writes >0, copied bytes 0.
+  - `streaming_expert_native_real` on local DeepSeek-Coder-V2-Lite Q4_K_M:
+    prompt/next parity `0.0`, 52 windows, 1290 expert consumptions, zero
+    copied bytes, zeroed first MoE layer external diff `15.349809647`.
+  - R11.7 `paged_kv_native_real` Qwen evidence remains unchanged.
+- Machine-readable evidence:
+  `docs/evidence/R11_8_STREAMING_EXECUTION/streaming_native_benchmark.json`
+  (`cargo run --quiet -p forge-core --example streaming_native_bench --locked`),
+  `real_qwen25_1_5b_dense_paged.json`,
+  `real_deepseek_coder_v2_lite_dynamic_experts.json`.
+- Native patch series now has 7 ordered patches (`patches/0001..0007` +
+  manifest); `python3 scripts/native_patches.py hash-check`,
+  `verify-applied` and clean-replay `verify-series` plus a fresh native build
+  pass. Limitations: CPU only, no GPU/device tier, no async completion, no
+  single-model all-three validation because paged-KV and expert-demand model
+  scopes are disjoint in the validated set.

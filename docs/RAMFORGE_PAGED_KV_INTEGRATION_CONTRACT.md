@@ -1,8 +1,12 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, 2026-12-17). This document defines the
-adapter boundary RAMforge may consume. No RAMforge file was modified while
-producing R11.7; RAMforge's manager and policies remain RAMforge-owned.
+Status: **current contract** (R11.7, updated R11.8 on 2026-12-17). This
+document defines the paged-KV adapter boundary RAMforge may consume. No
+RAMforge file was modified while producing R11.7/R11.8; RAMforge's manager and
+policies remain RAMforge-owned. R11.8 adds unified resource/state observations
+over the same R11.7 blocks; see
+[`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
+for dense buffers and dynamic expert resources and the combined adapter flow.
 
 ## 1. Ownership split
 
@@ -12,7 +16,10 @@ producing R11.7; RAMforge's manager and policies remain RAMforge-owned.
 - **forgeCORE owns:** safe validation/wrapping of host block registration and
   per-sequence logical-to-physical block tables, native context/block-table
   binding, direct native CPU paged KV store/attention execution, explicit
-  busy/stale/unsupported errors, and read-only execution counters.
+  busy/stale/unsupported errors, and read-only execution counters. R11.8 also
+  exposes unchanged R11.7 blocks through unified
+  `streaming_resources`/`streaming_state` observations with per-block native
+  read/write counts.
 - **Pinned llama.cpp/ggml (patched series):** performs CPU attention directly
   against registered external host blocks; it allocates no internal contiguous
   KV buffers in paged mode and never silently falls back to the contiguous
@@ -99,6 +106,16 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
   claims.
 - `Context::paged_kv_sequence_info(seq)` reports table generation, committed
   tokens, capacity tokens and block count.
+- **R11.8 unified observations (additive, same block state):**
+  `Context::streaming_resources(None)` (or
+  `Some(StreamingResourceKind::PagedKv)`) lists paged blocks with
+  `resource_id` = block id, generation, immutable/bound/refcount,
+  `read_count`/`write_count` (sum `consume_count == read_count`) and
+  `copied_bytes = 0`; `Context::streaming_state()` reports
+  `paged_registered_blocks`, `paged_active_sequences`, `paged_block_reads`,
+  `paged_token_writes`, `last_table_generation`, in-flight/synchronized state
+  and weight-resource totals/copy bytes. Per-block sums equal the state
+  totals. All R11.7 mutation/busy/generation rules are unchanged.
 
 ## 5. Compatibility and migration from R11.6
 
@@ -122,3 +139,7 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
 - Native access counters/benchmark
   `docs/evidence/R11_7_PAGED_KV/paged_kv_native_benchmark.json` and native
   patch-series manifest `patches/native-manifest.json`.
+- R11.8 unified streaming/paged evidence:
+  `docs/evidence/R11_8_STREAMING_EXECUTION/{streaming_native_benchmark.json,
+  real_qwen25_1_5b_dense_paged.json,real_deepseek_coder_v2_lite_dynamic_experts.json}`
+  and deterministic `streaming_execution` tests; no RAMforge files modified.

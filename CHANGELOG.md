@@ -5,6 +5,55 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R11.8 unified native streaming execution (2026-12-17)
+
+### Added
+
+- Unified native CPU streaming resource contract (`STREAMING_CONTRACT_VERSION = 1`)
+  covering dynamically bound routed-expert slices, external dense weight
+  matrices and existing R11.7 external paged-KV blocks.
+- Native patch 0007 (`patches/0007-streaming-execution-resources.patch`) and
+  updated `patches/native-manifest.json` (7-patch series, 24 changed-file
+  hashes): model-scoped resource registry/bindings, external dense `MUL_MAT`
+  pointer override in generic/llamafile/IQP CPU paths, callback-scoped expert
+  mutation gate, dense rank-2/name/layout/size/alignment validation, unified
+  resource/state C ABI and paged-KV per-block atomic read/write counters.
+- Safe Rust API in `forge_core::streaming` and `Context`: `StreamingError`,
+  64-byte-aligned `StreamingHostBuffer` with model-owned lifetime,
+  `StreamingResourceKind`, `StreamingPlacement`,
+  `StreamingResourceObservation`, `StreamingBindOutcome`,
+  `StreamingExecutionState`, `StreamingExpertHandler`, callback-scoped
+  `StreamingExecution`, and `Context::{streaming_register_resource,
+  streaming_register_dense_buffer, streaming_register_expert_buffer,
+  streaming_bind_resource, streaming_bind_dense_buffer,
+  streaming_bind_expert_resource, streaming_unbind_resource,
+  streaming_unregister_resource, streaming_resources, streaming_state,
+  streaming_resource_bytes, set_streaming_expert_demand_handler,
+  clear_streaming_expert_demand_handler}`. Failed/panicked demand callbacks
+  roll back registered resources; release completion/cancel/failure/panic
+  retires remaining window resources automatically.
+- `forge-sys` ABI mirrors, compile-time header probe constants and layout tests
+  for all streaming structs/enums/functions; contract-version/export checks in
+  `public_api_contract`.
+- Deterministic `streaming_execution` integration tests (10), opt-in real
+  `streaming_native_real` and `streaming_expert_native_real` tests, and
+  machine-readable `streaming_native_bench` example/JSON benchmark.
+- Documentation: `docs/STREAMING_EXECUTION.md`,
+  `docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`, updated paged-KV/expert/
+  API/integration/project-state/verification/roadmap/native-maintenance docs
+  and evidence under `docs/evidence/R11_8_STREAMING_EXECUTION/`.
+
+### Validation
+
+- Local real Qwen2.5-1.5B-Instruct Q4_0 dense external layer matrix parity
+  `0.0`, zeroed external diff `2.740715981`, combined dense external + external
+  paged KV four-case parity `0.000000000` with zero copied bytes.
+- Local real DeepSeek-Coder-V2-Lite-Instruct Q4_K_M dynamic expert streaming
+  parity `0.0`, 52 windows / 1290 native consumptions / zero copied bytes;
+  zeroed first MoE layer external diff `15.349809647`.
+- R11.4 expert, R11.6 copy-bridge and R11.7 paged-KV suites remain green; CPU
+  only with no GPU/device/async/all-three-model claims.
+
 ## Unreleased — R11.7 native external paged KV execution (2026-12-17)
 
 ### Added

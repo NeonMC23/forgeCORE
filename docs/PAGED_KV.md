@@ -1,8 +1,10 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7, 2026-12-17). Supersedes the R11.6
-capability blocker while preserving the R11.6 public copy-bridge APIs. Native
-pin remains `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; native
+Status: **current reference** (R11.7, updated R11.8 on 2026-12-17). Supersedes
+the R11.6 capability blocker while preserving the R11.6 public copy-bridge
+APIs; R11.8 exposes the same external blocks through the unified streaming
+resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)).
+Native pin remains `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; native
 changes are isolated in the tracked patch series and manifest
 ([`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md),
 [`patches/native-manifest.json`](../patches/native-manifest.json)).
@@ -231,6 +233,28 @@ reports contiguous vs paged decode-next timings, prompt/next parity, block
 counters and notes. It is a correctness-oriented microbenchmark, not a
 throughput claim for larger models.
 
+## 6b. R11.8 unified resource observations
+
+R11.8 adds no change to the R11.7 paged-KV configuration, block-table or
+lifecycle APIs. Registered paged blocks are now also enumerated by
+`Context::streaming_resources(None)` /
+`Context::streaming_resources(Some(StreamingResourceKind::PagedKv))` as
+`StreamingResourceObservation` values with `resource_id` (block id),
+`resource_generation`, `binding_generation` (last table generation),
+`byte_size`, `immutable`, `bound`, `ref_count`, `read_count`, `write_count`,
+`consume_count == read_count`, `placement = ExternalHost` and
+`copied_bytes = 0`. Per-block counts are read from native atomic counters in
+`llama_kv_cache`; their sums equal the unified
+`StreamingExecutionState::{paged_block_reads, paged_token_writes}`, which also
+reports registered/active counts and weight-consumption totals. **Verified:**
+`streaming_execution::combined_external_paged_kv_and_dense_weight_execution_observes_both_resources`
+and opt-in `streaming_native_real` (Qwen2.5-1.5B Q4_0 dense external layer
+matrix + external paged blocks; four flash/format cases, max abs diff
+`0.000000000`, both categories' consume/read/write counters positive).
+Evidence is under `docs/evidence/R11_8_STREAMING_EXECUTION/`; R11.7 evidence
+under `docs/evidence/R11_7_PAGED_KV/` remains valid. Paged mutation busy rules
+and R11.6 bridge semantics are unchanged.
+
 ## 7. Contract coverage status
 
 | Item | R11.7 status |
@@ -256,4 +280,6 @@ throughput claim for larger models.
   and is not used by R11.7 native paged attention during decode.
 
 See [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md)
-for the read-only RAMforge adapter contract.
+for the read-only RAMforge paged-KV adapter contract, and
+[`RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md)
+for the R11.8 unified streaming/paged observation adapter contract.

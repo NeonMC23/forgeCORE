@@ -25,10 +25,12 @@ after each milestone.
 | [`docs/GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md) | Current reference | Deliberate forgeCORE/RAMforge GGUF reader split and follow-up decision |
 | [`docs/MAPPING_LIFECYCLE.md`](MAPPING_LIFECYCLE.md) | Current reference | Native mapping identity, generation and invalidation guarantees |
 | [`docs/RESIDENCY_VALIDATION.md`](RESIDENCY_VALIDATION.md) | Current reference | Controlled page-residency experiment method and caveats |
-| [`docs/EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md) | Current reference | Static routed-expert host-slab binding and pre-layer actual-demand boundary |
-| [`docs/PAGED_KV.md`](PAGED_KV.md) | Current reference | R11.7 native external paged-KV execution, R11.6 copy/repack bridge, validation and non-claims |
+| [`docs/EXPERT_BOUNDARY.md`](EXPERT_BOUNDARY.md) | Current reference | Static routed-expert host-slab binding, pre-layer actual-demand boundary, and R11.8 callback-scoped dynamic external expert streaming |
+| [`docs/PAGED_KV.md`](PAGED_KV.md) | Current reference | R11.7 native external paged-KV execution, R11.6 copy/repack bridge, R11.8 unified observations, validation and non-claims |
+| [`docs/STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) | Current reference | R11.8 unified CPU streaming execution architecture/API, lifecycle, validation evidence and limitations |
 | [`docs/NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) | Current reference | Native patch series, manifest, verification, upgrade/conflict/porting procedures |
-| [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md) | Current reference | Read-only RAMforge adapter contract for native paged-KV execution |
+| [`docs/RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md) | Current reference | Read-only RAMforge adapter contract for native paged-KV execution and R11.8 unified observations |
+| [`docs/RAMFORGE_STREAMING_EXECUTION_CONTRACT.md`](RAMFORGE_STREAMING_EXECUTION_CONTRACT.md) | Current reference | Read-only RAMforge adapter contract for R11.8 dense/expert/KV unified streaming lifecycle |
 | [`docs/API_COMPATIBILITY.md`](API_COMPATIBILITY.md) | Current reference | Public/advanced/internal surface classification, semver/MSRV/feature/release policy and contracts |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Current | Unreleased changes and release notes |
 | [`docs/LICENSING.md`](LICENSING.md) | Current reference | Repository/upstream licensing and committed synthetic fixtures |
@@ -50,6 +52,7 @@ record instead.
 | [`docs/PHASE_6_ENGINEERING_REPORT.md`](PHASE_6_ENGINEERING_REPORT.md) | Phase 6 operator/graph/abort-safety report |
 | [`docs/evidence/R11_6_PAGED_KV/`](evidence/R11_6_PAGED_KV/) | R11.6 paged-KV copy-bridge benchmark and real Qwen2.5-1.5B validation JSON |
 | [`docs/evidence/R11_7_PAGED_KV/`](evidence/R11_7_PAGED_KV/) | R11.7 native paged-KV benchmark and real Qwen2.5-1.5B validation JSON |
+| [`docs/evidence/R11_8_STREAMING_EXECUTION/`](evidence/R11_8_STREAMING_EXECUTION/) | R11.8 unified streaming benchmark and real Qwen2.5-1.5B dense+paged / DeepSeek-Coder-V2-Lite dynamic-expert JSON |
 | [`docs/handoff/`](handoff/README.md) | Imported historical RAMforge V3.0.2 handoff package |
 | [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) | Archived pre-pivot source/tests (not compiled) |
 

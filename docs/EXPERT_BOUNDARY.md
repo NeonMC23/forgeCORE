@@ -1,8 +1,12 @@
 # Expert boundary and static MoE placement
 
-Status: **current reference** (R11.3, 2026-12-16). Native revision pin is
-unchanged (`v0.5.0`, `7fe450e19305b828c199d602c23a8337aaa1f03b`); the extension
-lives in the tracked native patch series (`patches/` + `patches/native-manifest.json`; see `NATIVE_BACKEND_MAINTENANCE.md`).
+Status: **current reference** (R11.3, updated R11.8 on 2026-12-17). Native
+revision pin is unchanged (`v0.5.0`,
+`7fe450e19305b828c199d602c23a8337aaa1f03b`); the extensions live in the
+tracked native patch series (`patches/` + `patches/native-manifest.json`; see
+[`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)). R11.4 static
+host-slab APIs remain; R11.8 adds callback-scoped external expert streaming via
+`StreamingExpertHandler`/`StreamingExecution` ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)).
 
 ## Purpose
 
@@ -31,6 +35,14 @@ demand boundary without guessing routing:
 - `Context::expert_boundary_events()`, `take_expert_boundary_events()`,
   `clear_expert_boundary_events()`, `expert_boundary_summary()`
 - `Context::expert_lifecycle_state() -> Result<ExpertLifecycleState>`
+- R11.8 callback-scoped dynamic expert streaming API:
+  `STREAMING_CONTRACT_VERSION = 1`, `StreamingExpertHandler`,
+  `StreamingExecution`, `StreamingHostBuffer`,
+  `StreamingResourceObservation`, `StreamingExecutionState`, and
+  `Context::{set_streaming_expert_demand_handler,
+  clear_streaming_expert_demand_handler, streaming_register_expert_buffer,
+  streaming_bind_expert_resource, streaming_unbind_resource,
+  streaming_unregister_resource, streaming_resources, streaming_state}`.
 
 The native contract version is `llama_model_expert_contract_version() == 1`;
 the separate residency contract remains version 1.
@@ -101,6 +113,32 @@ Callbacks run synchronously on the decode thread. They must not re-enter
 decode or mutate the same context; binding calls from inside the demand
 callback are supported only for the sole in-flight context.
 
+### R11.8 callback-scoped dynamic expert streaming
+
+`StreamingExpertHandler` receives a short-lived `StreamingExecution<'_>`
+session in `on_expert_demand` and `on_expert_release`, so it can register
+actual selected routed slices as model-owned 64-byte-aligned
+`StreamingHostBuffer`s and bind them without borrowing `Context`. Native
+`MUL_MAT_ID` reads the bound external pointer directly (no hidden copy:
+`copied_bytes = 0`) and increments per-resource native `consume_count`.
+Resources are model-scoped and generation-validated; dense and expert share
+the same gate and observation surface. Callback mutation is authorized only
+for the sole active and in-flight context; quiescent mutations may also occur
+between steps. The Rust trampoline rolls back resources registered during a
+failed/panicking demand and always retires resources still present after a
+release callback (completed, cancelled, failed or panicking); native abort/
+cancel paths remain clean and retryable. The classic `ExpertDemandHandler` API
+is preserved and mutually exclusive with the streaming handler on a context.
+No GPU/VRAM/async expert tier is claimed. Validation: deterministic
+`streaming_execution` (dynamic binding, native consumption, corruption,
+replacement, partial-failure/panic rollback, auto cleanup, combined
+expert+dense, lifecycle) on `tiny-dsv4.gguf`; opt-in real
+`streaming_expert_native_real` on DeepSeek-Coder-V2-Lite-Instruct Q4_K_M
+matched baseline prompt/next logits `0.0` with 52 windows, 1290 native
+consumptions and zero copied bytes; zeroing the first MoE layer external
+slices changed logits by `15.349809647`. Evidence:
+`docs/evidence/R11_8_STREAMING_EXECUTION/real_deepseek_coder_v2_lite_dynamic_experts.json`.
+
 ### Observation and lifecycle
 
 `Context::expert_boundary_events()` retains bounded Rust-side events (default
@@ -125,7 +163,13 @@ generation, effective placement (`HostBoundSlab`) and consume count.
   hints or a future split-decode contract and is not claimed here.
 - Native slab bytes are owned by forgeCORE/native and are reported separately
   from RAMforge's `SharedMemoryBudget`; no residency is inferred from page-cache
-  or mapping state.
+  or mapping state. R11.8 external expert buffers are model-owned aligned host
+  allocations consumed directly; they are likewise separate from RAMforge
+  budgets and reported as `placement = ExternalHost`, `copied_bytes = 0`.
+- R11.8 dynamic streaming requires CPU placement, bindable routed `*_exps`
+  tensors and the native `ffn_moe_topk`/`ffn_moe_out` boundary nodes; shared
+  experts are not externally bindable. Paged-KV execution supports dense
+  `llama`/`qwen2` models only, so combined all-three validation is not claimed.
 - Runtime CUDA hardware validation could not be run in this environment
   because CUDA runtime libraries were unavailable.
 
@@ -152,6 +196,15 @@ verifies the native `Cancelled` release, zero active windows, and clean retry.
 rejection, callback-scoped binding exclusivity across multiple contexts,
 observer-removal busy rejection, and bound-slice consumption/lifecycle facts.
 
-Real DeepSeek-Coder-V2-Lite validation is performed through the RAMforge
-bridge and recorded under RAMforge's
-`docs/research/R11_4_EXPERT_BOUNDARY/`.
+Real DeepSeek-Coder-V2-Lite validation for the R11.4 static boundary is
+performed through the RAMforge bridge and recorded under RAMforge's
+`docs/research/R11_4_EXPERT_BOUNDARY/`. R11.8 dynamic external expert
+validation is reproducible locally with:
+
+```sh
+FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf \
+  cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
+```
+
+Evidence for both deterministic and real R11.8 expert streaming is under
+`docs/evidence/R11_8_STREAMING_EXECUTION/`.

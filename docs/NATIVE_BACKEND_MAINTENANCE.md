@@ -1,10 +1,12 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.7, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8, 2026-12-17). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
-procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks and
-[`PAGED_KV.md`](PAGED_KV.md) for the R11.7 paged-KV contract.
+procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
+[`PAGED_KV.md`](PAGED_KV.md) for the R11.7 paged-KV contract and
+[`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md) for the R11.8 unified
+streaming execution contract.
 
 ## 1. Pin and source-of-truth layout
 
@@ -12,7 +14,7 @@ procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks and
 - Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0006-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0007-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -33,6 +35,7 @@ with ordered subsystem patches:
 | 4 | `0004-llama-context-runtime-staging-and-expert.patch` | Context lifetime gate, node observation, expert demand/release boundary, CUDA staging/pooling contracts, C wrappers |
 | 5 | `0005-llama-public-api-contracts.patch` | Public C ABI declarations/structs for the above contracts |
 | 6 | `0006-paged-kv-native-execution.patch` | R11.7 opt-in external paged-KV registry, per-sequence block tables, direct paged K/V store + attention custom ops, metadata-only KV cache, C ABI |
+| 7 | `0007-streaming-execution-resources.patch` | R11.8 model-scoped external expert/dense resource registry, direct CPU `MUL_MAT`/`MUL_MAT_ID` pointer consumption, callback-scoped expert gate, dense layout validation, unified streaming C ABI and per-block paged-KV read/write counters |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -54,8 +57,9 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full series in order, and compares the result byte for
-  byte with the active native checkout (ignoring `.git`, `__pycache__`, `*.pyc`).
+  archive`, applies the full 7-patch series in order, and compares the result
+  byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
+  `*.pyc`).
 
 `scripts/setup-native.sh` calls `apply`; `scripts/verify-native-pin.sh` calls
 `verify-series`; `scripts/setup-native-cuda.sh` calls `verify-applied`.
@@ -90,6 +94,40 @@ Native C ABI additions live in `include/llama.h` under the paged-KV contract
 version 1 section and `src/llama-context.cpp` wrappers. Mirroring Rust
 bindings/layout probes are in `crates/forge-sys`; safe API is in
 `crates/forge-core/src/paged_kv.rs` and `context/paged_kv.rs`.
+
+### R11.8 unified streaming execution summary (patch 0007)
+
+- `llama_model::impl` owns the model-scoped streaming resource map
+  (`stream_resources`) plus dense and `(tensor, expert)` binding maps, binding
+  generation and retired consume totals. Dense resources use the trailing
+  `ggml_tensor::expert_data[0]` slot as a read-only external pointer override;
+  expert resources use the existing per-expert `expert_data` slot tables.
+- CPU `ggml_compute_forward_mul_mat` (generic vector-dot, llamafile paths and
+  chunk kernel) and IQP `MUL_MAT` read the external dense pointer and increment
+  its atomic consume counter on worker 0; expert `MUL_MAT_ID` slots already do
+  the same. Kernel execution allocates/copies no weight bytes (`copied_bytes =
+  0`).
+- Dense validation requires CPU placement, host-buffer-backed contiguous
+  unrepacked (`extra == nullptr`), rank-2 (`ggml_n_dims == 2`) model matrices
+  named `blk.N.*.weight` or `output.weight`; `token_embd.weight` and 1-D norm
+  tensors reject with `LLAMA_STREAM_UNSUPPORTED_LAYOUT`. Exact byte size,
+  pointer alignment and read-only access are checked before mutation. Expert
+  registration validates routed bindable layout, expert range and exact
+  `nb[2]` slice size.
+- `llama_context::mutate_stream_resource` enforces the native gate: dense
+  mutations require quiescence/exclusive execution gate; expert mutations are
+  also allowed inside the native demand/release callback only for the sole
+  active and in-flight context. Stale resource/binding generations, duplicates,
+  bound unregister, not-bound unbind and competing legacy host-slab conflicts
+  return explicit streaming statuses without partial mutation; bind map updates
+  are allocation-exception safe. Legacy R11.4 copy-slab APIs remain and check
+  both directions for conflicts.
+- `llama_streaming_contract_version() == 1`; C ABI declarations/structs live in
+  `include/llama.h` and wrappers in `src/llama-context.cpp`. `llama_kv_cache`
+  adds per-block atomic read/write counters exposed through the unified
+  observation/state queries. Rust mirrors/probes are in `crates/forge-sys`;
+  safe API is in `crates/forge-core/src/streaming.rs` and
+  `context/streaming.rs`.
 
 ## 4. Reproducing the native build
 
@@ -138,8 +176,9 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
 3. Apply the series in order and resolve conflicts per patch:
    - port behavior into the new upstream structure rather than replacing
      upstream files wholesale;
-   - preserve R11.7 external-block/no-internal-cache guarantees and the
-     explicit unsupported-feature rejections;
+   - preserve R11.7 external-block/no-internal-cache guarantees, R11.8
+     direct external dense/expert pointer consumption with zero hidden copies
+     and the explicit unsupported-feature rejections;
    - refresh each patch diff and manifest hashes.
 4. Rebuild `forge-sys` (its build script compiles a C ABI probe against the
    actual headers and fails on layout/symbol drift).
@@ -157,9 +196,10 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
 - Keep upstream layering: public C API (`include/llama.h`) + `src/llama-context.cpp`
   wrappers; model/cache logic in `src/`; generic GGML hooks in `ggml/`.
 - Preserve existing contracts: R11.2 residency/lifetime, R11.3/R11.4 expert
-  boundary and concurrency guarantees, R11.6 copy bridge, and R11.7 native
-  paged execution. If an upstream API forces a contract change, bump the native
-  contract version and document the breaking change.
+  boundary and concurrency guarantees, R11.6 copy bridge, R11.7 native paged
+  execution, and R11.8 unified streaming resources/observations. If an upstream
+  API forces a contract change, bump the native contract version and document
+  the breaking change.
 - Never add hidden fallback from paged to contiguous attention; keep explicit
   status/error returns (`LLAMA_PAGED_KV_*`).
 - For unsupported CPU SIMD/architecture paths, keep the documented scalar/ggml
@@ -171,7 +211,13 @@ Rust repository). It does not modify RAMforge or forgeCORE's Rust lockfile.
 ```sh
 sh scripts/verify-native-pin.sh
 sh scripts/verify.sh
+cargo test -p forge-core --test streaming_execution --locked
 FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
   cargo test -p forge-core --test paged_kv_native_real --locked -- --ignored --nocapture
+FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
+  cargo test -p forge-core --test streaming_native_real --locked -- --ignored --nocapture
+FORGE_STREAMING_EXPERT_MODEL=/path/to/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf \
+  cargo test -p forge-core --test streaming_expert_native_real --locked -- --ignored --nocapture
 cargo run --quiet -p forge-core --example paged_kv_native_bench --locked
+cargo run --quiet -p forge-core --example streaming_native_bench --locked
 ```

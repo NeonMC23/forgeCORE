@@ -127,6 +127,12 @@ The tracked series adds several narrow capabilities:
   `qwen2` standard-attention graphs with F32/F16/BF16 host blocks; unsupported
   models/configs fail explicitly. See [`PAGED_KV.md`](PAGED_KV.md) and
   [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md).
+- R11.8 unified streaming execution (CPU, patch 0007): model-scoped external
+  resource registry and C ABI v1 for direct host dense-matrix `MUL_MAT` and
+  callback-scoped routed-expert `MUL_MAT_ID` consumption (`copied_bytes = 0`),
+  dense layout/alignment validation, unified resource/state observations and
+  per-block paged-KV read/write counters. R11.4 host-slab and R11.7/R11.6
+  paged-KV APIs are preserved. See [`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).
 - Build-time ABI verification: `forge-sys/build.rs` requires the pinned
   headers unconditionally, checks every bound `llama_*`/`ggml_*` declaration
   against those headers, compiles a small C probe against the actual headers,
