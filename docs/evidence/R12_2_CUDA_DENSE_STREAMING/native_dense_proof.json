@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "proof": "r12_2_cuda_dense_streaming",
+  "timestamp_unix_secs": 1797528170,
+  "status": "complete",
+  "executed_on_gpu": true,
+  "device": {"gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU", "gpu_uuid": "ef7fd3404f6382d10104881539800c41", "pci_bus_id": "0000:01:00.0", "ggml_device_name": "CUDA0", "ggml_backend_name": "CUDA", "cuda_ordinal": 0, "driver_version": 13050},
+  "backend": {"name": "CUDA0", "identity_match": "PciBusId", "explicit_non_owning_device_buffer_wrap": true, "shared_stream": false, "shared_event_or_fence": false, "external_device_pointer_import_implicit": false},
+  "direct_consumption": {"native_proc": "ggml_backend_cuda_buffer_from_device_ptr", "non_owning_ggml_buffer": true, "r12_resource_ownership": "registered", "device_pointer_matches_ggml_buffer_base": true, "execution_staging_copy_bytes": 0, "registered_before_weight_upload": true, "post_registration_upload_ns": 18176, "in_place_update_upload_ns": 6847, "in_place_update_changed_output": true},
+  "operation": {"kind": "f32_matmul", "tensor_name": "blk.0.attn_q.weight", "weight_shape": [32, 16], "activation_shape": [32, 12], "output_shape": [16, 12], "cpu_reference": "scalar_dot_product", "post_registration_max_abs_diff": 0.00000072, "in_place_update_max_abs_diff": 0.00000060, "in_place_update_vs_first_max_abs_diff": 5.35384035, "tolerance": 0.0001, "within_tolerance": true},
+  "observations": {"consume_count_after_two_ops": 2, "read_count_after_two_ops": 2, "copied_bytes": 0, "simultaneous_readers": 2, "binding_generation": 1, "release_while_inflight_deferred": true, "release_was_bound": true, "destroyed_while_inflight": 0, "destroyed_after_lease_drop": 0, "destroyed_after_shutdown": 1, "shutdown_live_resources": 0, "shutdown_inflight_operations": 0, "shutdown_copied_bytes": 0},
+  "timings_ns": {"register_external_buffer": 48929, "first_native_matmul_end_to_end": 51784464, "release_request": 11939},
+  "cleanup": {"r12_view_count_after_drop": 0, "r12_owned_bytes": 0, "r12_registered_bytes": 0, "r12_inflight_operations": 0, "runtime_shutdown": true},
+  "scope": {"supported_types": ["F32"], "supported_layout": "contiguous rank-2 blk.<layer>.*.weight or output.weight", "unsupported": ["quantized", "repacked", "non-F32", "mutable dense", "CUDA experts", "CUDA paged KV"]},
+  "notes": [
+    "Weights were uploaded to the external R12.0 CUDA allocation after registration; parity proves native kernel consumption of that exact allocation.",
+    "No full-weight staging copy occurs on the validated direct path; ggml CUDA wraps the device pointer in a non-owning buffer via patch 0009.",
+    "R12.3 dynamic CUDA experts and R12.4 CUDA paged KV are not implemented or claimed by this proof."
+  ]
+}

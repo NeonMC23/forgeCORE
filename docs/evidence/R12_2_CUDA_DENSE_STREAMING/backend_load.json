@@ -1,0 +1,108 @@
+{
+  "artifact": {
+    "is_symlink": true,
+    "ldd_error": "",
+    "ldd_found_count": 13,
+    "link_dependencies_complete": true,
+    "missing_runtime_libraries": [],
+    "mtime_unix_secs": 1797527853,
+    "mtime_utc": "2026-12-17T17:17:33Z",
+    "needed": [
+      "libc.so.6",
+      "libcublas.so.13",
+      "libcublasLt.so.13",
+      "libcuda.so.1",
+      "libcudart.so.13",
+      "libgcc_s.so.1",
+      "libggml-base.so.0",
+      "libm.so.6",
+      "libstdc++.so.6"
+    ],
+    "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so",
+    "present": true,
+    "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1",
+    "sha256": "bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e",
+    "size_bytes": 45891784
+  },
+  "artifact_discovery": {
+    "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so",
+    "status": "found"
+  },
+  "build_dir": "/var/tmp/forge-toolchain/native-r1211/build-cuda",
+  "command": "verify-load",
+  "detail": "loaded ggml backend registry with 1 CUDA device(s)",
+  "exit_code": 0,
+  "missing_runtime_libraries": [],
+  "probe": {
+    "backend_devices": [
+      {
+        "description": "NVIDIA GeForce RTX 3050 Laptop GPU",
+        "device_type": 1,
+        "index": 0,
+        "name": "CUDA0"
+      },
+      {
+        "description": "11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz",
+        "device_type": 0,
+        "index": 1,
+        "name": "CPU"
+      }
+    ],
+    "cuda_device_count": 1,
+    "error": null,
+    "explicit_backend_load": false,
+    "explicit_backend_load_note": "artifact is statically linked or lacks ggml_backend_init; using registry load_all",
+    "ggml_device_count": 2,
+    "load_target": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml.so",
+    "loaded": true,
+    "missing_libraries": [],
+    "stage": "runtime_ok"
+  },
+  "probe_process": {
+    "returncode": 0,
+    "stderr": "ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):\n  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB\n",
+    "stdout": "{\"stage\": \"runtime_ok\", \"loaded\": true, \"error\": null, \"missing_libraries\": [], \"backend_devices\": [{\"index\": 0, \"name\": \"CUDA0\", \"description\": \"NVIDIA GeForce RTX 3050 Laptop GPU\", \"device_type\": 1}, {\"index\": 1, \"name\": \"CPU\", \"description\": \"11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz\", \"device_type\": 0}], \"load_target\": \"/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml.so\", \"explicit_backend_load\": false, \"explicit_backend_load_note\": \"artifact is statically linked or lacks ggml_backend_init; using registry load_all\", \"ggml_device_count\": 2, \"cuda_device_count\": 1}\n"
+  },
+  "runtime_initialization": {
+    "backend_devices": [
+      {
+        "description": "NVIDIA GeForce RTX 3050 Laptop GPU",
+        "device_type": 1,
+        "index": 0,
+        "name": "CUDA0"
+      },
+      {
+        "description": "11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz",
+        "device_type": 0,
+        "index": 1,
+        "name": "CPU"
+      }
+    ],
+    "cuda_device_count": 1,
+    "error": null,
+    "stage": "runtime_ok",
+    "status": "ok"
+  },
+  "schema_version": 1,
+  "source_pin": {
+    "llama_dir": "/var/tmp/forge-toolchain/native-r1211",
+    "manifest_expected_commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "manifest_patch_count": 9,
+    "native_patch_hash_check": {
+      "output": "native-patches: 9 patch hashes verified",
+      "returncode": 0
+    },
+    "native_patch_verify_applied": {
+      "output": "native-patches: applied series verified: all 26 patched files match manifest hashes",
+      "returncode": 0
+    },
+    "root": "/home/neon/Documents/CODE LOCAL/forge/forgeCORE",
+    "src": "/var/tmp/forge-toolchain/native-r1211/src",
+    "src_head": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "src_present": true,
+    "status": "ok"
+  },
+  "stage": "runtime_initialization",
+  "status": "ok",
+  "timestamp_utc": "2026-12-17T17:19:15Z"
+}

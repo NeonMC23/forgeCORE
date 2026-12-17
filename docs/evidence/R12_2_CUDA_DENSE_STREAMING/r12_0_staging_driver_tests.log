@@ -1,0 +1,23 @@
+   Compiling forge-staging v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-staging)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/lib.rs (target/debug/build/forge-staging/f66d4544e39b6b74/out/forge_staging-f66d4544e39b6b74)
+
+running 9 tests
+test tests::allocation_failure_and_duplicate_release_are_typed ... ok
+test tests::invalid_arguments_are_typed ... ok
+test batch_submission_starts_and_completes_with_external_pointers ... ok
+test tests::pageable_transfer_is_available_and_measured ... ok
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ok
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ok
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ok
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ok
+test benchmarks::transfer_benchmark_matrix ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.79s
+
+   Doc-tests forge_staging
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

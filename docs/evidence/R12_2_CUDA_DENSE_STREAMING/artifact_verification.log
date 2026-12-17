@@ -1,0 +1,3 @@
+cuda-backend verify-artifact: status=ok stage=artifact_verification
+  artifact: /var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1 sha256=bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e missing_libs=[]
+  detail: artifact structure, symbols, config and load dependencies verified

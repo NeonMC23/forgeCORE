@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "milestone": "R12.2",
+  "upstream_pin": {
+    "tag": "v0.5.0",
+    "commit": "7fe450e19305b828c199d602c23a8337aaa1f03b"
+  },
+  "patch_series": {
+    "count": 9,
+    "changed_files": 26,
+    "patch_0009_sha256": "f66e4aafb0c4873259809c538a0b41993b641f918b306a85e014a3572a3f4345"
+  },
+  "toolchain": {
+    "cuda": "13.5.37",
+    "cmake": "4.5.1",
+    "host_compiler": "GCC 16.2.1",
+    "driver_version_note": "CUDA UMD/driver API 13050"
+  },
+  "build": {
+    "checkout": "/var/tmp/forge-toolchain/native-r1211/src",
+    "cuda_build_dir": "/var/tmp/forge-toolchain/native-r1211/build-cuda",
+    "artifact": "libggml-cuda.so.0.25.1",
+    "artifact_sha256": "bf38e9f0d7446229bd17dabda22918f7675bde43db00c974827dca983687b34e",
+    "cuda_build_log": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/native_cuda_build.log",
+    "cuda_build_log_sha256": "a112d221db5be84860581a9eff49cae307a84bc040d087b44b5da66d323dfe48",
+    "cpu_build_log": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/native_cpu_build.log",
+    "cpu_build_log_sha256": "b18a160a23fa7c97ca6835caff663fa2a9f4491f73d8f404fb2fa597b776f2e2"
+  },
+  "native_proof": {
+    "path": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/native_dense_proof.json",
+    "sha256": "d6095871871dfd268345a707d960a0f133c4fb42c8a8cc0722837b7868b07ee1"
+  },
+  "benchmark": {
+    "path": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/cuda_dense_streaming_benchmark.json",
+    "sha256": "b775ccf9f096ac1a3626284206b2b91deda5d4c9379bd848862987695c64bd8d"
+  },
+  "capability_matrix": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json"
+}

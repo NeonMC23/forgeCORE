@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "benchmark": "r12_2_cuda_dense_streaming",
+  "timestamp_unix_secs": 1797528171,
+  "status": "complete",
+  "executed_on_gpu": true,
+  "device": {"gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU", "gpu_uuid": "ef7fd3404f6382d10104881539800c41", "pci_bus_id": "0000:01:00.0", "ggml_device_name": "CUDA0", "driver_version": 13050},
+  "shape": {"k": 128, "m": 64, "n": 64, "weight_bytes": 32768, "activation_bytes": 32768, "output_elements": 4096},
+  "metrics_ns": {
+    "external_alloc_view_register_release_cycle": {"iterations":5,"min_ns":12826,"p50_ns":15966,"p95_ns":61569,"max_ns":61569,"avg_ns":24613.60},
+    "register_external_dense_warm": 18706,
+    "post_registration_h2d_weight_upload": 40413,
+    "bind_dense": {"iterations":8,"min_ns":391,"p50_ns":408,"p95_ns":3523,"max_ns":3523,"avg_ns":972.38},
+    "unbind_dense": {"iterations":8,"min_ns":464,"p50_ns":531,"p95_ns":3375,"max_ns":3375,"avg_ns":865.75},
+    "final_bind": 442,
+    "direct_external_matmul_end_to_end": {"iterations":16,"min_ns":26668,"p50_ns":40039,"p95_ns":285218,"max_ns":285218,"avg_ns":54368.38},
+    "contiguous_weight_tensor_upload": {"iterations":5,"min_ns":13353,"p50_ns":14921,"p95_ns":25000,"max_ns":25000,"avg_ns":16423.80},
+    "contiguous_baseline_matmul_end_to_end": {"iterations":16,"min_ns":22727,"p50_ns":35636,"p95_ns":241751,"max_ns":241751,"avg_ns":45683.62},
+    "resource_observation": {"iterations":100,"min_ns":176,"p50_ns":180,"p95_ns":212,"max_ns":3802,"avg_ns":220.06},
+    "session_synchronize_idle": {"iterations":50,"min_ns":303,"p50_ns":315,"p95_ns":344,"max_ns":3013,"avg_ns":371.16},
+    "release_request_with_held_output": 10489
+  },
+  "parity": {"cpu_reference": "scalar_dot_product", "tolerance": 0.0001, "direct_max_abs_diff": 0.00000334, "contiguous_max_abs_diff": 0.00000334, "within_tolerance": true},
+  "direct_consumption": {"registered_before_weight_upload": true, "device_pointer_matches_ggml_buffer_base": true, "execution_staging_copy_bytes": 0, "copied_bytes": 0, "consumed_operations": 18, "read_count": 18},
+  "cleanup": {"release_while_held_output_deferred": true, "destroyed_during_defer": 5, "destroyed_after_output_history_drop": 6, "shutdown_live_resources": 0, "shutdown_inflight_operations": 0, "shutdown_destroyed_resources": 6, "r12_view_count": 0, "r12_registered_bytes": 0, "r12_owned_bytes": 0, "r12_inflight_operations": 0},
+  "interpretation": [
+    "direct_external_matmul and contiguous_baseline measure the same eager safe matmul path; no performance advantage is claimed without measured evidence beyond these medians.",
+    "direct external execution reports zero staging copy bytes; contiguous weight upload is an explicit baseline setup cost, not a direct-path copy.",
+    "Timings are host wall-clock medians on this RTX 3050 and include Python-free Rust/ggml dispatch overhead."
+  ]
+}
