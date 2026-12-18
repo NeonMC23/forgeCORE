@@ -11,7 +11,10 @@ use crate::gpu::expert::{ContextGpuExpertStreaming, GpuExpertBufferDescriptor};
 use crate::gpu::GpuBuffer;
 use crate::gpu::{GpuDeviceId, GpuError, GpuRuntime};
 use crate::native_streaming::NativeStreamingResourceRef;
-use crate::native_streaming::{NativeStreamingObservation, NativeStreamingState};
+use crate::native_streaming::{
+    NativeStreamingObservation, NativeStreamingReleaseCompletion, NativeStreamingReleaseOutcome,
+    NativeStreamingState,
+};
 use crate::streaming::StreamingBindOutcome;
 
 impl Context {
@@ -98,10 +101,39 @@ impl Context {
         &mut self,
         resource_id: u64,
         resource_generation: u64,
-    ) -> Result<crate::native_streaming::NativeStreamingReleaseOutcome, GpuError> {
+    ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
         let raw = self.raw;
         let state = self.gpu_expert_state_mut()?;
         state.release_expert_buffer(raw, resource_id, resource_generation)
+    }
+
+    /// Release an unbound model-level expert resource and retain an
+    /// exact-generation completion handle.
+    pub fn gpu_expert_release_buffer_with_completion(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        let raw = self.raw;
+        let state = self.gpu_expert_state_mut()?;
+        state.release_expert_buffer_with_completion(raw, resource_id, resource_generation)
+    }
+
+    pub fn gpu_expert_release_completion(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
+            GpuError::InvalidState("GPU expert streaming is not open".to_string())
+        })?;
+        state.release_completion(resource_id, resource_generation)
     }
 
     pub fn gpu_expert_resource_observation(

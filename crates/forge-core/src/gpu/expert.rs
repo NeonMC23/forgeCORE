@@ -19,9 +19,9 @@ use crate::gpu::{
 use crate::native_streaming::{
     NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
-    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseOutcome,
-    NativeStreamingResourceDescriptor, NativeStreamingResourceRef, NativeStreamingRetention,
-    NativeStreamingState,
+    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseCompletion,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceDescriptor, NativeStreamingResourceRef,
+    NativeStreamingRetention, NativeStreamingState,
 };
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
 use crate::tensor::Tensor;
@@ -526,6 +526,55 @@ impl ExpertStore {
             }
         }
         Ok(outcome)
+    }
+
+    pub(crate) fn release_with_completion(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        self.registry
+            .check_live(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        let (outcome, completion) = self
+            .registry
+            .release_with_completion(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        if let Some(meta) = self.slices.remove(&(resource_id, resource_generation)) {
+            if !self
+                .slices
+                .values()
+                .any(|candidate| candidate.tensor_name == meta.tensor_name)
+            {
+                self.specs.remove(&meta.tensor_name);
+            }
+        }
+        Ok((outcome, completion))
+    }
+
+    pub(crate) fn release_completion(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.registry
+            .release_completion(resource_id, resource_generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn released_outcome(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Option<NativeStreamingReleaseOutcome> {
+        self.registry
+            .released_outcome(resource_id, resource_generation)
     }
 
     pub(crate) fn observation(
@@ -1310,6 +1359,48 @@ impl GpuExpertStreaming {
         self.store.release(resource_id, resource_generation)
     }
 
+    /// Request release and retain an exact-generation completion handle.
+    pub fn release_expert_resource_with_completion(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        self.session.ensure_session_open()?;
+        if self
+            .store
+            .released_outcome(resource_id, resource_generation)
+            .is_some()
+        {
+            let completion = self
+                .store
+                .release_completion(resource_id, resource_generation)?;
+            let outcome = self
+                .store
+                .released_outcome(resource_id, resource_generation)
+                .ok_or_else(|| GpuError::Internal("released outcome disappeared".to_string()))?;
+            return Ok((outcome, completion));
+        }
+        self.cached_tensors.clear();
+        self.store
+            .release_with_completion(resource_id, resource_generation)
+    }
+
+    pub fn release_completion(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store
+            .release_completion(resource_id, resource_generation)
+    }
+
     pub fn resource_observation(
         &self,
         resource_id: u64,
@@ -1662,6 +1753,56 @@ impl ContextGpuExpertStreaming {
         let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
         self.native_unregister(raw_ctx, reference)?;
         self.store.release(resource_id, resource_generation)
+    }
+
+    pub(crate) fn release_expert_buffer_with_completion(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        if self
+            .store
+            .released_outcome(resource_id, resource_generation)
+            .is_some()
+        {
+            let outcome = self
+                .store
+                .released_outcome(resource_id, resource_generation)
+                .ok_or_else(|| GpuError::Internal("released outcome disappeared".to_string()))?;
+            let completion = self
+                .store
+                .release_completion(resource_id, resource_generation)?;
+            return Ok((outcome, completion));
+        }
+        let observation = self.store.observation(resource_id, resource_generation)?;
+        if observation.bound {
+            return Err(GpuError::Busy(
+                "expert resource must be unbound before release".to_string(),
+            ));
+        }
+        let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
+        self.native_unregister(raw_ctx, reference)?;
+        self.store
+            .release_with_completion(resource_id, resource_generation)
+    }
+
+    pub(crate) fn release_completion(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.store
+            .release_completion(resource_id, resource_generation)
     }
 
     pub(crate) fn sync_from_native(

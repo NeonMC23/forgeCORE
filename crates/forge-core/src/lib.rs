@@ -119,8 +119,11 @@ pub use model::{
 pub use native_streaming::{
     NativeStreamingLease, NativeStreamingLeaseMode, NativeStreamingObservation,
     NativeStreamingOperationLease, NativeStreamingOwnership, NativeStreamingPlacement,
-    NativeStreamingReleaseOutcome, NativeStreamingResourceDescriptor, NativeStreamingResourceRef,
-    NativeStreamingState, NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION,
+    NativeStreamingReleaseCompletion, NativeStreamingReleaseObservation,
+    NativeStreamingReleaseOutcome, NativeStreamingReleaseState, NativeStreamingResourceDescriptor,
+    NativeStreamingResourceRef, NativeStreamingState,
+    NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION,
+    NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION,
 };
 pub use paged_kv::{
     PagedKvBlockId, PagedKvBlockMapping, PagedKvBlockMut, PagedKvBlockRef, PagedKvBlockTable,

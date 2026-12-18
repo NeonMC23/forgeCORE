@@ -26,8 +26,9 @@ use crate::gpu::{
 use crate::native_streaming::{
     NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
-    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseOutcome,
-    NativeStreamingResourceDescriptor, NativeStreamingResourceRef, NativeStreamingState,
+    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseCompletion,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceDescriptor, NativeStreamingResourceRef,
+    NativeStreamingState,
 };
 use crate::runtime::{matmul, matmul_async};
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
@@ -661,6 +662,59 @@ impl GpuDenseStreaming {
         drop(removed);
         self.registry
             .release(resource_id, resource_generation)
+            .map_err(map_streaming_error)
+    }
+
+    /// Request release and retain an exact-generation completion handle.
+    /// Repeated requests for the same id/generation return the recorded
+    /// outcome deterministically without affecting newer allocations.
+    pub fn release_dense_resource_with_completion(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        self.session.ensure_session_open()?;
+        if self
+            .registry
+            .released_outcome(resource_id, resource_generation)
+            .is_some()
+        {
+            let completion = self
+                .registry
+                .release_completion(resource_id, resource_generation)
+                .map_err(map_streaming_error)?;
+            let outcome = self
+                .registry
+                .released_outcome(resource_id, resource_generation)
+                .ok_or_else(|| GpuError::Internal("released outcome disappeared".to_string()))?;
+            return Ok((outcome, completion));
+        }
+        self.registry
+            .check_live(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        let removed = self.tensors.remove(&(resource_id, resource_generation));
+        drop(removed);
+        self.registry
+            .release_with_completion(resource_id, resource_generation)
+            .map_err(map_streaming_error)
+    }
+
+    /// Obtain the completion handle for an active or already released exact
+    /// `(resource_id, resource_generation)`.
+    pub fn release_completion(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.session.ensure_session_open()?;
+        self.registry
+            .release_completion(resource_id, resource_generation)
             .map_err(map_streaming_error)
     }
 

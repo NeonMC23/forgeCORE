@@ -13,16 +13,20 @@
 //! native operation tokens, or tensor/graph retentions keep the payload alive
 //! until the last reference drops. This is the deferred-destruction rule.
 
-use crate::gpu::GpuDeviceId;
+use crate::gpu::{GpuDeviceId, GpuError};
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Version of the shared native streaming resource lifecycle contract.
 pub const NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION: u32 = 1;
+
+/// Version of the per-resource deferred-release completion contract.
+pub const NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION: u32 = 1;
 
 /// Effective memory placement of a native streaming resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,6 +134,172 @@ pub struct NativeStreamingReleaseOutcome {
     pub deferred: bool,
 }
 
+/// State of one resource's deferred release and physical destruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeStreamingReleaseState {
+    /// Resource is still logically active in the registry.
+    Active,
+    /// Logical release requested; payload is retired and waits for native
+    /// operations, leases and retained references to drain.
+    ReleaseRequested,
+    /// Physical payload destruction completed.
+    Destroyed,
+    /// Release completion failed (reported only when a reliable failure was
+    /// recorded; no failure is fabricated when destruction itself completed).
+    Failed(String),
+}
+
+/// Exact snapshot of one resource generation's release progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeStreamingReleaseObservation {
+    pub contract_version: u32,
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub state: NativeStreamingReleaseState,
+    pub release_requested: bool,
+    pub retired: bool,
+    pub destroyed: bool,
+    pub deferred: bool,
+    pub outstanding_operations: u32,
+    pub outstanding_read_leases: u32,
+    pub outstanding_write_leases: u32,
+    pub outstanding_retained_references: u32,
+}
+
+/// Handle to one exact `(resource_id, resource_generation)` release progress.
+///
+/// The handle owns only the release tracker, never the payload, so holding or
+/// polling it never defers physical destruction. It remains bound to the exact
+/// generation it was obtained for, even if the resource id is later reused.
+pub struct NativeStreamingReleaseCompletion {
+    tracker: Rc<RefCell<ReleaseTracker>>,
+}
+
+impl fmt::Debug for NativeStreamingReleaseCompletion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tracker = self.tracker.borrow();
+        formatter
+            .debug_struct("NativeStreamingReleaseCompletion")
+            .field("resource_id", &tracker.resource_id)
+            .field("resource_generation", &tracker.resource_generation)
+            .field("state", &tracker.state)
+            .finish()
+    }
+}
+
+impl NativeStreamingReleaseCompletion {
+    fn from_tracker(tracker: Rc<RefCell<ReleaseTracker>>) -> Self {
+        Self { tracker }
+    }
+
+    pub fn resource_id(&self) -> u64 {
+        self.tracker.borrow().resource_id
+    }
+
+    pub fn resource_generation(&self) -> u64 {
+        self.tracker.borrow().resource_generation
+    }
+
+    /// Non-blocking snapshot of release/retirement/destruction state.
+    pub fn query(&self) -> NativeStreamingReleaseObservation {
+        self.tracker.borrow().observation()
+    }
+
+    /// Alias for [`Self::query`] returning the current snapshot.
+    pub fn observation(&self) -> NativeStreamingReleaseObservation {
+        self.query()
+    }
+
+    pub fn is_destroyed(&self) -> bool {
+        matches!(
+            self.tracker.borrow().state,
+            NativeStreamingReleaseState::Destroyed
+        )
+    }
+
+    /// Poll until physical destruction completes or `timeout` elapses.
+    /// Returns `GpuError::NotReady` on timeout while leaving the resource
+    /// release pending. No CUDA/global device synchronization is issued.
+    pub fn wait_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<NativeStreamingReleaseObservation, GpuError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let observation = self.query();
+            match &observation.state {
+                NativeStreamingReleaseState::Destroyed => return Ok(observation),
+                NativeStreamingReleaseState::Failed(message) => {
+                    return Err(GpuError::Internal(message.clone()))
+                }
+                NativeStreamingReleaseState::Active
+                | NativeStreamingReleaseState::ReleaseRequested => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(GpuError::NotReady(
+                    "deferred release completion wait timed out".to_string(),
+                ));
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+}
+
+struct ReleaseTracker {
+    resource_id: u64,
+    resource_generation: u64,
+    state: NativeStreamingReleaseState,
+    deferred: bool,
+    was_deferred: bool,
+    outstanding_operations: u32,
+    outstanding_read_leases: u32,
+    outstanding_write_leases: u32,
+    outstanding_retained_references: u32,
+    binding_generation: u64,
+    was_bound: bool,
+}
+
+impl ReleaseTracker {
+    fn new(resource_id: u64, resource_generation: u64) -> Self {
+        Self {
+            resource_id,
+            resource_generation,
+            state: NativeStreamingReleaseState::Active,
+            deferred: false,
+            was_deferred: false,
+            outstanding_operations: 0,
+            outstanding_read_leases: 0,
+            outstanding_write_leases: 0,
+            outstanding_retained_references: 0,
+            binding_generation: 0,
+            was_bound: false,
+        }
+    }
+
+    fn observation(&self) -> NativeStreamingReleaseObservation {
+        let release_requested = !matches!(self.state, NativeStreamingReleaseState::Active);
+        let destroyed = matches!(self.state, NativeStreamingReleaseState::Destroyed);
+        let retired = matches!(
+            self.state,
+            NativeStreamingReleaseState::ReleaseRequested | NativeStreamingReleaseState::Destroyed
+        );
+        NativeStreamingReleaseObservation {
+            contract_version: NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION,
+            resource_id: self.resource_id,
+            resource_generation: self.resource_generation,
+            state: self.state.clone(),
+            release_requested,
+            retired,
+            destroyed,
+            deferred: self.deferred,
+            outstanding_operations: self.outstanding_operations,
+            outstanding_read_leases: self.outstanding_read_leases,
+            outstanding_write_leases: self.outstanding_write_leases,
+            outstanding_retained_references: self.outstanding_retained_references,
+        }
+    }
+}
+
 /// Lease mode for direct resource access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NativeStreamingLeaseMode {
@@ -196,6 +366,7 @@ pub(crate) struct ResourceCore {
     state: RefCell<ResourceState>,
     payload: RefCell<Option<Box<dyn Any>>>,
     metrics: Rc<RefCell<SharedMetrics>>,
+    tracker: Rc<RefCell<ReleaseTracker>>,
 }
 
 impl fmt::Debug for ResourceCore {
@@ -245,8 +416,9 @@ impl ResourceCore {
 
 impl ResourceCore {
     pub(crate) fn retention(self: &Rc<Self>) -> NativeStreamingRetention {
+        self.tracker.borrow_mut().outstanding_retained_references += 1;
         NativeStreamingRetention {
-            _core: Rc::clone(self),
+            core: Rc::clone(self),
         }
     }
 }
@@ -255,6 +427,15 @@ impl Drop for ResourceCore {
     fn drop(&mut self) {
         // Drop the domain payload before accounting for destroyed resources.
         self.payload.borrow_mut().take();
+        {
+            let mut tracker = self.tracker.borrow_mut();
+            tracker.outstanding_operations = 0;
+            tracker.outstanding_read_leases = 0;
+            tracker.outstanding_write_leases = 0;
+            tracker.outstanding_retained_references = 0;
+            tracker.state = NativeStreamingReleaseState::Destroyed;
+            tracker.deferred = false;
+        }
         let mut metrics = self.metrics.borrow_mut();
         metrics.live_resources = metrics.live_resources.saturating_sub(1);
         if self.state.borrow().bound {
@@ -267,9 +448,29 @@ impl Drop for ResourceCore {
 /// Opaque tensor/operation retention handle held by a [`Tensor`] allocation
 /// so deferred release cannot destroy the payload while a native graph still
 /// references the external data.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct NativeStreamingRetention {
-    _core: Rc<ResourceCore>,
+    core: Rc<ResourceCore>,
+}
+
+impl Clone for NativeStreamingRetention {
+    fn clone(&self) -> Self {
+        self.core
+            .tracker
+            .borrow_mut()
+            .outstanding_retained_references += 1;
+        Self {
+            core: Rc::clone(&self.core),
+        }
+    }
+}
+
+impl Drop for NativeStreamingRetention {
+    fn drop(&mut self) {
+        let mut tracker = self.core.tracker.borrow_mut();
+        tracker.outstanding_retained_references =
+            tracker.outstanding_retained_references.saturating_sub(1);
+    }
 }
 
 type StreamingBindingKey = (StreamingResourceKindKey, String, Option<u32>);
@@ -278,6 +479,7 @@ type StreamingBindingRef = (u64, u64);
 struct RegistryInner {
     resources: BTreeMap<u64, Rc<ResourceCore>>,
     bindings: BTreeMap<StreamingBindingKey, StreamingBindingRef>,
+    released: BTreeMap<(u64, u64), Rc<RefCell<ReleaseTracker>>>,
     binding_generation: u64,
     shutdown: bool,
 }
@@ -310,6 +512,7 @@ impl NativeStreamingRegistry {
             inner: RefCell::new(RegistryInner {
                 resources: BTreeMap::new(),
                 bindings: BTreeMap::new(),
+                released: BTreeMap::new(),
                 binding_generation: 0,
                 shutdown: false,
             }),
@@ -401,7 +604,12 @@ impl NativeStreamingRegistry {
             )));
         }
         let resource_id = descriptor.resource_id;
+        let tracker = Rc::new(RefCell::new(ReleaseTracker::new(
+            descriptor.resource_id,
+            descriptor.resource_generation,
+        )));
         let core = Rc::new(ResourceCore {
+            tracker: Rc::clone(&tracker),
             state: RefCell::new(ResourceState {
                 descriptor,
                 binding_generation: 0,
@@ -944,6 +1152,13 @@ impl NativeStreamingRegistry {
                 }
             }
         }
+        {
+            let mut tracker = core.tracker.borrow_mut();
+            match mode {
+                NativeStreamingLeaseMode::SharedRead => tracker.outstanding_read_leases += 1,
+                NativeStreamingLeaseMode::ExclusiveWrite => tracker.outstanding_write_leases += 1,
+            }
+        }
         let mut metrics = self.metrics.borrow_mut();
         match mode {
             NativeStreamingLeaseMode::SharedRead => metrics.active_readers += 1,
@@ -990,6 +1205,7 @@ impl NativeStreamingRegistry {
         }
         for core in &cores {
             core.state.borrow_mut().inflight_operations += 1;
+            core.tracker.borrow_mut().outstanding_operations += 1;
         }
         self.metrics.borrow_mut().inflight_operations += 1;
         Ok(NativeStreamingOperationLease {
@@ -1145,6 +1361,17 @@ impl NativeStreamingRegistry {
         let binding_generation = inner.binding_generation;
         let deferred = Rc::strong_count(&core) > 1;
         {
+            let mut tracker = core.tracker.borrow_mut();
+            tracker.state = NativeStreamingReleaseState::ReleaseRequested;
+            tracker.deferred = deferred;
+            tracker.was_deferred = deferred;
+            tracker.binding_generation = binding_generation;
+            tracker.was_bound = was_bound;
+        }
+        inner
+            .released
+            .insert((resource_id, generation), Rc::clone(&core.tracker));
+        {
             let mut metrics = self.metrics.borrow_mut();
             if deferred {
                 metrics.deferred_releases += 1;
@@ -1164,14 +1391,129 @@ impl NativeStreamingRegistry {
         ))
     }
 
+    /// Strict release used by existing R12/R13 APIs: releases an active
+    /// resource and reports `NotFound` for an already released one.
     pub(crate) fn release(
         &self,
         resource_id: u64,
         generation: u64,
     ) -> Result<NativeStreamingReleaseOutcome, StreamingError> {
+        {
+            let inner = self.inner.borrow();
+            let _ = Self::find_locked(&inner, resource_id, generation)?;
+        }
         let (outcome, core) = self.release_core(resource_id, generation)?;
         drop(core);
         Ok(outcome)
+    }
+
+    /// Release with an exact-generation completion handle. Repeated requests
+    /// for the same `(resource_id, generation)` return the same recorded
+    /// outcome and the same tracker state deterministically without affecting
+    /// any newer allocation reusing the id.
+    pub(crate) fn release_with_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        StreamingError,
+    > {
+        if resource_id == 0 || generation == 0 {
+            return Err(StreamingError::InvalidArgument(
+                "resource id and generation must be nonzero".to_string(),
+            ));
+        }
+        let tracker = {
+            let inner = self.inner.borrow();
+            if let Some(tracker) = inner.released.get(&(resource_id, generation)) {
+                let state = tracker.borrow();
+                let outcome = NativeStreamingReleaseOutcome {
+                    resource_id,
+                    resource_generation: generation,
+                    binding_generation: state.binding_generation,
+                    was_bound: state.was_bound,
+                    deferred: state.was_deferred,
+                };
+                return Ok((
+                    outcome,
+                    NativeStreamingReleaseCompletion::from_tracker(Rc::clone(tracker)),
+                ));
+            }
+            if !inner.resources.contains_key(&resource_id)
+                && inner.released.keys().any(|(id, _)| *id == resource_id)
+            {
+                return Err(StreamingError::StaleGeneration);
+            }
+            let _ = Self::find_locked(&inner, resource_id, generation)?;
+            Rc::clone(&inner.resources[&resource_id].tracker)
+        };
+        let (outcome, core) = self.release_core(resource_id, generation)?;
+        let completion = NativeStreamingReleaseCompletion::from_tracker(tracker);
+        drop(core);
+        Ok((outcome, completion))
+    }
+
+    /// Obtain a completion handle for an active or already released exact
+    /// `(resource_id, generation)`. A stale generation never observes a newer
+    /// allocation reusing the same id.
+    pub(crate) fn release_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, StreamingError> {
+        if resource_id == 0 || generation == 0 {
+            return Err(StreamingError::InvalidArgument(
+                "resource id and generation must be nonzero".to_string(),
+            ));
+        }
+        let inner = self.inner.borrow();
+        if let Some(tracker) = inner.released.get(&(resource_id, generation)) {
+            return Ok(NativeStreamingReleaseCompletion::from_tracker(Rc::clone(
+                tracker,
+            )));
+        }
+        match inner.resources.get(&resource_id) {
+            Some(core) => {
+                let state = core.state.borrow();
+                if state.descriptor.resource_generation != generation {
+                    return Err(StreamingError::StaleGeneration);
+                }
+                drop(state);
+                Ok(NativeStreamingReleaseCompletion::from_tracker(Rc::clone(
+                    &core.tracker,
+                )))
+            }
+            None => {
+                if inner.released.keys().any(|(id, _)| *id == resource_id) {
+                    Err(StreamingError::StaleGeneration)
+                } else {
+                    Err(StreamingError::NotFound(format!(
+                        "resource_id {resource_id} generation {generation} is not tracked"
+                    )))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn released_outcome(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Option<NativeStreamingReleaseOutcome> {
+        let inner = self.inner.borrow();
+        let tracker = inner.released.get(&(resource_id, generation))?;
+        let state = tracker.borrow();
+        Some(NativeStreamingReleaseOutcome {
+            resource_id,
+            resource_generation: generation,
+            binding_generation: state.binding_generation,
+            was_bound: state.was_bound,
+            deferred: state.was_deferred,
+        })
     }
 
     pub(crate) fn request_shutdown(&self) -> u32 {
@@ -1195,6 +1537,7 @@ impl NativeStreamingRegistry {
         }
         let mut inner = self.inner.borrow_mut();
         inner.bindings.clear();
+        inner.released.clear();
         let mut metrics = self.metrics.borrow_mut();
         metrics.bound_resources = 0;
         metrics.shutdown = true;
@@ -1240,6 +1583,19 @@ impl fmt::Debug for NativeStreamingLease {
 
 impl Drop for NativeStreamingLease {
     fn drop(&mut self) {
+        {
+            let mut tracker = self.core.tracker.borrow_mut();
+            match self.mode {
+                NativeStreamingLeaseMode::SharedRead => {
+                    tracker.outstanding_read_leases =
+                        tracker.outstanding_read_leases.saturating_sub(1);
+                }
+                NativeStreamingLeaseMode::ExclusiveWrite => {
+                    tracker.outstanding_write_leases =
+                        tracker.outstanding_write_leases.saturating_sub(1);
+                }
+            }
+        }
         let mut state = self.core.state.borrow_mut();
         match self.mode {
             NativeStreamingLeaseMode::SharedRead => {
@@ -1289,6 +1645,8 @@ impl Drop for NativeStreamingOperationLease {
         for core in &self.cores {
             let mut state = core.state.borrow_mut();
             state.inflight_operations = state.inflight_operations.saturating_sub(1);
+            let mut tracker = core.tracker.borrow_mut();
+            tracker.outstanding_operations = tracker.outstanding_operations.saturating_sub(1);
         }
         let mut metrics = self.metrics.borrow_mut();
         metrics.inflight_operations = metrics.inflight_operations.saturating_sub(1);
@@ -1649,5 +2007,161 @@ mod tests {
             ),
             Err(StreamingError::Native { .. })
         ));
+    }
+
+    #[test]
+    fn release_completion_tracks_immediate_deferred_and_repeated_release() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 201, 1, true),
+                Box::new("immediate"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let (outcome, completion) = registry.release_with_completion(201, 1).unwrap();
+        assert!(!outcome.deferred);
+        let observation = completion.query();
+        assert_eq!(observation.state, NativeStreamingReleaseState::Destroyed);
+        assert!(observation.release_requested && observation.retired && observation.destroyed);
+        assert!(!observation.deferred);
+        assert_eq!(
+            observation.contract_version,
+            NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION
+        );
+        assert_eq!(completion.resource_id(), 201);
+        assert_eq!(completion.resource_generation(), 1);
+        completion.wait_timeout(Duration::from_secs(1)).unwrap();
+        assert!(completion.is_destroyed());
+        // Repeated release/query is deterministic and does not create a new
+        // state transition.
+        let (again, completion2) = registry.release_with_completion(201, 1).unwrap();
+        assert_eq!(again, outcome);
+        assert_eq!(completion2.query(), observation);
+        let by_handle = registry.release_completion(201, 1).unwrap();
+        assert_eq!(by_handle.query(), observation);
+
+        // Outstanding read lease keeps the exact payload retired but alive.
+        let state_probe = Rc::new(Cell::new(false));
+        struct Probe {
+            flag: Rc<Cell<bool>>,
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.flag.set(true);
+            }
+        }
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 202, 1, true),
+                Box::new(Probe {
+                    flag: Rc::clone(&state_probe),
+                }),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let lease = registry
+            .acquire_lease(202, 1, NativeStreamingLeaseMode::SharedRead)
+            .unwrap();
+        let (outcome, completion) = registry.release_with_completion(202, 1).unwrap();
+        assert!(outcome.deferred);
+        let waiting = completion.query();
+        assert_eq!(waiting.state, NativeStreamingReleaseState::ReleaseRequested);
+        assert!(waiting.release_requested && waiting.retired && !waiting.destroyed);
+        assert!(waiting.deferred);
+        assert_eq!(waiting.outstanding_read_leases, 1);
+        assert!(!state_probe.get());
+        assert!(matches!(
+            completion.wait_timeout(Duration::from_millis(5)),
+            Err(GpuError::NotReady(_))
+        ));
+        assert_eq!(registry.release_with_completion(202, 1).unwrap().0, outcome);
+        drop(lease);
+        assert!(state_probe.get());
+        let done = completion.wait_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(done.state, NativeStreamingReleaseState::Destroyed);
+        assert_eq!(done.outstanding_read_leases, 0);
+    }
+
+    #[test]
+    fn release_completion_tracks_operation_leases_and_retained_references() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::PagedKv, 301, 1, true),
+                Box::new("paged"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let op = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(301, 1)])
+            .unwrap();
+        let retention_a = registry.retention(301, 1).unwrap();
+        let retention_b = retention_a.clone();
+        let (outcome, completion) = registry.release_with_completion(301, 1).unwrap();
+        assert!(outcome.deferred);
+        let waiting = completion.query();
+        assert_eq!(waiting.state, NativeStreamingReleaseState::ReleaseRequested);
+        assert_eq!(waiting.outstanding_operations, 1);
+        assert_eq!(waiting.outstanding_retained_references, 2);
+        assert_eq!(waiting.outstanding_read_leases, 0);
+        assert_eq!(waiting.outstanding_write_leases, 0);
+        drop(op);
+        assert_eq!(completion.query().outstanding_operations, 0);
+        assert_eq!(
+            completion.query().state,
+            NativeStreamingReleaseState::ReleaseRequested
+        );
+        drop(retention_a);
+        assert_eq!(completion.query().outstanding_retained_references, 1);
+        assert!(!completion.is_destroyed());
+        drop(retention_b);
+        assert!(completion.is_destroyed());
+        assert_eq!(completion.query().outstanding_retained_references, 0);
+    }
+
+    #[test]
+    fn release_completion_exact_generation_and_aba_protection() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 401, 1, true),
+                Box::new("gen1"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let (outcome1, completion1) = registry.release_with_completion(401, 1).unwrap();
+        assert!(!outcome1.deferred && completion1.is_destroyed());
+        let before = completion1.query();
+
+        // New allocation reuses the id with generation 2.
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 401, 2, true),
+                Box::new("gen2"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        // Old handle/handle lookup still observe only the exact old generation.
+        assert_eq!(completion1.query(), before);
+        assert_eq!(registry.release_completion(401, 1).unwrap().query(), before);
+        assert!(matches!(
+            registry.release_completion(401, 99),
+            Err(StreamingError::StaleGeneration)
+        ));
+        assert_eq!(
+            registry.release_with_completion(401, 1).unwrap().0,
+            outcome1
+        );
+        // The newer generation remains active after the repeated old request.
+        let obs = registry.observation(401, 2).unwrap();
+        assert_eq!(obs.resource_generation, 2);
+        assert!(!obs.release_requested);
+
+        let (outcome2, completion2) = registry.release_with_completion(401, 2).unwrap();
+        assert!(!outcome2.deferred);
+        assert!(completion2.is_destroyed());
+        assert_ne!(completion2.query().resource_generation, 1);
+        assert_eq!(completion1.query(), before);
     }
 }
