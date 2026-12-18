@@ -1,6 +1,6 @@
-# Native Streaming Execution API — RAMforge handoff (R12.3)
+# Native Streaming Execution API — RAMforge handoff (R12.4)
 
-Status: **current handoff for R12.3** (2026-12-17). Read-only for RAMforge; no
+Status: **current handoff for R12.4** (2026-12-17). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -21,17 +21,27 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   (`blk.<layer>.*_exps.weight`) directly from external device pointers, with
   atomic group bind/replace, generation validation, leases, observations,
   deferred release and zero staging copy.
+- **Usable now for RAMforge-owned CUDA paged KV and native attention (R12.4):**
+  standalone `forge_core::GpuPagedKv` + `GpuPagedKvLayout` /
+  `GpuPagedKvBlockDescriptor`, and model-level `Context::gpu_paged_kv_*` on a
+  CUDA-offloaded standard-attention llama/qwen2/qwen2moe model opened with
+  `paged_kv = true`. Native CUDA store/attention kernels read/write external
+  R12.0 device K/V pages directly through the bound logical-to-physical block
+  table with GQA, causal mask, partial pages, F32/F16/BF16 and zero K/V payload
+  staging copies, with generation validation, COW/immutable rejection, leases,
+  observations, deferred release and prefill/decode/incremental append.
 - **Usable CPU paths already integrated:** R11.8/R11.9 `Context::streaming_*`
   dense/expert API and R11.7 paged-KV CPU API remain unchanged.
-- **Not usable yet:** CUDA paged KV/attention (R12.4, not started), full
-  llama-model CUDA inference across arbitrary architectures, asynchronous
-  dense/expert completion/cancellation tokens, quantized external expert CUDA
-  parity claims (descriptor dtypes are accepted, F32 is hardware-validated),
-  mutable external expert resources, and foreign raw CUDA pointers outside
-  R12.0 allocation/view ownership.
-- Do **not** declare the complete three-mechanism native API ready for RAMforge
-  until R12.4 CUDA paged KV also has genuine native CUDA execution evidence and
-  its matrix column moves from `unsupported` to `validated`.
+- **Not usable yet:** full llama-model CUDA inference across arbitrary
+  architectures, asynchronous dense/expert/paged-KV completion/cancellation
+  tokens, quantized external expert or quantized KV CUDA parity claims,
+  mutable external expert resources, MLA/SWA/PLE/multi-position or mixed
+  CPU/CUDA paged placement, shared stream/event adoption, and foreign raw CUDA
+  pointers outside R12.0 allocation/view ownership.
+- All three native CUDA mechanisms (dense, dynamic routed experts, external
+  paged KV/attention) now have executed RTX 3050 evidence and validated
+  capability-matrix columns for their documented scopes. RAMforge may integrate
+  them for those scopes; the non-claims above remain unsupported.
 
 ## 2. Which API RAMforge should consume
 
@@ -264,7 +274,74 @@ ids/generations per session). Releasing one session's resource does not
 invalidate the other session's view or shared bytes; release both before
 dropping the owner. The validated shared-session test covers this.
 
-### 2.3 Existing CPU streaming/paged paths
+### 2.3 CUDA paged KV and native attention path (available, R12.4)
+
+Exact public types/methods (also re-exported at crate root):
+
+```rust
+use forge_core::{
+    GpuRuntime, GpuPagedKv, GpuPagedKvLayout, GpuPagedKvBlockDescriptor,
+    NativeStreamingResourceRef, NativeStreamingObservation,
+    NativeStreamingLease, NativeStreamingOperationLease,
+    NativeStreamingReleaseOutcome, NativeStreamingState, GpuError,
+};
+```
+
+Standalone usage:
+
+1. `GpuRuntime::new()?` / `initialize_device(device)?` — R12.0 runtime owns
+   device allocations/transfers.
+2. Build `GpuPagedKvLayout { n_layer, n_head, n_head_kv, head_dim_k, head_dim_v,
+   block_tokens, dtype_k, dtype_v }` and call `layout.validate()?` to obtain
+   derived row/layer/block byte sizes. Supported K/V dtypes are F32/F16/BF16;
+   `head_dim` must be `1..=256` and `n_head % n_head_kv == 0`.
+3. `let mut gpu = GpuPagedKv::open(&runtime, cuda_device, layout)?;` — resolves
+   patch-0011 CUDA procs; returns explicit `GpuError::Unsupported` if the CUDA
+   backend/procs are unavailable (no CPU fallback).
+4. Allocate K and V block storage with R12.0 `allocate_device` + `device_view`
+   (128-byte aligned, exact derived `block_bytes_k`/`block_bytes_v`, same
+   runtime/device). Register each block with
+   `gpu.register_block(view_k, view_v, GpuPagedKvBlockDescriptor::new(
+   resource_id, resource_generation, block_id, block_generation, immutable))?`.
+   K/V payloads are written by native store calls directly into these external
+   pages; no payload upload copy is required by the paged KV API.
+5. Bind a sequence with `gpu.bind_sequence(sequence, generation,
+   expected_generation, &block_ids, committed_tokens)?`; each logical block
+   maps to one registered physical block id. Rebind with a new generation to
+   extend/replace/remap the table.
+6. Store and attend with `gpu.store_layer(sequence, layer, &positions, &k, &v)?`
+   (`k`/`v` shapes `[head_dim, n_head_kv, n_tokens]` on the session backend)
+   and `gpu.attn_layer(layer, &q, &q_positions, &q_seq_ids, causal, scale)?`
+   (`q` shape `[head_dim, n_head, n_tokens]`; returns F32
+   `[n_head*head_dim_v, n_tokens]`). Call `gpu.synchronize()?` before reading
+   output tensors or mutating external pages.
+7. Query `gpu.state()`, `gpu.blocks()`, `gpu.block_observation(...)`,
+   `gpu.sequence(...)`, `gpu.sequences()` for counters, metadata transfer
+   bytes, mapped blocks and registry facts (`copied_bytes` stays 0; K/V payload
+   copy bytes are 0). Use `acquire_read_lease` / `acquire_write_lease` /
+   `acquire_operation_lease` and `release_block` for lifecycle; mapped release
+   returns `Busy`, unbound release under an operation lease is deferred.
+8. Unbind sequences, release blocks, call `gpu.shutdown()?`, release owner
+   allocations and `runtime.shutdown()?`.
+
+Model-level usage:
+
+- Open a CUDA-offloaded standard-attention llama/qwen2/qwen2moe context with
+  `ContextOptions::paged_kv = true` and `type_k == type_v` in F32/F16/BF16.
+- `context.gpu_paged_kv_open(&runtime, device, layout)?` configures the native
+  paged cache and attaches the shared registry (head count must match the
+  model; all layers/output must be CUDA-offloaded and `offload_kqv=true`).
+- Register blocks with `gpu_paged_kv_register_block`, bind sequences with
+  `gpu_paged_kv_bind_sequence`, then decode normally with `Context::decode`
+  using token positions/sequence ids; native paged CUDA custom ops store K/V
+  into and attend over the bound external pages. Extend/remap the sequence
+  table with a new generation as pages are appended. Observe via
+  `gpu_paged_kv_state`/`resources`/`sequence`/`sequences`; unbind, release and
+  let `Context::Drop` (or explicit calls) clean up. Shared mutable/immutable
+  writes fail with a decode error requiring COW; mapped release returns
+  `Busy`.
+
+### 2.4 Existing CPU streaming/paged paths
 
 - Dense/expert host streaming: `Context::streaming_register_*`,
   `streaming_bind_*`, `streaming_unbind_resource`,
@@ -298,8 +375,11 @@ dropping the owner. The validated shared-session test covers this.
 - **ggml wrappers:** patch 0009 creates a non-owning standard CUDA buffer
   around the external dense pointer; patch 0010 creates a non-owning CUDA
   pointer-table/context for external expert slices (and model-level uses native
-  `expert_data` slots). Freeing tensors frees only wrapper metadata, never the
-  external CUDA allocations. No copy is made.
+  `expert_data` slots). Patch 0011 registers external device K/V block pointers
+  in native paged metadata and uploads only small per-op page/sequence metadata
+  to a temporary scratch buffer; K/V payloads stay in the external allocations.
+  Freeing tensors frees only wrapper metadata, never the external CUDA
+  allocations. No K/V payload copy is made.
 - **Safe release:** a release request never frees/overwrites memory while GPU
   operations can access it; output tensors retain input resource history and
   operation leases retain resource cores. RAMforge must not mutate an external
@@ -310,25 +390,27 @@ dropping the owner. The validated shared-session test covers this.
 - **Runtime shutdown:** explicit `GpuRuntime::shutdown()` is rejected (`Busy`)
   while any streaming resource keepalive is live; dropping the runtime handle
   is safe because native destruction waits for guards/handles to drain.
-- **Threading:** `GpuDenseStreaming`, `GpuExpertStreaming`, `Context`, tensors
-  and `NativeStreaming*` handles are single-threaded (`!Send + !Sync`); call
-  them on the thread that opened the backend. Concurrent multi-thread calls are
-  not supported.
-- **Cancellation:** synchronous dense/expert operations cannot be cancelled
-  mid-kernel (`GpuError::CancellationUnsupported` remains the R12.0 error for
-  cancellation APIs); validation errors before execution do not increment
-  native consumption. Asynchronous dense/expert completion/cancellation is
-  future work.
+- **Threading:** `GpuDenseStreaming`, `GpuExpertStreaming`, `GpuPagedKv`,
+  `Context`, tensors and `NativeStreaming*` handles are single-threaded
+  (`!Send + !Sync`); call them on the thread that opened the backend.
+  Concurrent multi-thread calls are not supported.
+- **Cancellation:** synchronous dense/expert/paged-KV operations cannot be
+  cancelled mid-kernel (`GpuError::CancellationUnsupported` remains the R12.0
+  error for cancellation APIs); validation errors before execution do not
+  increment native consumption/read/write counters. Asynchronous
+  dense/expert/paged-KV completion/cancellation is future work.
 
 ## 4. What RAMforge must not duplicate
 
-- Do not create a separate device buffer/expert registry or lifetime/generation
-  scheme; use `NativeStreaming*` observations/leases,
-  `GpuDenseStreaming` and `GpuExpertStreaming`/`Context::gpu_expert_*`.
-- Do not allocate a second long-lived copied weight/expert allocation for the
-  direct path. If RAMforge needs staging, make it an explicit policy choice,
-  measure and account for its bytes/cost; R12.2/R12.3 direct paths report zero
-  execution staging copy bytes.
+- Do not create a separate device buffer/expert/paged-KV registry or
+  lifetime/generation scheme; use `NativeStreaming*` observations/leases,
+  `GpuDenseStreaming`, `GpuExpertStreaming`/`Context::gpu_expert_*` and
+  `GpuPagedKv`/`Context::gpu_paged_kv_*`.
+- Do not allocate a second long-lived copied weight/expert/KV allocation for
+  the direct path. If RAMforge needs staging, make it an explicit policy
+  choice, measure and account for its bytes/cost; R12.2/R12.3/R12.4 direct
+  paths report zero execution staging/payload copy bytes (paged KV uploads
+  only small page/sequence metadata).
 - Do not call `forge-sys`, dynamic CUDA driver FFI or raw device pointers
   directly, and do not rely on `GpuGgmlSession` to import streams/events (they
   remain independent; `shared_stream=false`, `shared_event_or_fence=false`).
@@ -341,9 +423,10 @@ dropping the owner. The validated shared-session test covers this.
 ## 5. Recommended integration sequence for RAMforge
 
 1. Feature-detect via `GpuRuntime::ggml_integration()`,
-   `GpuDenseStreaming::open` and `GpuExpertStreaming::open`; if unavailable,
-   keep CPU streaming path and report the typed unsupported reason. Never
-   substitute CPU compute as CUDA success.
+   `GpuDenseStreaming::open`, `GpuExpertStreaming::open` and
+   `GpuPagedKv::open`; if unavailable, keep the appropriate CPU streaming path
+   and report the typed unsupported reason. Never substitute CPU compute as
+   CUDA success.
 2. At model/resource setup time, allocate R12.0 device storage for eligible
    dense F32 matrices (`blk.N.*.weight`, `output.weight`) and immutable routed
    F32 expert slices (`blk.N.*_exps.weight`), register each with nonzero
@@ -370,8 +453,14 @@ dropping the owner. The validated shared-session test covers this.
 6. On model/context shutdown: synchronize native work, release all resources
    (unbind model groups first), drop outputs/leases, check zero live/inflight
    and zero R12.0 registered/owned bytes, then shut down R12.0 runtime.
-7. For paged KV, keep using the CPU R11.7/R11.8/R11.9 adapter until R12.4
-   provides GPU paged-KV execution; report CPU-only capability honestly.
+7. For paged KV, choose the placement explicitly: use the R12.4 CUDA
+   `GpuPagedKv`/`Context::gpu_paged_kv_*` path for CUDA-offloaded
+   standard-attention llama/qwen2/qwen2moe models, or the CPU R11.7/R11.8/R11.9
+   adapter for CPU paged execution. Allocate external R12.0 device blocks,
+   register/bind sequence tables with generation checks, decode normally,
+   observe read/write/metadata counters, then unbind/release/shutdown with zero
+   leaks. Report the placement and scope honestly (no quantized KV/MLA/mixed
+   placement/async claim).
 
 ## 6. Acceptance criteria for declaring all three mechanisms integrated
 
@@ -396,15 +485,25 @@ GPU streaming API ready:
    consumed by native CUDA attention (not an internal contiguous cache);
    ownership, prefix sharing/COW, truncation/replacement, read/write leases,
    per-block observations, generation validation, deferred release and parity
-   validated on real GPU (**R12.4 required; not started/unsupported**).
+   validated on real GPU. **R12.4 satisfies this for external-device paged KV
+   and native attention on standard-attention llama/qwen2/qwen2moe with
+   F32/F16/BF16 K/V** (standalone GQA/append/lifecycle and remap/corruption
+   proof; tiny-qwen2moe model parity; multi-sequence/COW/error coverage; real
+   Qwen2.5-1.5B behavioral/remapping/corruption validation; 5/5 real tests).
+   Quantized KV, MLA/SWA/PLE/multi-position, mixed CPU/CUDA paged placement,
+   strict Qwen2.5 Q4_0 logit parity, async completion/cancellation and speedup
+   claims are explicitly not claimed.
 4. Native patch series hashes, manifest, fresh-pin replay, clean build and load
    verification pass; full CPU regressions and real GPU tests pass; capability
    matrix states are updated only from executed evidence; handoff documents
    exact usable placement and explicit unsupported combinations.
 
 Current matrix status and evidence:
-`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`,
-`docs/R12_3_CUDA_EXPERT_STREAMING.md`, and
-`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
+`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/capability_matrix.json`,
+`docs/R12_4_CUDA_PAGED_KV_ATTENTION.md`, and
+`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`.
+Prior R12.3 expert evidence:
+`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/` and
+`docs/R12_3_CUDA_EXPERT_STREAMING.md`.
 Historical R12.2 dense evidence:
 `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`.

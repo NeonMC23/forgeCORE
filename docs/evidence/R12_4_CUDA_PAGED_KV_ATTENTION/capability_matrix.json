@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "matrix": "forgecore_native_streaming_capability_matrix",
+  "milestone": "R12.4",
+  "generated_date": "2026-12-17",
+  "state_definitions": {
+    "implemented": "API/code exists but this matrix entry is not the strongest evidence.",
+    "compiled": "Native/Rust code compiles; no execution claim.",
+    "executed": "Code ran in a test/tool but parity or full proof is not established.",
+    "validated": "Implemented and exercised with recorded repeatable execution/parity/lifecycle evidence.",
+    "unsupported": "Not implemented or not available for this domain; do not infer from API existence.",
+    "blocked": "Required dependency prevents validation."
+  },
+  "states": {
+    "cpu_dense": "validated",
+    "cuda_dense": "validated_for_f32_external_matrices",
+    "cpu_experts": "validated",
+    "cuda_experts": "validated_for_f32_external_routed_experts",
+    "cpu_paged_kv": "validated",
+    "cuda_paged_kv": "validated_for_external_device_paged_kv_attention"
+  },
+  "capabilities": {
+    "external_registration": {
+      "cpu_dense": "validated",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    },
+    "native_consumption": {
+      "cpu_dense": "validated",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    },
+    "dynamic_replacement": {
+      "cpu_dense": "validated",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    },
+    "generation_validation": {
+      "cpu_dense": "validated",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    },
+    "in_flight_leases": {
+      "cpu_dense": "unsupported",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "unsupported",
+      "cuda_paged_kv": "validated"
+    },
+    "deferred_release": {
+      "cpu_dense": "unsupported",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "unsupported",
+      "cuda_paged_kv": "validated"
+    },
+    "native_observations": {
+      "cpu_dense": "validated",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    },
+    "numerical_parity": {
+      "cpu_dense": "validated",
+      "cuda_dense": "validated",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    },
+    "real_model_proof": {
+      "cpu_dense": "validated",
+      "cuda_dense": "unsupported",
+      "cpu_experts": "validated",
+      "cuda_experts": "validated",
+      "cpu_paged_kv": "validated",
+      "cuda_paged_kv": "validated"
+    }
+  },
+  "notes": {
+    "cuda_dense": {
+      "real_model_proof": "R12.2 validates real ggml CUDA kernels over external dense matrices (blk.N.*.weight/output.weight) on the RTX 3050; R12.3 does not add dense model-level streaming.",
+      "scope": "F32 contiguous rank-2 external dense matrices only; no quantized/repacked dense weights."
+    },
+    "cpu_experts": {
+      "in_flight_leases": "Callback-scoped expert demand/release windows with sole in-flight context authorization (R11.4/R11.8/R11.9), not a general lease-token API.",
+      "deferred_release": "Window completion/cancellation and error rollback retire resources; no asynchronous in-flight destruction is claimed."
+    },
+    "cuda_experts": {
+      "scope": "Validated on RTX 3050 for immutable F32 routed experts (blk.<layer>.*_exps.weight) using external R12.0 CUDA device buffers/views, standalone native ggml CUDA MUL_MAT_ID and a real CUDA-offloaded tiny-qwen2moe model (2 MoE layers x 3 routed tensors x 4 experts = 24 external slices).",
+      "native_observations": "Native CUDA MUL_MAT_ID consumption counters are synced from expert_data/consume_counter into shared observations; copied_bytes=0 throughout. Quantized/F16/BF16 descriptor dtypes are accepted metadata but only F32 execution/parity is hardware-validated in R12.3.",
+      "real_model_proof": "Real model-level validation covers F32 external routed experts: the real tiny-qwen2moe decode matches normal GPU logits exactly (0.0) and CPU logits within 1.58e-5; overwriting external expert allocations in place changes logits by 4.97e-2, proving no hidden model-weight fallback/copy. Full GPU inference for arbitrary architectures remains out of scope.",
+      "in_flight_leases": "Shared NativeStreamingLease/operation-lease and deferred-release semantics are validated on the standalone GpuExpertStreaming path; model-level context release uses native unregister and shared registry release. Asynchronous expert completion/cancellation tokens are not implemented.",
+      "deferred_release": "Deferred payload destruction is validated while operation leases and output-tensor histories retain the external resource (standalone proof/test); release while unbound at model level is validated with zero leaks. Model-level decode is eager/synchronous.",
+      "dynamic_replacement": "Atomic full-group replacement and bounded/subset replacement (clearing omitted native slots) are validated; standalone stale-generation rejection and failed-bind rollback are covered by tests."
+    },
+    "cpu_dense": {
+      "in_flight_leases": "R11.8 CPU path enforces quiescent model/context busy gates rather than exposing a lease token; no in-flight deferred release is claimed.",
+      "deferred_release": "CPU buffer store releases after native unregister at a quiescent boundary; in-flight deferred destruction is not part of the R11.8 contract."
+    },
+    "cpu_paged_kv": {
+      "in_flight_leases": "R11.7 paged-KV uses context synchronization/busy gates; no lease-token API is exposed.",
+      "deferred_release": "Paged-KV block unregister requires unbound/synchronized state; no in-flight deferred destruction is claimed."
+    },
+    "cuda_paged_kv": {
+      "all": "R12.4 implements native CUDA store/attention kernels that read/write caller-owned external device KV pages directly through the bound logical-to-physical block table, with prefill, decode, incremental append across page boundaries, GQA, causal masking, partial pages, multi-sequence isolation, COW/immutable rejection and lifecycle safety. Standalone F32/F16/BF16 parity, tiny-qwen2moe model parity and real Qwen2.5-1.5B Q4_0 behavioral parity/remapping are validated on the RTX 3050.",
+      "scope": "Standard-attention llama/qwen2/qwen2moe architectures; F32/F16/BF16 K/V; equal model-level K/V dtype; homogeneous GQA geometry; head_dim <= 256; all model layers/output CUDA-offloaded for model-level paged_cuda; metadata-only upload with zero K/V payload staging copies. No CPU fallback.",
+      "native_consumption": "Patch 0011 adds optional CUDA custom-op callbacks, external-device paged KV descriptors/procs, and metadata-only CUDA store/attention kernels. K/V payloads remain in external R12.0 device allocations/views; copied_bytes=0 and payload_copy_bytes=0 in proof/benchmark/tests.",
+      "real_model_proof": "Committed tiny-qwen2moe fixture validates F32/F16/BF16 strict model parity (prompt/fourth/fifth diffs <= 1.55e-5) with prefill/decode/append/corruption and multi-sequence/COW/error coverage. Real Qwen2.5-1.5B Q4_0 (28 layers, 12/2 heads, head_dim 128, F16 KV, block_tokens 3) validates prompt/next-1..3 argmax equality, top-10 overlap 8-9/10, logit differences within 1.5x the model's inherent flash-vs-nonflash spread, exact 0.0 remapped logical-to-physical logits, prefill/decode/incremental page-boundary append and corruption change 13.0. Q4_0 quantized matmuls amplify ~1e-5 attention accumulation differences to ~1 logit, so strict 1e-4 logit parity is only claimed on the F32-weight fixture and standalone CPU references.",
+      "numerical_parity": "Standalone GQA 12/2 head_dim 128 F32/F16/BF16 max diffs 2.4e-7/2.6e-4/2.4e-3 vs F32 CPU reference; tiny model F32/F16/BF16 parity <=1.55e-5; Qwen2.5 Q4_0 behavioral parity plus exact remapping equality.",
+      "in_flight_leases": "Shared NativeStreamingLease/operation-lease semantics validated on standalone GpuPagedKv and model-level Context::gpu_paged_kv_acquire_operation_lease; mapped release returns Busy and unbound release with an operation lease is deferred.",
+      "deferred_release": "Deferred destruction while an operation lease retains the block is validated standalone and at model level; zero-leak shutdown/owner/runtime cleanup is asserted.",
+      "dynamic_replacement": "Atomic sequence mapping replacement with generation checks and exact logical-to-physical remapping equality (0.0) are validated; in-place external page corruption proves native attention reads the external payloads directly."
+    }
+  },
+  "evidence": {
+    "r12_4_cuda_paged_kv_proof": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/native_paged_kv_proof.json",
+    "r12_4_cuda_paged_kv_benchmark": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/cuda_paged_kv_benchmark.json",
+    "r12_4_cuda_paged_kv_tests": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/native_paged_kv_test.log",
+    "r12_4_capability_doc": "docs/R12_4_CUDA_PAGED_KV_ATTENTION.md",
+    "r12_3_cuda_expert_proof": "docs/evidence/R12_3_CUDA_EXPERT_STREAMING/native_expert_proof.json",
+    "r12_3_cuda_expert_benchmark": "docs/evidence/R12_3_CUDA_EXPERT_STREAMING/cuda_expert_streaming_benchmark.json",
+    "r12_3_cuda_expert_tests": "docs/evidence/R12_3_CUDA_EXPERT_STREAMING/native_expert_test.log",
+    "r12_2_cuda_dense_proof": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/native_dense_proof.json",
+    "r12_2_cuda_dense_benchmark": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/cuda_dense_streaming_benchmark.json",
+    "r12_2_cuda_dense_tests": "docs/evidence/R12_2_CUDA_DENSE_STREAMING/native_dense_test.log",
+    "r11_9_cpu_completion": "docs/evidence/R11_9_CPU_COMPLETION/",
+    "r11_8_streaming": "docs/evidence/R11_8_STREAMING_EXECUTION/",
+    "r11_7_paged_kv": "docs/evidence/R11_7_PAGED_KV/"
+  }
+}

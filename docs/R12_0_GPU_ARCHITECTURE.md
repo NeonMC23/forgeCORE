@@ -415,7 +415,24 @@ expert slices and consume them directly in native ggml CUDA `MUL_MAT_ID`
 (zero staging copy, pointer/table identity verified, RTX 3050 standalone and
 real `tiny-qwen2moe` proof, parity `0` vs normal GPU, lifecycle/zero-leak
 cleanup). R12.3 does not change `GPU_RUNTIME_CONTRACT_VERSION = 1`, R12.0 C ABI
-layouts, R12.2 dense streaming, CPU streaming contracts or add CUDA paged
-KV/attention (R12.4 remains unsupported/not started). See
+layouts, R12.2 dense streaming or CPU streaming contracts; at R12.3 time CUDA
+paged KV/attention (R12.4) remained unsupported/not started (R12.4 later adds
+it in section 10). See
 [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
+## 10. R12.4 CUDA paged KV and native attention update (2026-12-17)
+
+R12.4 reuses the R12.0 runtime allocations, views, streams and keepalive
+guards unchanged and adds patch 0011 for external-device CUDA paged KV and
+native attention. `GpuPagedKv` / `Context::gpu_paged_kv_*` register external
+R12.0 device K/V blocks, bind per-sequence block tables and run metadata-only
+CUDA store/attention kernels directly over the external pages (GQA, causal
+mask, partial pages, F32/F16/BF16, zero K/V payload staging copies). RTX 3050
+validation covers standalone parity/append/lifecycle/remap/corruption, real
+tiny-qwen2moe model prefill/decode/append and multi-sequence/COW/error
+coverage, and Qwen2.5-1.5B Q4_0 behavioral/remapping/corruption validation.
+R12.4 does not change `GPU_RUNTIME_CONTRACT_VERSION = 1`, R12.0 C ABI layouts,
+R12.2 dense streaming, R12.3 expert streaming or CPU streaming contracts. See
+[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).

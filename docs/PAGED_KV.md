@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7, updated R11.8/R11.9/R12.2/R12.3 on 2026-12-17).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -48,13 +48,27 @@ and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 R12.2 adds the shared `forge_core::native_streaming` resource substrate and
 real CUDA external dense-weight streaming (`GpuDenseStreaming`, patch 0009).
 R12.3 adds real CUDA external routed-expert streaming (`GpuExpertStreaming` /
-`Context::gpu_expert_*`, patch 0010) on the same substrate; neither changes
-this cell or adds CUDA paged KV, device KV blocks or CUDA paged attention,
-which remain unsupported (R12.4 not started). The shared substrate can
-represent `PagedKv` descriptors, leases and deferred-release metadata only.
-See [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md),
+`Context::gpu_expert_*`, patch 0010) on the same substrate; at R12.3 time
+neither changed this CPU paged-KV cell or added CUDA paged KV/attention
+(R12.4 later adds it below). See
+[`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md),
 [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
+R12.4 adds **CUDA external-device paged KV and native attention** (patch 0011)
+on the same shared registry: standalone `GpuPagedKv` and model-level
+`Context::gpu_paged_kv_*` register external R12.0 CUDA device K/V blocks,
+bind per-sequence logical-to-physical block tables, and run metadata-only
+native CUDA store/attention kernels that read/write the external pages
+directly with GQA, causal masking, partial pages, F32/F16/BF16 and zero K/V
+payload staging copies. Model-level `paged_cuda` supports CUDA-offloaded
+standard-attention llama/qwen2/qwen2moe models with homogeneous geometry;
+prefill, decode, incremental append across page boundaries, multi-sequence
+isolation, COW/immutable rejection, remapping and leases/deferred release are
+validated on the RTX 3050 (see
+[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
+`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`). The CPU R11.7 contract above
+is unchanged.
 
 R12.0 adds a separate provider-neutral GPU/device execution foundation
 (`forge_core::gpu`, real CUDA driver API via `forge-staging`) with device
@@ -63,10 +77,13 @@ kinds. It does not change this paged-KV contract or add CUDA paged attention,
 device KV blocks or device block tables; see
 [`R12_0_GPU_ARCHITECTURE.md`](R12_0_GPU_ARCHITECTURE.md).
 
-Explicit non-claims: no GPU/CUDA or device KV tier, no quantized KV format, no
-async completion/fence guarantee, no general sparse-position or hybrid/SWA/MLA
-paged memory, no throughput guarantee. Unsupported configurations fail
-explicitly rather than silently falling back.
+Explicit non-claims for the CPU R11.7 scope: no quantized KV format, no async
+completion/fence guarantee, no general sparse-position or hybrid/SWA/MLA paged
+memory, no throughput guarantee; the CUDA paged-KV tier added in R12.4 is
+documented separately and also does not claim quantized KV, async
+completion/cancellation, MLA/SWA/PLE/multi-position, mixed CPU/CUDA placement
+or throughput/speedup. Unsupported configurations fail explicitly rather than
+silently falling back.
 
 ## 2. Native architecture (R11.7)
 
@@ -313,8 +330,12 @@ state counters; copied bytes are zero. See
 
 ## 8. Explicit limitations / non-claims
 
-- CPU paged execution only; GPU/CUDA paged attention, device blocks, async
-  completion and cross-device transfer are not implemented or claimed.
+- R11.7 CPU paged execution contract (below) does not itself add CUDA paged
+  attention or device blocks; R12.4 adds a separate CUDA external-device
+  paged-KV/native-attention path with its own validated scope and non-claims
+  (no quantized KV, no MLA/SWA/PLE/multi-position, no mixed placement, no
+  async completion/cancellation, no cross-device transfer and no speedup
+  claim).
 - No quantized KV formats, no hybrid/SWA/MLA/recurrent/DSV4/PLE/MROPE/Alibi/
   soft-cap models. DeepSeek-Coder-V2-Lite (`deepseek2`, MLA) remains outside
   validated paged-KV scope; see [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md)

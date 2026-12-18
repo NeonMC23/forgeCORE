@@ -1,6 +1,6 @@
 # Unified native streaming execution (R11.8/R11.9)
 
-Status: **current reference** (R11.8, extended by R11.9/R12.2/R12.3 on 2026-12-17). Native pin remains
+Status: **current reference** (R11.8, extended by R11.9/R12.2/R12.3/R12.4 on 2026-12-17). Native pin remains
 `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; all native changes are
 in the ordered patch series plus machine-readable manifest under `patches/`
 (see [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)).
@@ -80,16 +80,29 @@ resources consumed by native inference:
   expert slices, atomically bind/replace selected expert groups and execute
   native ggml CUDA `MUL_MAT_ID` directly over external pointers (patch 0010),
   with real RTX 3050 standalone and `tiny-qwen2moe` model proof. This does not
-  change the CPU streaming contract or add CUDA paged KV/attention (R12.4
-  remains unsupported/not started). See
+  change the CPU streaming contract; at R12.3 time CUDA paged KV/attention
+  (R12.4) remained unsupported/not started (later added below). See
   [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
   [`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`](evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json).
-- Paged KV preserves the validated R11.7 scope extended by R11.9: CPU-only
+- R12.4 adds CUDA external-device paged KV and native attention on the same
+  shared `forge_core::native_streaming` registry: standalone `GpuPagedKv` and
+  model-level `Context::gpu_paged_kv_*` register external R12.0 CUDA device
+  K/V blocks and bind sequence block tables, while patch 0011 metadata-only
+  CUDA store/attention kernels read/write those external pages directly with
+  GQA, causal masking, partial pages, F32/F16/BF16 and zero K/V payload
+  staging copies. Real RTX 3050 validation covers prefill, decode, incremental
+  page-boundary append, multi-sequence/COW/lifecycle, tiny-qwen2moe strict
+  parity and Qwen2.5-1.5B behavioral/remapping/corruption proof. This does not
+  change the CPU streaming contract. See
+  [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
+  [`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/capability_matrix.json`](evidence/R12_4_CUDA_PAGED_KV_ATTENTION/capability_matrix.json).
+- Paged KV preserves the validated R11.7 CPU scope extended by R11.9: CPU-only
   `llama`/`qwen2`/`qwen2moe` standard-attention models, homogeneous geometry,
   F32/F16/BF16 external host blocks (equal K/V format in the safe Rust API),
   multi-sequence tables, shared-prefix/COW, partial blocks, truncation,
-  generations and busy/release lifecycle. GPU/device KV, quantized KV, MLA and
-  other unsupported architectures remain explicit non-claims.
+  generations and busy/release lifecycle. R12.4 adds the separate CUDA
+  external-device paged-KV path; quantized KV, MLA and other unsupported
+  architectures remain explicit non-claims on both paths.
 
 R11.9 validates **all seven CPU resource combinations** deterministically on
 `tiny-qwen2moe.gguf` (Qwen2MoE 2-layer fixture), including **all three
@@ -429,10 +442,13 @@ Commands and machine-readable evidence are in
   contiguous, rank-2 `blk.N.*.weight`/`output.weight`, exact size/alignment).
   Repacked/quantized-transformed layouts, embeddings/`GET_ROWS` and 1-D tensors
   reject with `UnsupportedLayout`; they are not silently converted.
-- Paged KV retains all R11.7 model/format/architecture constraints and does not
-  support quantized KV, GPU/device KV, MLA or non-`llama`/`qwen2`/`qwen2moe`
-  attention families; expert streaming supports routed MoE tensors with the
-  native `ffn_moe_topk`/`ffn_moe_out` boundary names, not arbitrary
+- The R11.7 CPU paged-KV contract retains all model/format/architecture
+  constraints and does not support quantized KV, MLA or non-`llama`/`qwen2`/
+  `qwen2moe` attention families; R12.4 adds a separate CUDA external-device
+  paged-KV path with its own scope/non-claims (F32/F16/BF16 only, standard
+  llama/qwen2/qwen2moe, no quantized KV/MLA/SWA/PLE/multi-position/mixed
+  placement/async/speedup). Expert streaming supports routed MoE tensors with
+  the native `ffn_moe_topk`/`ffn_moe_out` boundary names, not arbitrary
   architectures.
 - Combined all-three is validated deterministically on `tiny-qwen2moe.gguf`
   (R11.9) and all real feasible combinations are validated on Qwen2.5-1.5B

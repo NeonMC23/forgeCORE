@@ -1,0 +1,10 @@
+   Compiling forge-core v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running tests/gpu_paged_kv_cpu_contract.rs (target/debug/build/forge-core/65b8181e4867a8ac/out/gpu_paged_kv_cpu_contract-65b8181e4867a8ac)
+
+running 2 tests
+test gpu_paged_kv_layout_derives_sizes_and_rejects_invalid_geometry ... ok
+test gpu_paged_kv_refuses_cpu_devices_and_unprepared_contexts ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+

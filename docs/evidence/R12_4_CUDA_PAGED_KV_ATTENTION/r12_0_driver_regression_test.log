@@ -1,0 +1,15 @@
+   Compiling forge-core v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests/gpu_foundation_cuda.rs (target/debug/build/forge-core/3ed357e1e716be9a/out/gpu_foundation_cuda-3ed357e1e716be9a)
+
+running 7 tests
+test cuda_cancellation_oom_churn_and_shutdown_with_pending_work ... ok
+test cuda_discovery_initialization_and_capabilities ... ok
+test cuda_external_registration_device_views_and_release_rules ... ok
+test cuda_leases_bindings_busy_and_deferred_drop ... ok
+test cuda_pinned_async_device_transfers_and_pageable_sync ... ok
+test cuda_same_stream_reuse_unordered_conflict_and_fence_handoff ... ok
+test cuda_streams_events_fences_and_cross_stream_ordering ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.80s
+

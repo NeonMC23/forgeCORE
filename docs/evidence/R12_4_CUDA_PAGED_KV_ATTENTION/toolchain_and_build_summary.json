@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "milestone": "R12.4",
+  "upstream_pin": {
+    "repository": "https://github.com/ggml-org/llama.cpp",
+    "tag": "v0.5.0",
+    "commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "version": "v0.5.0"
+  },
+  "patch_series": {
+    "count": 11,
+    "changed_files": 29,
+    "patch_0010_sha256": "eac158e6c83bc59ed58b49c18afab94f9d2be018bfc9b6ce912398b94806a2a0",
+    "patch_0011_sha256": "3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3"
+  },
+  "toolchain": {
+    "cuda": "13.5.37",
+    "cmake": "4.5.1",
+    "host_compiler": "GCC 16.2.1",
+    "driver_version_note": "CUDA UMD/driver API 13050"
+  },
+  "build": {
+    "checkout": "/var/tmp/forge-toolchain/native-r1211/src",
+    "cuda_build_dir": "/var/tmp/forge-toolchain/native-r1211/build-cuda",
+    "artifact": "libggml-cuda.so.0.25.1",
+    "artifact_sha256": "73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd",
+    "cuda_build_log": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/native_cuda_build.log",
+    "cuda_build_log_sha256": "916bfae99387be9703c75e2b6f9ee9cebfd2ee9b0bfe27322f0fe68950f4bc2f",
+    "cpu_build_log": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/native_cpu_build.log",
+    "cpu_build_log_sha256": "0189ce5eb70a7d15958e6311a3b01da1eaee9262fd504854b2d118f58b4efe94"
+  },
+  "native_proof": {
+    "path": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/native_paged_kv_proof.json",
+    "sha256": "d32e32415a311ae2965d130888776d05d52d6b67e8430e22dad235b02ff25a92"
+  },
+  "benchmark": {
+    "path": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/cuda_paged_kv_benchmark.json",
+    "sha256": "5e5786805570b18cad043f13ffc47142c8b0ea8830c973f6eb3bde566da677ea"
+  },
+  "validation": {
+    "r12_4_real_paged_kv_tests_passed": 5,
+    "r12_4_real_paged_kv_tests_ignored_total": 5,
+    "r12_4_cpu_contract_tests_passed": 2,
+    "workspace_default_suite": {
+      "passed": 511,
+      "failed": 0,
+      "ignored": 59
+    },
+    "cpu_full_verify": {
+      "passed": 511,
+      "failed": 0,
+      "ignored": 59
+    },
+    "r12_3_expert_regression": {
+      "passed": 3,
+      "failed": 0
+    },
+    "r12_2_dense_regression": {
+      "passed": 2,
+      "failed": 0
+    },
+    "r12_1_proof_regression": {
+      "passed": 1,
+      "failed": 0
+    },
+    "r12_0_driver_regression": {
+      "passed": 7,
+      "failed": 0
+    },
+    "r12_0_staging_regression": {
+      "passed": 9,
+      "failed": 0,
+      "filtered": 2
+    },
+    "msrv_1_88_check": "passed",
+    "rustdoc": "passed"
+  },
+  "capability_matrix": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/capability_matrix.json"
+}

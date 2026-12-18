@@ -226,7 +226,9 @@ two paths over the pinned llama.cpp/ggml backend:
 Supported validated native scope is CPU-only `llama`/`qwen2`/`qwen2moe`
 standard-attention models with homogeneous geometry, F32/F16/BF16 host blocks, and no
 quantized KV, SWA/MLA/recurrent/hybrid/DSV4/PLE/MROPE/Alibi/soft-cap, device KV
-tier or GPU/CUDA paged claim; unsupported configurations fail explicitly.
+tier or GPU/CUDA paged claim for this R11.7 CPU scope; unsupported
+configurations fail explicitly. (R12.4 later adds a separate CUDA
+external-device paged-KV/native-attention path; see below.)
 Native changes are isolated in the tracked ordered patch series
 (`patches/0001..0008` + `patches/native-manifest.json`) with maintenance
 procedures in [`docs/NATIVE_BACKEND_MAINTENANCE.md`](docs/NATIVE_BACKEND_MAINTENANCE.md).
@@ -463,14 +465,71 @@ zero staging copy bytes, zero-leak cleanup (no speedup claim). Clean ten-patch
 CUDA artifact `libggml-cuda.so.0.25.1` SHA-256
 `6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`.
 
-CUDA paged KV/attention (R12.4) remains unsupported/not started; quantized
-external expert hardware execution, mutable experts, async expert
-completion/cancellation, full arbitrary-model GPU inference and raw foreign
-pointer/stream adoption are not claimed. See
+At R12.3 time CUDA paged KV/attention (R12.4) remained unsupported/not started
+(R12.4 later adds it; see below); quantized external expert hardware execution,
+mutable experts, async expert completion/cancellation, full arbitrary-model
+GPU inference and raw foreign pointer/stream adoption are not claimed. See
 [`docs/R12_3_CUDA_EXPERT_STREAMING.md`](docs/R12_3_CUDA_EXPERT_STREAMING.md),
 [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md),
 and the capability matrix under
 `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
+
+## CUDA paged KV and native attention (R12.4, COMPLETE for scope)
+
+R12.4 extends the shared `forge_core::native_streaming` registry to externally
+managed CUDA paged KV blocks and adds additive native patch
+`0011-cuda-native-paged-kv-attention.patch` (**11 ordered patches / 29 changed
+files**, upstream pin unchanged). The patch adds an optional CUDA custom-op
+callback (`ggml_custom_4d_cuda`), exports paged-KV store/attention procs
+(`ggml_cuda_paged_kv_store/attn`,
+`ggml_backend_cuda_paged_kv_store/attn`), adds metadata-only CUDA store and
+attention kernels that read/write caller-owned external device K/V pages
+directly through the bound block table (GQA, causal mask, partial pages,
+F32/F16/BF16, no payload copy), adds `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE`
+and llama `paged_cuda` KV cache mode/graph emission, and reports
+`EXTERNAL_DEVICE` placement.
+
+Public APIs: standalone `GpuPagedKv` + `GpuPagedKvLayout` /
+`GpuPagedKvBlockDescriptor` and model-level `Context::gpu_paged_kv_*`
+(`gpu_paged_kv_open`, `gpu_paged_kv_register_block`,
+`gpu_paged_kv_bind_sequence`, `gpu_paged_kv_unbind_sequence`,
+`gpu_paged_kv_release_block`, observations/resources/state/sequence and
+lease methods); `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`. Supported scope
+is standard-attention llama/qwen2/qwen2moe with homogeneous GQA geometry,
+head_dim <= 256, F32/F16/BF16 K/V, equal model-level K/V dtype, all model
+layers/output CUDA-offloaded for model-level paged_cuda, 128-byte aligned
+external R12.0 device allocations/views, multi-sequence block tables,
+generation checks, COW/immutable write rejection, mapped-release `Busy` and
+deferred release. CPU fallback, quantized KV, MLA/SWA/PLE/multi-position and
+mixed CPU/CUDA paged placement are explicit errors.
+
+Real RTX 3050 validation (`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`):
+standalone proof (GQA 12/2, head_dim 128, non-contiguous blocks, CPU parity
+`2.4e-7`, reversed logical-to-physical remap diff `0.0`, external page
+corruption change `1.19050074`, `payload_copy_bytes=0`,
+`metadata_transfer_bytes=1020`, zero leaks); real `cuda_paged_kv_real` tests
+5/5 (F32/F16/BF16 GQA standalone parity, append/lifecycle, tiny-qwen2moe
+F32/F16/BF16 model prefill/decode/page-boundary append/corruption, multi-
+sequence/COW/error coverage, real Qwen2.5-1.5B Q4_0 behavioral/remapping/
+corruption with exact `0.0` remapped logits and argmax/top-k parity within the
+model's attention-path spread); CPU contract tests 2/2; benchmark (store p50
+134,557 ns for 48 tokens x two layers, attention p50 2,589,339 ns for 4
+queries over 48 keys, parity `3.6e-7`, zero payload copy, zero-leak cleanup,
+no speedup claim). Clean eleven-patch CUDA artifact
+`libggml-cuda.so.0.25.1` SHA-256
+`73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd`.
+
+Strict logit parity is claimed on the F32-weight tiny-qwen2moe fixture and
+standalone CPU references; Q4_0 Qwen2.5 quantized matmuls amplify ~1e-5
+attention accumulation differences to ~1 logit (the contiguous baseline's own
+flash-vs-nonflash spread is `0.86`–`1.52`), so the real-model test reports
+measured spread, argmax/top-k, exact remapping and corruption proof. Async
+completion/cancellation, shared stream/event adoption, quantized KV and full
+arbitrary-model GPU inference are not claimed. See
+[`docs/R12_4_CUDA_PAGED_KV_ATTENTION.md`](docs/R12_4_CUDA_PAGED_KV_ATTENTION.md),
+[`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md),
+and the capability matrix under
+`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`.
 
 ## Controlled residency validation
 
@@ -535,7 +594,13 @@ and invalidation assumptions.
   R12.3 CUDA dynamic expert streaming: patch 0010, external routed-expert
   registration, atomic group binding/replacement, direct native `MUL_MAT_ID`
   consumption, standalone/model-level proof, lifecycle/parity/benchmark,
-  capability matrix and R12.4 boundary.
+  capability matrix and R12.4 boundary as of R12.3.
+- [`docs/R12_4_CUDA_PAGED_KV_ATTENTION.md`](docs/R12_4_CUDA_PAGED_KV_ATTENTION.md) —
+  R12.4 CUDA paged KV and native attention: patch 0011, direct external-page
+  store/attention kernels, llama `paged_cuda` mode, standalone/model
+  `GpuPagedKv` APIs, GQA/causal prefill-decode-append, multi-sequence/COW/
+  lifecycle, tiny-qwen2moe and real Qwen2.5-1.5B validation, benchmark,
+  capability matrix and RAMforge handoff.
 - [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
   — RAMforge handoff: exact usable public types/methods, ownership/lifetime
   rules, recommended integration sequence and acceptance criteria.
@@ -553,7 +618,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming):**
+**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention):**
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -592,6 +657,22 @@ and invalidation assumptions.
   benchmark), repeated operations, synchronization and zero-leak cleanup.
   Evidence: `docs/evidence/R12_1_1_CUDA_ENABLEMENT/` (plus historical R12.1
   blocker evidence).
+- Implemented and real-CUDA-validated (R12.4):
+  `forge_core::gpu::paged_kv` `GpuPagedKv` and model-level
+  `Context::gpu_paged_kv_*` using the shared `native_streaming` registry and
+  patch 0011 external-device paged KV procs/custom ops. Direct native CUDA
+  store and attention kernels read/write caller-owned external device K/V
+  pages through the bound block table with zero payload staging copies.
+  Validated on the RTX 3050: standalone F32/F16/BF16 GQA parity (`2.4e-7`/
+  `2.6e-4`/`2.4e-3`), append/lifecycle and remap/corruption proof; real
+  `tiny-qwen2moe` F32/F16/BF16 model prefill/decode/page-boundary append
+  (parity <= `1.55e-5`), multi-sequence/COW/error coverage; real Qwen2.5-1.5B
+  Q4_0 behavioral/remapping/corruption validation (exact `0.0` remapped logits,
+  argmax/top-k parity within baseline attention-path spread, corruption change
+  `13.0`); benchmark store/attention medians with parity `3.6e-7`, zero
+  payload copy and zero-leak cleanup. Evidence:
+  `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/` and
+  `docs/R12_4_CUDA_PAGED_KV_ATTENTION.md`.
 - Implemented and real-CUDA-validated (R12.3):
   `forge_core::gpu::expert` `GpuExpertStreaming` and model-level
   `Context::gpu_expert_*` using the shared `native_streaming` registry and
@@ -602,8 +683,8 @@ and invalidation assumptions.
   including bounded model-level replacement, shared immutable owner views
   across sessions, lease/deferred-release/zero-leak cleanup. Evidence:
   `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/` and
-  `docs/R12_3_CUDA_EXPERT_STREAMING.md`. CUDA paged KV (R12.4) remains
-  unsupported.
+  `docs/R12_3_CUDA_EXPERT_STREAMING.md`. At R12.3 time CUDA paged KV (R12.4)
+  remained unsupported (later added above).
 - Implemented and real-CUDA-validated (R12.2):
   `forge_core::native_streaming` shared resource registry/lifecycle and
   `forge_core::GpuDenseStreaming` external CUDA dense-weight registration,
@@ -655,7 +736,7 @@ and invalidation assumptions.
   `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps --locked`, native pin/patch verification and
   `sh scripts/verify.sh` all pass. Current CPU test result:
-  **509 passed, 0 failed, 54 ignored**; ignored tests are explicit
+  **511 passed, 0 failed, 59 ignored**; ignored tests are explicit
   hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
   R12.0 also ran 7 opt-in real CUDA driver tests and the real benchmark
   (evidence linked above). R12.1 ran the MSRV 1.88 check successfully with the
@@ -673,8 +754,13 @@ and invalidation assumptions.
   suites at **509 passed, 0 failed, 54 ignored** on the isolated ten-patch
   tree, real R12.3 expert tests 3/3, R12.1 proof 1/1, R12.2 dense 2/2, R12.0
   driver 7/7, staging ignored 9/9, strict Clippy/fmt/rustdoc/docs/fixtures/
-  MSRV 1.88, native 10-patch replay, clean CUDA artifact/load (SHA above),
-  standalone proof and benchmark.
+  MSRV 1.88, native 10-patch replay, clean CUDA artifact/load, standalone
+  proof and benchmark. R12.4 passed both CUDA-enabled and CPU full suites at
+  **511 passed, 0 failed, 59 ignored** on the isolated eleven-patch tree, real
+  R12.4 paged-KV tests 5/5, R12.4 CPU contract tests 2/2, R12.3 expert 3/3,
+  R12.2 dense 2/2, R12.1 proof 1/1, R12.0 driver 7/7, staging ignored 9/9,
+  strict Clippy/fmt/rustdoc/docs/fixtures/MSRV 1.88, native 11-patch replay,
+  clean CUDA artifact/load (SHA above), standalone proof and benchmark.
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28
@@ -690,9 +776,11 @@ and invalidation assumptions.
   add the provider-neutral GPU/device execution foundation and validated ggml
   CUDA backend compute path, and R12.2 adds external CUDA dense-weight
   streaming with the shared resource substrate, and R12.3 adds validated
-  CUDA dynamic-expert streaming (standalone + tiny-qwen2moe model-level), but
-  there is still no CUDA paged KV/attention (R12.4),
-  no full GPU model streaming/inference, no async model-completion/overlap
+  CUDA dynamic-expert streaming (standalone + tiny-qwen2moe model-level), and
+  R12.4 adds validated CUDA paged KV/native attention (standalone + model
+  prefill/decode/append, tiny-qwen2moe and real Qwen2.5-1.5B), but
+  there is still no full arbitrary-model GPU streaming/inference, no async
+  model-completion/overlap
   scheduler/cancellation, and no real-model all-three validation
   (only local real MoE uses MLA rejected by validated paged-KV scope;
   deterministic `tiny-qwen2moe.gguf` covers all three and real dense+paged

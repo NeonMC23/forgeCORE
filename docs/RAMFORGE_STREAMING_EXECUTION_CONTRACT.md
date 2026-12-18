@@ -1,6 +1,6 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2/R12.3 on 2026-12-17). This
+Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2/R12.3/R12.4 on 2026-12-17). This
 document defines the provider-neutral adapter boundary RAMforge may consume
 for unified CPU native streaming execution. No RAMforge file was modified
 while producing R11.8/R11.9/R12.0/R12.1;
@@ -46,8 +46,9 @@ replacement, generation validation, shared-read leases, operation leases,
 direct native `MUL_MAT` consumption with zero staging copy, consumption
 observations and deferred release are validated on the RTX 3050 with CPU
 parity. At R12.2 time CUDA experts (R12.3) and CUDA paged KV (R12.4) remained
-unsupported; R12.3 later adds external CUDA experts (section 0d) while CUDA
-paged KV remains unsupported. CPU R11.8/R11.9 contracts are unchanged. Follow
+unsupported; R12.3 later adds external CUDA experts (section 0d) and R12.4
+later adds CUDA paged KV/attention (section 0e). CPU R11.8/R11.9 contracts are
+unchanged. Follow
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
 and [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md).
 
@@ -62,9 +63,32 @@ native ggml CUDA `MUL_MAT_ID` through patch 0010's external expert pointer
 table/`expert_data` fallback; no staging copy or CPU fallback is used. RTX
 3050 validation includes standalone direct consumption and real
 `tiny-qwen2moe` model decode (GPU parity `0`, CPU parity `0.000015847385`,
-in-place external overwrite logit change `0.04974506`). CUDA paged KV/attention
-(R12.4) remains unsupported; CPU R11.8/R11.9 contracts are unchanged. Follow
+in-place external overwrite logit change `0.04974506`). At R12.3 time CUDA
+paged KV/attention (R12.4) remained unsupported (later added in section 0e);
+CPU R11.8/R11.9 contracts are unchanged. Follow
 [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
+## 0e. R12.4 CUDA paged KV and native attention note (read-only)
+
+R12.4 adds `forge_core::GpuPagedKv` plus model-level
+`Context::gpu_paged_kv_*` for externally managed CUDA device K/V blocks on
+R12.0 device allocations/views, using the same shared `native_streaming`
+resource lifecycle. External blocks are registered with exact geometry/128-byte
+alignment, sequence block tables are bound/replaced with generation validation,
+and metadata-only native CUDA store/attention kernels read/write the external
+pages directly through the block table (GQA, causal mask, partial pages,
+F32/F16/BF16, zero K/V payload staging copies) with patch 0011. RTX 3050
+validation covers standalone F32/F16/BF16 GQA parity/append/lifecycle and
+remap/corruption proof, real tiny-qwen2moe F32/F16/BF16 model
+prefill/decode/append and multi-sequence/COW/error coverage, and Qwen2.5-1.5B
+Q4_0 behavioral/remapping/corruption validation (exact `0.0` remapped logits).
+Supported model-level scope is CUDA-offloaded standard-attention
+llama/qwen2/qwen2moe with equal F32/F16/BF16 K/V dtype; quantized KV,
+MLA/SWA/PLE/multi-position, mixed CPU/CUDA placement, strict Qwen2.5 Q4_0
+logit parity and async completion/cancellation are not claimed. CPU
+R11.8/R11.9 contracts are unchanged. Follow
+[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Ownership split
@@ -79,11 +103,13 @@ in-place external overwrite logit change `0.04974506`). CUDA paged KV/attention
   registration/binding/generation enforcement, callback-scoped expert
   authorization, native busy/quiescence enforcement, direct native CPU
   consumption and unified resource/state observations.
-- **Pinned llama.cpp/ggml (patched series through patch 0008):** performs CPU
+- **Pinned llama.cpp/ggml (patched series through patch 0011):** performs CPU
   `MUL_MAT` over external dense host pointers, CPU `MUL_MAT_ID` over bound
-  routed-expert slots, and R11.7 direct paged attention over external host K/V
-  blocks; patch 0008 extends paged-KV eligibility to standard-attention
-  Qwen2MoE. No hidden weight copy or contiguous KV allocation occurs on these
+  routed-expert slots, R11.7 direct paged attention over external host K/V
+  blocks, R12.3 external CUDA expert `MUL_MAT_ID`, and R12.4 CUDA store/
+  attention over external device K/V blocks; patches 0008/0010/0011 extend
+  eligibility/placement/CUDA paths as documented. No hidden weight copy,
+  contiguous KV allocation or K/V payload staging copy occurs on these
   validated paths.
 - **Dependency direction is fixed:** `RAMforge → forge-core → forge-sys →
   native`. RAMforge must not call `forge-sys` or llama.cpp/ggml FFI directly.
@@ -98,11 +124,13 @@ in-place external overwrite logit change `0.04974506`). CUDA paged KV/attention
   `device_block_storage = false`.
 - CPU streaming contract version 1 remains CPU-only. Separately, R12.2 adds
   an additive `NATIVE_STREAMING_RESOURCE_CONTRACT_VERSION = 1` CUDA dense path
-  (`GpuDenseStreaming`) and R12.3 adds `GpuExpertStreaming` /
-  `CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1` for external CUDA experts (see
-  the handoff doc); there is still no CUDA paged-KV execution, no asynchronous
-  dense/expert completion/fence API, no device KV tier and no silent CPU
-  fallback that claims CUDA execution.
+  (`GpuDenseStreaming`), R12.3 adds `GpuExpertStreaming` /
+  `CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1` for external CUDA experts, and
+  R12.4 adds `GpuPagedKv` / `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1` for
+  external CUDA paged KV/attention (see the handoff doc). There is still no
+  asynchronous dense/expert/paged-KV completion/fence/cancellation API, no
+  quantized KV/MLA paged device tier and no silent CPU fallback that claims
+  CUDA execution.
 - Dense external resources are limited to CPU, host-buffer-backed, contiguous,
   unrepacked (`without_cpu_weight_repacking()`) rank-2 model matrices named
   `blk.N.*.weight` or `output.weight`; `token_embd.weight`/1-D tensors and

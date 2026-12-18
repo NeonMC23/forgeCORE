@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections through 2026-12-17; R12.3 latest)<br>
+**As of:** 2026-10-30 (with later dated sections through 2026-12-17; R12.4 latest)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,88 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## R12.4 CUDA paged KV and native attention (2026-12-17)
+
+R12.4 builds on the shared `forge_core::native_streaming` substrate and adds
+additive native patch `0011-cuda-native-paged-kv-attention.patch` (full series
+**11 patches / 29 changed files**; upstream pin unchanged
+`7fe450e19305b828c199d602c23a8337aaa1f03b`; patch 0011 SHA-256
+`3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3`). Existing
+R11.4–R12.3 APIs, C ABI layouts, contract versions and evidence are preserved;
+new `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`.
+
+- **Native patch 0011:** optional CUDA custom-op callback
+  (`ggml_custom_cuda_op_t`, `ggml_custom_4d_cuda`, CPU rejection, CUDA
+  dispatch and graph-capture bypass); paged-KV descriptor and exported procs
+  (`ggml_cuda_paged_kv_store/attn`,
+  `ggml_backend_cuda_paged_kv_store/attn`) plus registry proc addresses;
+  metadata-only CUDA store/attention kernels reading/writing caller-owned
+  external device K/V pages directly through the bound logical-to-physical
+  block table (GQA `h/gqa`, causal mask, partial pages, F32/F16/BF16, no
+  payload copy); `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE` and llama
+  `paged_cuda` KV cache mode with homogeneous geometry validation, metadata
+  builder, host counters, metadata-byte accounting and `EXTERNAL_DEVICE`
+  placement; CUDA custom paged store/attn callbacks in the llama graph while
+  CPU paged execution is unchanged.
+- **Standalone API:** `GpuPagedKv` + `GpuPagedKvLayout`/derived sizes,
+  `GpuPagedKvBlockDescriptor`, observations, `GpuPagedKvState`,
+  `PagedKvStore`: external R12.0 CUDA device-block registration with pointer
+  identity verification, atomic sequence block-table binding/replacement,
+  direct `store_layer`/`attn_layer`, shared-read/write/operation leases,
+  deferred release, observations synced from native counters and zero-leak
+  shutdown.
+- **Model-level API:** `Context::{gpu_paged_kv_open,
+  gpu_paged_kv_register_block, gpu_paged_kv_bind_sequence,
+  gpu_paged_kv_unbind_sequence, gpu_paged_kv_release_block,
+  gpu_paged_kv_resource_observation, gpu_paged_kv_resources,
+  gpu_paged_kv_sequence, gpu_paged_kv_sequences, gpu_paged_kv_state,
+  gpu_paged_kv_acquire_read_lease, gpu_paged_kv_acquire_write_lease,
+  gpu_paged_kv_acquire_operation_lease}` on CUDA-offloaded standard-attention
+  llama/qwen2/qwen2moe models opened with `paged_kv = true`; `Drop` cleanup.
+  Shared-block/immutable writes are rejected by native `paged_validate_ubatch`
+  (COW required); mapped release returns `Busy`.
+- **Real RTX 3050 proof:**
+  - Standalone GQA 12/2 head_dim 128 F32/F16/BF16 parity `2.38e-7` /
+    `2.589e-4` / `2.394e-3`; append across page boundaries, shared-block COW
+    rejection, unshare write, mapped-release `Busy`, deferred release and
+    zero-leak cleanup.
+  - Standalone proof JSON: non-contiguous blocks `[30,10,20]`, reversed
+    mapping `[20,10,30]` output diff `0.0`, CPU parity `2.4e-7`, in-place
+    external page corruption diff `1.19050074`, `payload_copy_bytes=0`,
+    `metadata_transfer_bytes=1020`, zero leaks.
+  - Tiny `qwen2moe.gguf` model (F32/F16/BF16): prefill/decode/page-boundary
+    append/corruption parity `<=1.55e-5`, corruption change `~1.45e-2`;
+    multi-sequence isolation parity `7e-9`/`7e-9`, single-sequence `0`;
+    stale/missing/duplicate/overflow bind errors, shared/immutable write
+    rejection, deferred release and zero leaks.
+  - Real Qwen2.5-1.5B Q4_0 (28 layers, 12/2 heads, head_dim 128, F16 KV,
+    block_tokens 3): prompt/next-1..3 argmax equal, top-10 overlap 9/9/9/8,
+    logit diffs `1.0376/1.2532/1.2245/1.2744` bounded by `1.5x` the model's
+    own flash-vs-nonflash spread (`0.8563/1.5203/1.2439/1.2547`), reversed
+    logical-to-physical mapping diff `0.0` for all steps, corruption diff
+    `13.0047`, `reads=12096 writes=224 metadata_bytes=517504`, zero leaks.
+- **Benchmark/evidence:** clean eleven-patch artifact SHA-256
+  `73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd`;
+  benchmark store 48 tokens x two layers p50 `134,557 ns`, attention 4 queries
+  over 48 keys p50 `2,589,339 ns`, parity `3.6e-7`, `payload_copy_bytes=0`,
+  `metadata_transfer_bytes=12544`, zero leaks (no speedup claim). Evidence
+  under `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`.
+- **Validation:** CUDA-enabled and CPU full suites **511 passed, 0 failed,
+  59 ignored**; real R12.4 paged-KV tests 5/5, R12.4 CPU contract tests 2/2,
+  R12.3 expert 3/3, R12.2 dense 2/2, R12.1 proof 1/1, R12.0 driver 7/7,
+  staging ignored 9/9; fmt, strict Clippy, docs/fixtures, rustdoc, MSRV 1.88,
+  native eleven-patch replay and clean CUDA build/load passed.
+- **Non-claims:** strict Qwen2.5 Q4_0 logit parity is not claimed (Q4_0
+  matmuls amplify ~1e-5 attention accumulation differences to ~1 logit; the
+  model's own flash-vs-nonflash spread is `0.86`–`1.52`); strict parity is
+  claimed on F32-weight tiny-qwen2moe and standalone CPU references. No
+  quantized KV, no MLA/SWA/PLE/multi-position or mixed CPU/CUDA paged
+  placement, no CPU fallback/hidden KV copy, no async completion/cancellation,
+  no shared stream/event adoption, no speedup claim, no full arbitrary-model
+  GPU inference and no RAMforge changes. See
+  [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## R12.3 CUDA dynamic expert streaming (2026-12-17)
 
@@ -91,8 +173,8 @@ and `StreamingPlacement::ExternalDevice`.
   54 ignored**; real R12.3 expert tests 3/3, R12.2 dense 2/2, R12.1 proof 1/1,
   R12.0 driver 7/7, staging ignored 9/9; fmt, strict Clippy, docs/fixtures,
   rustdoc, MSRV 1.88, native ten-patch replay and clean CUDA build/load passed.
-- **Non-claims:** CUDA paged KV/attention (R12.4) remains **unsupported/not
-  started**; quantized external expert CUDA execution parity, mutable expert
+- **Non-claims (as of R12.3; R12.4 added above):** CUDA paged KV/attention
+  (R12.4) remained **unsupported/not started** at that milestone; quantized external expert CUDA execution parity, mutable expert
   resources, async expert completion/cancellation, full arbitrary model GPU
   inference, raw foreign pointer/stream adoption and RAMforge changes are not
   claimed. See [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md)

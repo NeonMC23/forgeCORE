@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "benchmark": "r12_4_cuda_paged_kv",
+  "timestamp_unix_secs": 1797551906,
+  "status": "complete",
+  "executed_on_gpu": true,
+  "device": {"gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU", "gpu_uuid": "ef7fd3404f6382d10104881539800c41", "pci_bus_id": "0000:01:00.0", "ggml_device_name": "CUDA0", "driver_version": 13050},
+  "workload": {"kind": "f32_paged_kv_store_and_attention", "n_layer": 2, "n_head": 12, "n_head_kv": 2, "head_dim_k": 128, "head_dim_v": 128, "block_tokens": 16, "registered_blocks": 4, "committed_tokens": 48, "query_tokens": 4, "block_bytes_k": 32768, "block_bytes_v": 32768, "row_bytes_k": 1024, "row_bytes_v": 1024, "layer_stride_k": 16384, "layer_stride_v": 16384, "metadata_bytes_observed": 12544, "payload_copy_bytes_observed": 0},
+  "metrics_ns": {
+    "register_four_blocks_total": 67375,
+    "zero_upload_after_registration_total": 6295588,
+    "bind_sequence": 11139,
+    "store_48_tokens_two_layers_end_to_end": {"iterations":12,"min_ns":130535,"p50_ns":134557,"p95_ns":148986,"max_ns":148986,"avg_ns":136503.17},
+    "attn_4_queries_over_48_keys_end_to_end": {"iterations":12,"min_ns":2586320,"p50_ns":2589339,"p95_ns":2593504,"max_ns":2593504,"avg_ns":2589500.92},
+    "state_observation": {"iterations":50,"min_ns":1668,"p50_ns":1758,"p95_ns":2998,"max_ns":7548,"avg_ns":2042.54},
+    "session_synchronize_idle": {"iterations":50,"min_ns":264,"p50_ns":270,"p95_ns":295,"max_ns":2379,"avg_ns":316.16},
+    "unbind_sequence": 3146,
+    "release_four_blocks_total": 28492
+  },
+  "parity": {"cpu_reference": "scalar_paged_attention", "tolerance": 0.0001, "attention_max_abs_diff": 0.00000036, "within_tolerance": true},
+  "direct_consumption": {"registered_before_store": true, "device_pointer_identity_verified": true, "execution_staging_copy_bytes": 0, "payload_copy_bytes": 0, "metadata_transfer_bytes": 12544, "native_attention_paged": true, "total_block_reads": 17808, "total_token_writes": 1344, "copied_bytes": 0},
+  "cleanup": {"shutdown_registered_blocks": 0, "shutdown_active_sequences": 0, "shutdown_live_resources": 0, "shutdown_bound_resources": 0, "shutdown_copied_bytes": 0, "r12_owned_bytes": 0, "r12_registered_bytes": 0, "r12_inflight_operations": 0},
+  "interpretation": ["Store and attention end-to-end timings include Rust/ggml dispatch, metadata upload and device synchronization on the RTX 3050; they are host wall-clock medians.", "K/V payloads are written and read directly in external device pages; only small page/sequence metadata is uploaded per op (payload_copy_bytes=0, copied_bytes=0).", "No speedup over a contiguous KV cache is claimed by this benchmark."]
+}

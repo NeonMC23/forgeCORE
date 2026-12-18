@@ -62,10 +62,10 @@ Guardrails for all future milestones:
 | FC-2 | API contract, packaging and release policy | MUST | P1 | FC-1, FC-3 (classification input) | **Implemented locally (2026-12-16):** metadata/MSRV 1.88, API_COMPATIBILITY/CHANGELOG policy, contract test; tag/release and publishing deliberately deferred | Medium |
 | FC-3 | Modularity and backend-specific boundary cleanup | MUST | P1 | FC-1 | **Context modularization complete (2026-12-16):** context/{trace,dispatch,staging,expert}.rs; backend-neutral staging abstraction remains FC-5; orphan files removed in FC-0 | Medium–High |
 | FC-4 | Native ABI/pin hardening and reproducible validation | MUST | P1 | FC-1, FC-0 | **Implemented locally (2026-12-16):** unconditional header/symbol checks, C ABI probe + compile-time layout assertions, expert FFI hardening, MSRV CI; CUDA hardware validation still environment-dependent/non-reproducible | Medium |
-| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **CPU streaming foundation complete for validated scope (R11.3/R11.7/R11.8/R11.9, 2026-12-17):** static + callback-scoped dynamic external experts, dense external direct `MUL_MAT`, external paged-KV including `qwen2moe`, unified observations/lifecycle; all seven combinations + simultaneous all-three deterministic Qwen2MoE fixture validated, real Qwen dense+paged and DeepSeek dense+experts validated (`R11_9_CPU_COMPLETION.md`); R11.6 bridge retained. **R12.0 (2026-12-17):** provider-neutral safe `forge_core::gpu` device execution foundation + `forge-staging` dynamic CUDA driver layer real-GPU validated (`R12_0_GPU_ARCHITECTURE.md`). **R12.1/R12.1.1 (2026-12-17):** `forge_core::gpu::backend` explicit R12.0↔ggml device mapping, ownership/non-import contract, owned ggml sessions and safe host-tensor copy bridge; build/load pipeline + runtime-smoke; pre-existing cached CUDA 13.5.37/CMake 4.5.1 toolchain used (no install); clean pinned CUDA build/load and real native ggml CUDA F32 matmul proof with CPU parity (`R12_1_1_CUDA_ENABLEMENT.md`). **R12.2 (2026-12-17):** shared `forge_core::native_streaming` resource lifecycle (dense/expert/KV descriptors, generations, bindings, leases, operation tokens, deferred release, observations) + `GpuDenseStreaming` external CUDA device-buffer registration and direct native ggml CUDA `MUL_MAT` for contiguous F32 `blk.N.*.weight`/`output.weight` via patch 0009 (pointer-identity proof, zero staging copy, CPU parity `7.2e-7`, RTX 3050; `R12_2_CUDA_DENSE_STREAMING.md`). **R12.3 (2026-12-17):** external CUDA routed-expert streaming via `GpuExpertStreaming` + model-level `Context::gpu_expert_*` and patch 0010 (pointer-table `MUL_MAT_ID` direct consumption, atomic group binding/replacement, real RTX 3050 standalone + `tiny-qwen2moe` model proof, parity `0` GPU / `1.58e-5` CPU, overwrite proof, zero staging copy; `R12_3_CUDA_EXPERT_STREAMING.md`). CUDA paged-KV attention (R12.4), full GPU model streaming/KV, generic bufts/overrides, async model scheduling and real all-three (MLA) still open | High |
+| FC-5 | Backend-neutral memory/staging/placement primitives | ESSENTIAL | P2 | FC-3, FC-2 | **CPU streaming foundation complete for validated scope (R11.3/R11.7/R11.8/R11.9, 2026-12-17):** static + callback-scoped dynamic external experts, dense external direct `MUL_MAT`, external paged-KV including `qwen2moe`, unified observations/lifecycle; all seven combinations + simultaneous all-three deterministic Qwen2MoE fixture validated, real Qwen dense+paged and DeepSeek dense+experts validated (`R11_9_CPU_COMPLETION.md`); R11.6 bridge retained. **R12.0 (2026-12-17):** provider-neutral safe `forge_core::gpu` device execution foundation + `forge-staging` dynamic CUDA driver layer real-GPU validated (`R12_0_GPU_ARCHITECTURE.md`). **R12.1/R12.1.1 (2026-12-17):** `forge_core::gpu::backend` explicit R12.0↔ggml device mapping, ownership/non-import contract, owned ggml sessions and safe host-tensor copy bridge; build/load pipeline + runtime-smoke; pre-existing cached CUDA 13.5.37/CMake 4.5.1 toolchain used (no install); clean pinned CUDA build/load and real native ggml CUDA F32 matmul proof with CPU parity (`R12_1_1_CUDA_ENABLEMENT.md`). **R12.2 (2026-12-17):** shared `forge_core::native_streaming` resource lifecycle (dense/expert/KV descriptors, generations, bindings, leases, operation tokens, deferred release, observations) + `GpuDenseStreaming` external CUDA device-buffer registration and direct native ggml CUDA `MUL_MAT` for contiguous F32 `blk.N.*.weight`/`output.weight` via patch 0009 (pointer-identity proof, zero staging copy, CPU parity `7.2e-7`, RTX 3050; `R12_2_CUDA_DENSE_STREAMING.md`). **R12.3 (2026-12-17):** external CUDA routed-expert streaming via `GpuExpertStreaming` + model-level `Context::gpu_expert_*` and patch 0010 (pointer-table `MUL_MAT_ID` direct consumption, atomic group binding/replacement, real RTX 3050 standalone + `tiny-qwen2moe` model proof, parity `0` GPU / `1.58e-5` CPU, overwrite proof, zero staging copy; `R12_3_CUDA_EXPERT_STREAMING.md`). **R12.4 (2026-12-17):** external CUDA paged KV/native attention via `GpuPagedKv` + model-level `Context::gpu_paged_kv_*` and patch 0011 (direct external-page store/attention, GQA/causal prefill-decode-append, multi-sequence/COW/lifecycle, real RTX 3050 standalone + `tiny-qwen2moe` parity and Qwen2.5-1.5B behavioral/remapping/corruption proof, zero payload copy; `R12_4_CUDA_PAGED_KV_ATTENTION.md`). Full arbitrary GPU model streaming/inference, generic bufts/overrides, async model scheduling and real all-three (MLA) still open | High |
 | FC-6 | GGUF/quant/tokenizer contract completion and consolidation decision | ESSENTIAL | P2 | FC-2, FC-1 | **Partial**: strict 11-format geometry, 5 reference decoders, dual-reader decision open | Medium |
-| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Partial primitives (R12.0/R12.1/R12.2, 2026-12-17):** runtime streams/events/fences/leases/observations on real CUDA driver; R12.1/R12.1.1 explicit cross-runtime ownership (streams/events not shared), owned ggml sessions validated with real CUDA proof and benchmark; R12.2 shared resource registry with shared-read/write leases, in-flight operation leases, deferred release and native consumption observations validated on real CUDA dense; R12.3 extends in-flight leases/observations/deferred release to external CUDA experts (standalone + model-level); model-level async compute/copy scheduler, overlap guarantees and cancellation remain missing | High |
-| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **Partial foundation (R12.0/R12.1/R12.1.1/R12.2, 2026-12-17):** provider-neutral safe runtime with dynamic CUDA driver backend; R12.1/R12.1.1 ggml device identity mapping/ownership contract/session/host bridge, build-load-runtime-smoke pipeline and real native ggml CUDA F32 matmul proof/benchmark; R12.2 external CUDA dense weight buffers consumed directly by native ggml CUDA kernels via non-owning patch 0009, CPU parity/benchmark and shared capacity matrix; R12.3 external CUDA expert pointer-table `MUL_MAT_ID` consumption and tiny-qwen2moe model-level streaming validated on RTX 3050 (patch 0010); no CUDA paged-KV attention, no shared stream/event adoption, no arbitrary full GPU model inference, no second GPU backend | High |
+| FC-7 | Async/events/multi-backend scheduler and observability primitives | ADVANCED | P3 | FC-4, FC-5, concrete consumer | **Partial primitives (R12.0/R12.1/R12.2, 2026-12-17):** runtime streams/events/fences/leases/observations on real CUDA driver; R12.1/R12.1.1 explicit cross-runtime ownership (streams/events not shared), owned ggml sessions validated with real CUDA proof and benchmark; R12.2 shared resource registry with shared-read/write leases, in-flight operation leases, deferred release and native consumption observations validated on real CUDA dense; R12.3 extends in-flight leases/observations/deferred release to external CUDA experts (standalone + model-level); R12.4 extends them to external CUDA paged KV/native attention (standalone + model-level); model-level async compute/copy scheduler, overlap guarantees and cancellation remain missing | High |
+| FC-8 | Backend-neutral GPU staging and additional backends | ADVANCED | P3 | FC-5, concrete consumer | **Partial foundation (R12.0/R12.1/R12.1.1/R12.2, 2026-12-17):** provider-neutral safe runtime with dynamic CUDA driver backend; R12.1/R12.1.1 ggml device identity mapping/ownership contract/session/host bridge, build-load-runtime-smoke pipeline and real native ggml CUDA F32 matmul proof/benchmark; R12.2 external CUDA dense weight buffers consumed directly by native ggml CUDA kernels via non-owning patch 0009, CPU parity/benchmark and shared capacity matrix; R12.3 external CUDA expert pointer-table `MUL_MAT_ID` consumption and tiny-qwen2moe model-level streaming validated on RTX 3050 (patch 0010); R12.4 external CUDA paged KV/native attention validated on RTX 3050 (patch 0011); no shared stream/event adoption, no arbitrary full GPU model inference, no second GPU backend | High |
 | FC-9 | Concurrency / thread-safety model | ADVANCED | P3 | FC-3, FC-7 (if needed) | **Process/thread-confined model**; R12.0 runtime alive read/write gate plus native global mutex; no concurrent model/staging redesign | Medium–High |
 | FC-10 | Automated external-oracle / parity regression harness | OPTIONAL / RESEARCH | P4 | FC-6, FC-1 | **Partial/manual evidence** | Medium |
 | FC-11 | Residency/observation research hardening | OPTIONAL / RESEARCH | P4 | FC-7/FC-8 as needed | **Experimental, CPU/pin-specific** | Medium–High |
@@ -315,6 +315,31 @@ streaming or real-model CUDA inference is claimed. See
 `docs/R12_1_1_CUDA_ENABLEMENT.md` and
 `docs/evidence/R12_0_GPU_FOUNDATION/`.
 
+**R12.4 CUDA paged KV and native attention progress (2026-12-17, complete for R12.4 scope):**
+`GpuPagedKv` + model-level `Context::gpu_paged_kv_*` reuse the shared
+`native_streaming` registry for externally managed CUDA device K/V blocks.
+Additive patch 0011 adds the optional CUDA custom-op callback, paged-KV
+descriptor/exported procs, metadata-only direct external-page store/attention
+kernels (GQA, causal mask, partial pages, F32/F16/BF16, zero K/V payload
+copies), `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE` and llama `paged_cuda`
+mode/graph emission/`EXTERNAL_DEVICE` placement. RTX 3050 standalone proof:
+GQA 12/2 head_dim 128 CPU parity `2.4e-7`, reversed logical-to-physical remap
+diff `0.0`, external page corruption diff `1.19050074`, payload copy `0`,
+metadata bytes `1020`, deferred release and zero-leak cleanup. Real
+`tiny-qwen2moe` F32/F16/BF16 model parity <= `1.55e-5` with
+prefill/decode/page-boundary append/corruption; multi-sequence/COW/error
+coverage passes. Real Qwen2.5-1.5B Q4_0: argmax/top-k parity within the
+model's own flash-vs-nonflash spread, exact `0.0` remapped logits, corruption
+diff `13.0` (5/5 real tests). Benchmark store p50 `134,557 ns`, attention p50
+`2,589,339 ns`, parity `3.6e-7`, zero payload copy (no speedup claim). Series
+11 patches / 29 files; clean artifact SHA-256
+`73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd`. Evidence
+under `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`; capability matrix moves
+`cuda_paged_kv` to `validated_for_external_device_paged_kv_attention`.
+Quantized KV, MLA/SWA/PLE/multi-position, mixed CPU/CUDA paged placement,
+strict Qwen2.5 Q4_0 logit parity, async cancellation and arbitrary full GPU
+model inference are not claimed.
+
 **R12.3 CUDA dynamic expert streaming progress (2026-12-17, complete for R12.3 scope):**
 `GpuExpertStreaming` + model-level `Context::gpu_expert_*` reuse the shared
 `native_streaming` registry for externally managed immutable F32 routed expert
@@ -333,10 +358,10 @@ contiguous 1,398,639 ns, cross-check parity `3.19e-3` within `0.01`, zero
 staging copy (no speedup claim). Series 10 patches / 26 files; clean artifact
 SHA-256 `6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`.
 Evidence under `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`; capability matrix
-moves `cuda_experts` to `validated_for_f32_external_routed_experts`. CUDA
-paged KV/attention (R12.4) remains unsupported/not started; quantized CUDA
-expert parity, mutable experts, async cancellation and arbitrary full GPU
-model inference are not claimed.
+moves `cuda_experts` to `validated_for_f32_external_routed_experts`. At R12.3
+time CUDA paged KV/attention (R12.4) remained unsupported/not started (later
+added above); quantized CUDA expert parity, mutable experts, async cancellation
+and arbitrary full GPU model inference are not claimed.
 
 **R12.2 CUDA dense streaming progress (2026-12-17, complete for R12.2 scope):**
 shared `forge_core::native_streaming` identity/generation/ownership/lease/
@@ -370,8 +395,8 @@ matmul on the RTX 3050 with CPU parity (`max_abs_diff=2.4e-7` proof,
 `docs/evidence/R12_1_1_CUDA_ENABLEMENT/`; R12.1 blocker history remains under
 `docs/evidence/R12_1_CUDA_NATIVE_BACKEND/`. No upstream patch was added at
 R12.1 time; R12.2 later adds patch 0009 and CUDA dense streaming, R12.3 adds
-patch 0010 and CUDA dynamic expert streaming, and R12.4 CUDA paged KV remains
-future work.
+patch 0010 and CUDA dynamic expert streaming, and R12.4 later adds patch 0011
+and CUDA paged KV/native attention (all three subsequently added).
 
 **Acceptance criteria**
 - `Buffer`/buffer-type/transfer APIs are usable end-to-end with tests on CPU

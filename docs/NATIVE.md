@@ -255,6 +255,42 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```
 
+### R12.4 CUDA paged KV and native attention (patch 0011, 2026-12-17)
+
+R12.4 reuses the shared `forge_core::native_streaming` registry for externally
+managed CUDA paged KV blocks. Standalone `GpuPagedKv` and model-level
+`Context::gpu_paged_kv_*` register external R12.0 device K/V blocks, bind
+per-sequence logical-to-physical block tables and run native CUDA store and
+attention kernels directly over the external pages with GQA, causal masking,
+partial pages, F32/F16/BF16 and zero K/V payload staging copies. Real RTX 3050
+validation covers standalone F32/F16/BF16 GQA parity, append/lifecycle,
+tiny-qwen2moe F32/F16/BF16 model prefill/decode/page-boundary append,
+multi-sequence/COW/error coverage, and Qwen2.5-1.5B Q4_0 behavioral/remapping/
+corruption proof (exact `0.0` remapped logits, corruption diff `13.0`).
+
+Native patch `0011-cuda-native-paged-kv-attention.patch` adds the optional
+CUDA custom-op callback (`ggml_custom_4d_cuda`), paged-KV descriptor/exported
+procs (`ggml_cuda_paged_kv_store/attn`,
+`ggml_backend_cuda_paged_kv_store/attn`), metadata-only direct external-page
+store/attention kernels, `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE` and llama
+`paged_cuda` mode/graph emission/`EXTERNAL_DEVICE` placement. Series is now
+**11 patches / 29 changed files**; upstream pin unchanged `v0.5.0`
+(`7fe450e19305b828c199d602c23a8337aaa1f03b`). Clean CUDA artifact
+`libggml-cuda.so.0.25.1` SHA-256
+`73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd`. See
+[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md),
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+and `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`.
+
+```sh
+# R12.4 real GPU external paged KV/attention (Qwen2.5 model optional but required for that test):
+FORGE_PAGED_KV_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
+  cargo test -p forge-core --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test gpu_paged_kv_cpu_contract --locked -- --nocapture
+cargo run --quiet -p forge-core --example cuda_paged_kv_proof --locked
+cargo run --quiet -p forge-core --example cuda_paged_kv_bench --locked
+```
+
 ### R12.3 CUDA dynamic expert streaming and patch 0010 (2026-12-17)
 
 R12.3 reuses the shared `forge_core::native_streaming` registry for externally
@@ -279,7 +315,8 @@ Series is now **10 patches / 26 changed files**; upstream pin unchanged
 `v0.5.0` (`7fe450e19305b828c199d602c23a8337aaa1f03b`). Clean CUDA artifact
 `libggml-cuda.so.0.25.1` SHA-256
 `6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`.
-CUDA paged KV (R12.4) remains unsupported/not started. See
+At R12.3 time CUDA paged KV (R12.4) remained unsupported/not started (later
+added above). See
 [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md),
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
 and `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/`.
@@ -306,8 +343,9 @@ Native patch `0009-cuda-non-owning-external-device-buffer.patch` adds the
 non-owning `ggml_backend_cuda_buffer_from_device_ptr` wrapper and exposes it
 through the CUDA backend registry proc table. The series is now **9 patches /
 26 changed files**; the upstream pin remains `v0.5.0`
-(`7fe450e19305b828c199d602c23a8337aaa1f03b`). CUDA experts (R12.3) and CUDA
-paged KV (R12.4) remain unsupported. See
+(`7fe450e19305b828c199d602c23a8337aaa1f03b`). At R12.2 time CUDA experts
+(R12.3) and CUDA paged KV (R12.4) remained unsupported (both later added
+above). See
 [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md),
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
 and `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`.

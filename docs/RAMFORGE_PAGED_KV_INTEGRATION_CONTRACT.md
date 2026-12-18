@@ -1,6 +1,6 @@
 # RAMforge paged-KV integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.7, updated R11.8/R11.9/R12.0/R12.1/R12.2/R12.3 on 2026-12-17).
+Status: **current contract** (R11.7 CPU path, updated R11.8/R11.9/R12.0/R12.1/R12.2/R12.3/R12.4 on 2026-12-17).
 This document defines the paged-KV adapter boundary RAMforge may consume. No
 RAMforge file was modified while producing R11.7/R11.8/R11.9/R12.0/R12.1; RAMforge's
 manager and policies remain RAMforge-owned. R11.8 adds unified resource/state
@@ -26,37 +26,51 @@ and [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 R12.2 adds a shared `forge_core::native_streaming` resource lifecycle and the
 first real CUDA streaming path (`GpuDenseStreaming`, contiguous F32 external
-dense weights via patch 0009). It does **not** add CUDA paged attention, CUDA
-device KV blocks, device block tables or any GPU KV execution; R12.4 remains
-future work. The shared substrate can carry `PagedKv` resource descriptors,
-placements, generations, leases and deferred-release accounting, but that is
-protocol readiness only. See
+dense weights via patch 0009). At R12.2 time it did not add CUDA paged
+attention, CUDA device KV blocks, device block tables or any GPU KV execution
+(R12.4 later adds them below). See
 [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 R12.3 adds external CUDA dynamic-expert streaming (`GpuExpertStreaming` /
-`Context::gpu_expert_*`, patch 0010) on the same shared resource substrate but
-does **not** change this paged-KV contract or add CUDA paged attention, device
-KV blocks, device block tables or any GPU KV execution; R12.4 remains future
-work. See [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md).
+`Context::gpu_expert_*`, patch 0010) on the same shared resource substrate
+without changing this CPU paged-KV contract; at R12.3 time CUDA paged
+KV/attention remained future work (R12.4 later adds it below). See
+[`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md).
+
+R12.4 adds **CUDA external-device paged KV and native attention** (patch
+0011): standalone `GpuPagedKv` and model-level `Context::gpu_paged_kv_*`
+register external R12.0 CUDA device K/V blocks, bind per-sequence
+logical-to-physical block tables and run metadata-only CUDA store/attention
+kernels directly over the external pages (GQA, causal mask, partial pages,
+F32/F16/BF16, zero K/V payload staging copies) with generation checks,
+COW/immutable rejection, leases/deferred release and native observations.
+Supported model-level scope is CUDA-offloaded standard-attention
+llama/qwen2/qwen2moe with homogeneous geometry, equal K/V dtype and
+`offload_kqv=true`; prefill/decode/page-boundary append, multi-sequence
+isolation and remapping are validated on the RTX 3050. The CPU R11.7 contract
+below is unchanged. See
+[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Ownership split
 
 - **RAMforge owns:** block allocation/eviction/budget policy, prefix discovery
   and sharing policy, COW policy and allocation, request/sequence lifecycle,
   device/host tier decisions, scheduling and diagnostics presentation.
-- **forgeCORE owns:** safe validation/wrapping of host block registration and
-  per-sequence logical-to-physical block tables, native context/block-table
-  binding, direct native CPU paged KV store/attention execution, explicit
-  busy/stale/unsupported errors, and read-only execution counters. R11.8 also
-  exposes unchanged R11.7 blocks through unified
-  `streaming_resources`/`streaming_state` observations with per-block native
-  read/write counts.
-- **Pinned llama.cpp/ggml (patched series through patch 0008):** performs CPU
-  attention directly against registered external host blocks for validated
-  `llama`/`qwen2`/`qwen2moe` standard attention; it allocates no internal
-  contiguous KV buffers in paged mode and never silently falls back to the
-  contiguous cache.
+- **forgeCORE owns:** safe validation/wrapping of host and CUDA device block
+  registration and per-sequence logical-to-physical block tables, native
+  context/block-table binding, direct native CPU or CUDA paged KV
+  store/attention execution, explicit busy/stale/unsupported errors, and
+  read-only execution counters. R11.8 exposes R11.7 host blocks through unified
+  `streaming_resources`/`streaming_state` observations; R12.4 exposes external
+  CUDA blocks through `GpuPagedKv`/`Context::gpu_paged_kv_*` observations and
+  the same shared `native_streaming` registry.
+- **Pinned llama.cpp/ggml (patched series through patch 0011):** performs CPU
+  or CUDA attention directly against registered external host/device blocks
+  for validated `llama`/`qwen2`/`qwen2moe` standard attention; it allocates no
+  internal contiguous KV buffers in paged mode and never silently falls back
+  to the contiguous cache.
 
 Dependency direction remains `RAMforge → forge-core → forge-sys → native`.
 RAMforge must not call `forge-sys`/llama.cpp directly.
@@ -76,7 +90,14 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
   geometry/heads/layers, no SWA/MLA/PLE/multi-position/ALiBi/soft-cap, equal
   paged layout format in `F32`, `F16` or `BF16`, and no quantized KV formats.
   Unsupported models/KV types fail context creation with an explicit error.
-- No GPU/CUDA paged execution, async completion, or device KV tier is claimed.
+- The CPU R11.7 adapter above remains host-block-only. R12.4 adds a separate
+  CUDA external-device paged-KV adapter (`GpuPagedKv` standalone and
+  `Context::gpu_paged_kv_*` model-level, `CUDA_PAGED_KV_STREAMING_CONTRACT_
+  VERSION = 1`) for CUDA-offloaded standard-attention llama/qwen2/qwen2moe
+  models with F32/F16/BF16 K/V and 128-byte aligned external R12.0 device
+  blocks; it has zero K/V payload staging copy and its own explicit scope.
+  Async completion/cancellation and quantized KV remain unclaimed on both
+  paths.
 
 ## 3. Adapter sequence
 
@@ -123,6 +144,38 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
    block and drops its host buffers. Unregistering a referenced block fails
    with native BUSY; double-release/missing block fails explicitly.
    Context drop frees native state before registered Rust buffers are dropped.
+
+### 3.1 CUDA external-device adapter sequence (R12.4)
+
+1. Open the context with `ContextOptions { paged_kv: true, type_k == type_v in
+   F32/F16/BF16, flash_attn: Disabled | Enabled, ... }` on a fully
+   CUDA-offloaded standard-attention llama/qwen2/qwen2moe model
+   (`offload_kqv=true`), then call
+   `context.gpu_paged_kv_open(&runtime, device, GpuPagedKvLayout)?` with
+   matching model geometry. Mixed CPU/CUDA placement, unsupported
+   architectures/geometry and CPU contexts fail explicitly.
+2. Allocate external R12.0 CUDA device K/V blocks (128-byte aligned, exact
+   derived `block_bytes_k`/`block_bytes_v` from `layout.validate()`), register
+   them with `context.gpu_paged_kv_register_block(view_k, view_v,
+   GpuPagedKvBlockDescriptor::new(...))?`, and bind sequence tables with
+   `context.gpu_paged_kv_bind_sequence(seq, generation, expected_generation,
+   &block_ids, committed_tokens)?`. Rebind with a new generation to append
+   pages or change logical-to-physical mappings.
+3. Decode with the ordinary `Batch`/`Context::decode` path using sequence ids
+   and positions; native CUDA custom ops store K/V into and attend over the
+   external device pages. Shared mutable/immutable block writes fail with a
+   decode error requiring COW; mapped block release returns `Busy`.
+4. Observe via `context.gpu_paged_kv_state()`, `resources()`, `sequence()` and
+   `sequences()`; counters and metadata bytes are synchronized from native
+   state, `copied_bytes` stays 0. Use lease methods for in-flight accounting
+   and deferred release, then unbind, release blocks and shut down with zero
+   leaks.
+5. For standalone direct-page use, `GpuPagedKv::{store_layer, attn_layer}`
+   accepts `[head_dim, n_head_kv, n_tokens]` K/V and
+   `[head_dim, n_head, n_tokens]` Q tensors on the session backend, with the
+   same block/sequence/lifecycle rules and `synchronize()` before reading
+   outputs or mutating external pages.
+
 
 ## 4. Error and observation mapping
 
@@ -183,3 +236,10 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
   `r11_9_native_cancel` tests. Real Qwen2.5-1.5B dense+paged evidence remains
   valid; real all-three remains blocked by no local standard-attention MoE
   model (DeepSeek uses MLA).
+- R12.4 CUDA external-device paged KV/native attention evidence:
+  `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/` (proof, benchmark, real
+  tests, capability matrix) and
+  `docs/R12_4_CUDA_PAGED_KV_ATTENTION.md`. Strict logit parity is claimed on
+  F32-weight tiny-qwen2moe and standalone CPU references; Qwen2.5-1.5B Q4_0
+  is validated behaviorally with exact remapping equality and corruption
+  proof, not strict logit parity.

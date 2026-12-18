@@ -4,7 +4,8 @@
 > state; statements that R12.3 CUDA experts are not implemented describe that
 > milestone. R12.3 later adds CUDA dynamic expert streaming (patch 0010); see
 > [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md). R12.4
-> CUDA paged KV remains unsupported/not started.
+> later adds CUDA paged KV/native attention (patch 0011); see
+> [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md).
 
 Status: **COMPLETE for the R12.2 scope** (2026-12-17). R12.2 delivers real
 external CUDA device-buffer registration and direct native ggml CUDA `MUL_MAT`

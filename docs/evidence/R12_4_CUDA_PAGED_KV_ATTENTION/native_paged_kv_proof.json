@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "proof": "r12_4_cuda_paged_kv",
+  "timestamp_unix_secs": 1797551905,
+  "status": "complete",
+  "executed_on_gpu": true,
+  "contract_version": 1,
+  "device": {"gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU", "gpu_uuid": "ef7fd3404f6382d10104881539800c41", "pci_bus_id": "0000:01:00.0", "ggml_device_name": "CUDA0", "cuda_ordinal": 0, "driver_version": 13050},
+  "layout": {"n_layer": 2, "n_head": 12, "n_head_kv": 2, "head_dim_k": 128, "head_dim_v": 128, "block_tokens": 2, "dtype_k": "F32", "dtype_v": "F32", "row_bytes_k": 1024, "row_bytes_v": 1024, "layer_stride_k": 2048, "layer_stride_v": 2048, "block_bytes_k": 4096, "block_bytes_v": 4096},
+  "external_blocks": {"registered_blocks": 3, "block_ids": [30, 10, 20], "logical_to_physical_initial": [30, 10, 20], "logical_to_physical_remapped": [20, 10, 30], "registered_before_store": true, "device_pointer_identity_verified": true, "execution_staging_copy_bytes": 0, "payload_copy_bytes": 0, "metadata_transfer_bytes": 1020},
+  "parity": {"cpu_reference": "scalar_paged_attention", "tolerance": 0.0001, "attention_max_abs_diff": 0.00000024, "remapped_mapping_max_abs_diff": 0.00000000, "corruption_max_abs_diff": 1.19050074, "within_tolerance": true},
+  "native_observations": {"native_attention_paged": true, "total_block_reads": 288, "total_token_writes": 10, "registered_blocks": 3, "mapped_blocks": 3, "active_sequences": 1, "copied_bytes": 0, "mapped_release_rejected_busy": true, "deferred_release": true, "shutdown_registered_blocks": 0, "shutdown_active_sequences": 0, "shutdown_live_resources": 0, "shutdown_bound_resources": 0, "shutdown_copied_bytes": 0},
+  "timings_ns": {"register_three_blocks": 58627, "zero_upload_after_registration": 4007266, "store_prefix_append_two_passes": 1568908, "attention_two_passes_plus_remap": 2021488},
+  "cleanup": {"r12_owned_bytes": 0, "r12_registered_bytes": 0, "r12_inflight_operations": 0, "runtime_shutdown": true},
+  "non_claims": ["No CPU fallback or hidden contiguous KV copy is used in the validated path.", "K/V payloads are written and read directly in externally managed device pages through the bound page table; only small page/sequence metadata is uploaded per op."]
+}

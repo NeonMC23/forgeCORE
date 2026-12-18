@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4 on 2026-12-17).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -218,7 +218,8 @@ lockstep.
   buffers/views (`direct_pointer_binding_verified=true`, zero staging copy);
   quantized/repacked/mutable/other layouts were unsupported, and CUDA experts
   and CUDA paged KV were explicitly unsupported at R12.2 time (R12.3 later adds
-  immutable F32 routed CUDA experts; CUDA paged KV remains unsupported). Public API is single-threaded (`!Send + !Sync`), no
+  immutable F32 routed CUDA experts; R12.4 later adds external-device paged KV
+  and native attention). Public API is single-threaded (`!Send + !Sync`), no
   raw CUDA pointer escapes, and explicit `GpuRuntime::shutdown()` returns
   `Busy` while a streaming keepalive is live. See
   [`R12_2_CUDA_DENSE_STREAMING.md`](R12_2_CUDA_DENSE_STREAMING.md) and
@@ -242,9 +243,41 @@ lockstep.
   scope: immutable `blk.<layer>.*_exps.weight` slices on 128-byte-aligned
   device-local CUDA buffers/views (common F32/F16/BF16/quantized descriptor
   dtypes accepted; F32 hardware-validated). Mutable/foreign/unsupported
-  layouts, CPU fallback, quantized CUDA parity, CUDA paged KV (R12.4), async
-  expert cancellation and full arbitrary-model inference are unsupported. See
+  layouts, CPU fallback, quantized CUDA parity, CUDA paged KV (later added in
+  R12.4), async expert cancellation and full arbitrary-model inference were
+  unsupported at R12.3 time. See
   [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+- **CUDA paged KV and native attention (R12.4 / advanced):** root
+  `GpuPagedKv`, `GpuPagedKvLayout`, `GpuPagedKvLayoutDerived`,
+  `GpuPagedKvBlockDescriptor`, `GpuPagedKvBlockObservation`,
+  `GpuPagedKvSequenceObservation`, `GpuPagedKvOpObservation`,
+  `GpuPagedKvState`, `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`, shared
+  `NativeStreaming*` types reused. Standalone methods: `open`, `layout`,
+  `mapping`, `resource_contract`, `backend_name`, `session`, `cuda_ordinal`,
+  `synchronize`, `register_block`, `bind_sequence`, `unbind_sequence`,
+  `sequence`, `sequences`, `block_observation`, `blocks`,
+  `acquire_read_lease`, `acquire_write_lease`, `acquire_operation_lease`,
+  `release_block`, `store_layer`, `attn_layer`, `resource_observation`,
+  `resources`, `state`, `shutdown`. Model-level
+  `Context::{gpu_paged_kv_open, gpu_paged_kv_register_block,
+  gpu_paged_kv_bind_sequence, gpu_paged_kv_unbind_sequence,
+  gpu_paged_kv_release_block, gpu_paged_kv_resource_observation,
+  gpu_paged_kv_resources, gpu_paged_kv_sequence, gpu_paged_kv_sequences,
+  gpu_paged_kv_state, gpu_paged_kv_acquire_read_lease,
+  gpu_paged_kv_acquire_write_lease, gpu_paged_kv_acquire_operation_lease}`
+  uses the same registry on CUDA-offloaded standard-attention
+  llama/qwen2/qwen2moe models opened with `paged_kv = true`; `Context::Drop`
+  cleans up. Native patch 0011 adds the optional CUDA custom-op callback,
+  paged-KV descriptor/procs, metadata-only direct external-page store/attention
+  kernels and llama `paged_cuda` mode. Supported scope: F32/F16/BF16 K/V,
+  homogeneous GQA geometry, head_dim <= 256, equal model-level K/V dtype,
+  128-byte aligned external R12.0 CUDA device blocks, multi-sequence block
+  tables, COW/immutable write rejection, leases/deferred release and zero-copy
+  payload accounting. CPU fallback, quantized KV, MLA/SWA/PLE/multi-position
+  and mixed CPU/CUDA paged placement are explicit errors; strict Qwen2.5 Q4_0
+  logit parity is not claimed (see R12.4 doc). See
+  [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
@@ -375,4 +408,8 @@ adds CPU `mul_mat_id`/CPU-refusal contract tests and opt-in real CUDA expert
 tests (`cuda_expert_streaming_real`, 3 tests) for `GpuExpertStreaming`,
 `GpuExpertBufferDescriptor`, `Context::gpu_expert_*` and the shared
 `NativeStreaming*` types; the default CPU suite remains green and real CUDA
-execution is ignored/opt-in as documented in `VERIFICATION.md`.
+execution is ignored/opt-in as documented in `VERIFICATION.md`. R12.4 adds
+CPU-safe `gpu_paged_kv_cpu_contract` tests (layout validation and CPU/unpaged
+refusal) and opt-in real CUDA paged-KV tests (`cuda_paged_kv_real`, 5 tests)
+for `GpuPagedKv`, `GpuPagedKvLayout`, `Context::gpu_paged_kv_*` and the shared
+`NativeStreaming*` types.

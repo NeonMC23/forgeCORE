@@ -565,6 +565,73 @@ R12.0/R12.1 evidence is preserved. Details:
 [`R12_1_1_CUDA_ENABLEMENT.md`](R12_1_1_CUDA_ENABLEMENT.md).
 
 
+## R12.4 CUDA paged KV and native attention verification
+
+R12.4 was validated on a clean eleven-patch native checkout at
+`/var/tmp/forge-toolchain/native-r1211` using the pre-existing cached CUDA
+13.5.37/CMake 4.5.1 toolchain (no package installation or system change).
+Artifact `libggml-cuda.so.0.25.1` SHA-256
+`73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd`; patch 0011
+SHA-256 `3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3`;
+upstream pin unchanged `7fe450e19305b828c199d602c23a8337aaa1f03b` (11 patches,
+29 changed files).
+
+Commands (CUDA environment activated as in section R12.1.1):
+
+```sh
+python3 scripts/native_patches.py hash-check
+python3 scripts/native_patches.py verify-series /var/tmp/forge-toolchain/native-r1211/src
+FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 sh scripts/setup-native-cuda.sh --clean-build
+sh scripts/setup-native-cuda.sh --verify-artifact --expected-sha256 73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd
+sh scripts/setup-native-cuda.sh --verify-load
+sh scripts/setup-native-cuda.sh --runtime-smoke
+FORGE_PAGED_KV_MODEL=<local-qwen2.5-1.5b-q4_0.gguf>   cargo test -p forge-core --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test gpu_paged_kv_cpu_contract --locked -- --nocapture
+cargo run --quiet -p forge-core --example cuda_paged_kv_proof --locked
+cargo run --quiet -p forge-core --example cuda_paged_kv_bench --locked
+cargo test --workspace --locked            # CUDA-enabled build
+# CPU-only full verification on isolated eleven-patch tree:
+FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r1211 FORGE_LLAMA_BUILD_DIR=build \
+  sh scripts/verify.sh
+```
+
+Results by category:
+
+1. **Native patch replay/clean build/load:** 11 patches apply cleanly to the
+   pinned v0.5.0 commit and reproduce 29 changed files; clean CUDA and CPU
+   builds passed; artifact verification requires/observes the four patch-0011
+   paged-KV procs (`ggml_cuda_paged_kv_store/attn`,
+   `ggml_backend_cuda_paged_kv_store/attn`) plus prior exports; load probe
+   registered `CUDA0` + `CPU`; runtime smoke passed.
+2. **Real R12.4 CUDA paged-KV tests:** `cuda_paged_kv_real` **5/5 passed** —
+   standalone GQA F32/F16/BF16 parity + append/lifecycle, tiny-qwen2moe
+   F32/F16/BF16 model prefill/decode/page-boundary append/corruption,
+   multi-sequence/COW/immutable/error/lifecycle coverage, and real
+   Qwen2.5-1.5B Q4_0 behavioral/remapping/corruption validation. R12.3 expert
+   regression **3/3**, R12.2 dense **2/2**, R12.1 proof **1/1**, R12.0 driver
+   **7/7**, `forge-staging` ignored **9/9**.
+3. **CUDA-enabled default workspace suite:** **511 passed, 0 failed, 59
+   ignored** (includes the two new CPU-safe `gpu_paged_kv_cpu_contract` tests
+   and all preserved R11.4–R12.3 tests).
+4. **CPU-only full verification:** `scripts/verify.sh` on the isolated
+   eleven-patch tree passed: docs 284 links in 53 files/0 missing, 28 structural fixtures,
+   fixture SHA manifest, native pin replay, rustfmt, strict Clippy, workspace
+   tests **511 passed, 0 failed, 59 ignored**, and `devices` example. Proof
+   example emits `status=complete`, `executed_on_gpu=true`, pointer identity
+   verified, CPU parity `2.4e-7`, remapped mapping diff `0.0`, corruption diff
+   `1.19050074`, `payload_copy_bytes=0`, `metadata_transfer_bytes=1020`, zero
+   leaks; benchmark emits `status=complete`, store p50 `134,557 ns`, attention
+   p50 `2,589,339 ns`, parity `3.6e-7`, `payload_copy_bytes=0`, zero leaks.
+5. **Additional checks:** `cargo fmt --all -- --check`, strict Clippy,
+   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, and
+   MSRV Rust 1.88 `cargo check --workspace --locked --all-targets` passed.
+
+Evidence: `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/` (`README.md` there
+lists every JSON/log). Capability matrix:
+`docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/capability_matrix.json`. Strict
+Qwen2.5 Q4_0 logit parity is not claimed; the test reports measured spread,
+argmax/top-k, exact remapping and corruption proof.
+
 ## R12.3 CUDA dynamic expert streaming verification
 
 R12.3 was validated on a clean ten-patch native checkout at
@@ -626,8 +693,8 @@ Results by category:
 
 Evidence: `docs/evidence/R12_3_CUDA_EXPERT_STREAMING/` (`README.md` there lists
 every JSON/log). Capability matrix:
-`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`. R12.4 CUDA
-paged KV remains unsupported/not started.
+`docs/evidence/R12_3_CUDA_EXPERT_STREAMING/capability_matrix.json`. At R12.3
+time R12.4 CUDA paged KV remained unsupported/not started (later added above).
 
 ## R12.2 CUDA dense streaming and shared resource architecture verification
 
@@ -688,5 +755,6 @@ Results by category:
 
 Evidence: `docs/evidence/R12_2_CUDA_DENSE_STREAMING/` (`README.md` there lists
 every JSON/log). Capability matrix:
-`docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`. R12.3 CUDA
-experts and R12.4 CUDA paged KV remain unsupported/future work.
+`docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`. At R12.2
+time R12.3 CUDA experts and R12.4 CUDA paged KV remained unsupported/future
+work (both later added above).

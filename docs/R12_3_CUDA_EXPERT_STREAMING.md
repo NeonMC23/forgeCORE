@@ -1,5 +1,11 @@
 # R12.3 CUDA dynamic expert streaming
 
+> **Historical R12.3 snapshot:** This document records the R12.3 submission
+> state; statements that R12.4 CUDA paged KV/attention is not started describe
+> that milestone. R12.4 later adds external-device CUDA paged KV and native
+> attention (patch 0011); see
+> [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md).
+
 Status: **COMPLETE for the R12.3 scope** (2026-12-17). R12.3 delivers
 externally managed CUDA routed-expert buffers that are dynamically selected,
 atomically bound, and consumed directly by native ggml CUDA `MUL_MAT_ID` with
