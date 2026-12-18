@@ -337,7 +337,7 @@ impl Default for FgpuFailureInfo {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FgpuRuntimeSafetyInfo {
     pub contract_version: u32,
     pub health: u32,
@@ -354,28 +354,8 @@ pub struct FgpuRuntimeSafetyInfo {
     pub failure: FgpuFailureInfo,
 }
 
-impl Default for FgpuRuntimeSafetyInfo {
-    fn default() -> Self {
-        Self {
-            contract_version: 0,
-            health: 0,
-            can_accept_work: 0,
-            can_shutdown: 0,
-            active_operations: 0,
-            quarantined_operations: 0,
-            quarantined_resources: 0,
-            reserved: 0,
-            fault_epoch: 0,
-            failures_observed: 0,
-            operations_retained: 0,
-            resources_quarantined: 0,
-            failure: FgpuFailureInfo::default(),
-        }
-    }
-}
-
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FgpuDeviceSafetyInfo {
     pub contract_version: u32,
     pub device_index: u32,
@@ -392,28 +372,8 @@ pub struct FgpuDeviceSafetyInfo {
     pub failure: FgpuFailureInfo,
 }
 
-impl Default for FgpuDeviceSafetyInfo {
-    fn default() -> Self {
-        Self {
-            contract_version: 0,
-            device_index: 0,
-            health: 0,
-            can_accept_work: 0,
-            can_shutdown: 0,
-            active_operations: 0,
-            quarantined_operations: 0,
-            quarantined_resources: 0,
-            fault_epoch: 0,
-            failures_observed: 0,
-            operations_retained: 0,
-            resources_quarantined: 0,
-            failure: FgpuFailureInfo::default(),
-        }
-    }
-}
-
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FgpuResourceSafetyInfo {
     pub contract_version: u32,
     pub quarantined: u32,
@@ -425,23 +385,8 @@ pub struct FgpuResourceSafetyInfo {
     pub failure: FgpuFailureInfo,
 }
 
-impl Default for FgpuResourceSafetyInfo {
-    fn default() -> Self {
-        Self {
-            contract_version: 0,
-            quarantined: 0,
-            device_index: 0,
-            reserved: 0,
-            resource_id: 0,
-            generation: 0,
-            fault_epoch: 0,
-            failure: FgpuFailureInfo::default(),
-        }
-    }
-}
-
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FgpuOperationSafetyInfo {
     pub contract_version: u32,
     pub state: u32,
@@ -451,21 +396,6 @@ pub struct FgpuOperationSafetyInfo {
     pub stream_id: u64,
     pub fault_epoch: u64,
     pub failure: FgpuFailureInfo,
-}
-
-impl Default for FgpuOperationSafetyInfo {
-    fn default() -> Self {
-        Self {
-            contract_version: 0,
-            state: 0,
-            device_index: 0,
-            reserved: 0,
-            operation_id: 0,
-            stream_id: 0,
-            fault_epoch: 0,
-            failure: FgpuFailureInfo::default(),
-        }
-    }
 }
 
 extern "C" {

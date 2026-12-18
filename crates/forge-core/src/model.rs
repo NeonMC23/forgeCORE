@@ -673,12 +673,10 @@ impl Model {
         } else {
             GpuScopeHealth::Healthy
         };
-        let failure = safety.failure.clone().or_else(|| {
-            if affected_by_process {
-                process.failure
-            } else {
-                None
-            }
+        let failure = safety.failure.clone().or(if affected_by_process {
+            process.failure
+        } else {
+            None
         });
         GpuModelSafetyObservation {
             contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
