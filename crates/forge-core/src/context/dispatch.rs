@@ -1155,6 +1155,7 @@ impl Context {
     /// flight when the observation buffer is dropped. Returns an error when
     /// the backend does not expose the CPU observer.
     pub fn set_dispatch_observer(&mut self, options: Option<NodeDispatchOptions>) -> Result<()> {
+        self.ensure_usable()?;
         self.synchronize();
         // SAFETY: raw is live; the setter only changes the CPU backend field.
         unsafe {

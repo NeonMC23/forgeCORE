@@ -1563,4 +1563,91 @@ mod tests {
         assert_eq!(FlashAttnType::Disabled.as_native(), 0);
         assert_eq!(FlashAttnType::Enabled.as_native(), 1);
     }
+
+    #[test]
+    fn quarantined_context_refuses_paged_kv_and_dispatch_mutators() {
+        if std::env::var_os("FORGE_R15_H1_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "context::tests::quarantined_context_refuses_paged_kv_and_dispatch_mutators",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_H1_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(status.success(), "child H1 test failed: {status}");
+            return;
+        }
+        use crate::gpu::safety::{GpuFailureCause, GpuFailureSource};
+        use crate::{
+            NodeDispatchOptions, PagedKvBlockId, PagedKvError, PagedKvFormat, PagedKvLayout,
+        };
+        use std::collections::BTreeMap;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gguf/tiny-llama.gguf");
+        let model = Model::load(&fixture).expect("tiny CPU model");
+        let options = ContextOptions {
+            n_ctx: 64,
+            n_threads: 1,
+            n_batch: 16,
+            n_ubatch: 16,
+            n_seq_max: 1,
+            paged_kv: true,
+            type_k: DType::F32,
+            type_v: DType::F32,
+            ..Default::default()
+        };
+        let mut context = Context::open(&model, &options).expect("paged CPU context");
+        let n_head = model.n_head().expect("n_head");
+        let head_dim = model.n_embd().expect("n_embd") / n_head;
+        let layout = PagedKvLayout::new(
+            PagedKvFormat::F32,
+            model.n_layer().expect("n_layer"),
+            model.n_head_kv().expect("n_head_kv"),
+            head_dim,
+            head_dim,
+            2,
+        )
+        .expect("layout");
+        // Populate a paged-KV state so the quarantined Drop path also proves
+        // it retains host block allocations with the leaked native context.
+        context.paged_kv_state = Some(Box::new(super::paged_kv::PagedKvExecution {
+            layout,
+            blocks: BTreeMap::new(),
+        }));
+        *context.safety.borrow_mut() = ContextSafety {
+            failure: Some(crate::gpu::safety::new_failure(
+                GpuFailureCause::Unknown,
+                GpuFailureSource::ContextGraph,
+                "child context quarantine",
+            )),
+            failures: 1,
+            operations_retained: 0,
+            resources_quarantined: 0,
+        };
+        assert!(context.safety_observation().health == GpuScopeHealth::Quarantined);
+
+        let assert_quarantined = |result: std::result::Result<(), PagedKvError>| match result {
+            Err(PagedKvError::Native(message)) => {
+                assert!(message.contains("quarantined"), "message: {message}");
+            }
+            other => panic!("expected quarantined PagedKvError, got {other:?}"),
+        };
+        assert_quarantined(context.paged_kv_configure(&layout).map(|_| ()));
+        assert_quarantined(context.paged_kv_register_blocks(Vec::new()));
+        assert_quarantined(context.paged_kv_unregister_block(PagedKvBlockId::new(1), 1));
+        assert_quarantined(context.paged_kv_set_sequence(0, 1, 0, &[], 0).map(|_| ()));
+        assert_quarantined(context.paged_kv_remove_sequence(0, 1));
+
+        let error = context
+            .set_dispatch_observer(Some(NodeDispatchOptions::default()))
+            .expect_err("quarantined context must refuse dispatch observer mutation");
+        assert!(error.to_string().contains("quarantined"), "{error}");
+        assert!(!context.dispatch_observer_active());
+        // Drop intentionally leaks the quarantined context (and now its
+        // paged_kv_state host blocks) in this child process.
+    }
 }

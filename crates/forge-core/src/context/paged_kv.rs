@@ -816,6 +816,8 @@ impl Context {
     }
 
     fn paged_kv_require_synchronized(&self) -> Result<(), PagedKvError> {
+        self.ensure_usable()
+            .map_err(|error| PagedKvError::Native(error.to_string()))?;
         let lifetime = self
             .lifetime_state()
             .map_err(|error| PagedKvError::Native(error.to_string()))?;
