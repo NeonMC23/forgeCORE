@@ -34,7 +34,13 @@ Date: 2026-12-18. Baseline: R12.4 complete at
 
 ## Current status
 
-R13 is implemented and validated (see
+R13 async execution foundation is implemented and validated (see
 [`../R13_CUDA_ASYNC_EXECUTION.md`](../R13_CUDA_ASYNC_EXECUTION.md) and
 [`../evidence/R13_CUDA_ASYNC_EXECUTION/`](../evidence/R13_CUDA_ASYNC_EXECUTION/README.md)).
-R14–R17 are not started; no claims are made for them.
+
+A separate RAMforge M3-requested ownership extension was delivered on
+2026-12-18 without new native patches: per-resource deferred-release
+completion and native paged-KV D2D copy/fork/COW (see
+[`../R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](../R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
+and `docs/evidence/R14_PAGED_KV_OWNERSHIP/`). The R14 overlapped scheduler
+and R15–R17 remain not started; no claims are made for them.

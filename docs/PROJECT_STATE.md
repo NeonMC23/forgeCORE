@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections through 2026-12-18; R13 latest)<br>
+**As of:** 2026-10-30 (with later dated sections through 2026-12-18; R14 ownership extension latest)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,40 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## R14 ownership extension — deferred-release completion and paged-KV copy/fork/COW (2026-12-18)
+
+R14 extension (requested for RAMforge M3; separate from the later scheduler
+roadmap) builds additively on R12.4/R13 with no new native llama.cpp patch:
+series remains **12 patches / 29 changed files**, upstream pin unchanged.
+
+- **Deferred-release completion:** `NativeStreamingReleaseCompletion` /
+  `NativeStreamingReleaseObservation` / `NativeStreamingReleaseState` with
+  `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1`; exact
+  `(resource_id, generation)` tracker observing `Active -> ReleaseRequested ->
+  Destroyed` (with outstanding operations/read-write leases/retained
+  references and `NotReady` timeout), ABA/stale-generation protection,
+  deterministic repeated `*_with_completion` release; additive methods on
+  dense/expert/paged-KV standalone and model-level `Context` APIs. Completion
+  handle owns only the tracker and never defers payload drop.
+- **Native Paged-KV ownership:** `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`;
+  `GpuPagedKvCopyOperation` runs real CUDA D2D K/V copies through R12.0 async
+  `cuMemcpyDtoDAsync` transfers with R13 completion fences, leases and zero
+  host staging (`host_staging_bytes=0`, `d2d` stats only); atomic
+  `fork_sequence` sharing exact block retentions; transactional
+  `cow_prepare_write` validates spare blocks, copies shared/immutable blocks,
+  waits targeted fences, validates generations and atomically republishes the
+  sequence block table (native table updated for model contexts), rolling back
+  on failures; shared-block observations.
+- **Real RTX 3050 validation:** `cuda_deferred_release_real` 2/2,
+  `cuda_paged_kv_ownership_real` 3/3 (standalone + model-level), D2D stats
+  `bytes=128 d2d_delta=128 h2d_delta=0 d2h_delta=0`, COW `copied_blocks=1
+  bytes=128 d2d_delta=128 h2d_delta=0 host_staging_bytes=0`, zero leaks;
+  workspace CPU/CUDA suites **518 passed, 0 failed, 67 ignored**; regressions
+  R12.4 5/5, R13 async 3/3, R12.3 expert 3/3, R12.2 dense 2/2, R12.1 proof
+  1/1, R12.0 driver 7/7, staging 9/9. Docs:
+  [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
+  handoff section 2.6, evidence `docs/evidence/R14_PAGED_KV_OWNERSHIP/`.
 
 ## R13 CUDA native asynchronous execution foundation (2026-12-18)
 

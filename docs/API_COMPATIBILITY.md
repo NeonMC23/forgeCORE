@@ -296,6 +296,24 @@ lockstep.
   `GpuError::CancellationUnsupported`, and `wait_timeout` returns
   `GpuError::NotReady` on timeout. Host staging adds `GpuError::Io`. See
   [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md).
+- **Deferred-release completion and Paged-KV ownership (R14 extension):**
+  `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1`,
+  `NativeStreamingReleaseCompletion`, `NativeStreamingReleaseObservation`,
+  `NativeStreamingReleaseState`, `GpuDenseStreaming::release_dense_resource_with_completion`,
+  `GpuExpertStreaming::release_expert_resource_with_completion`,
+  `GpuPagedKv::{release_block_with_completion, release_completion, copy_block,
+  fork_sequence, cow_prepare_write, shared_blocks}`, and model-level
+  `Context::{gpu_paged_kv_release_block_with_completion,
+  gpu_paged_kv_release_completion, gpu_paged_kv_copy_block,
+  gpu_paged_kv_fork_sequence, gpu_paged_kv_cow_prepare_write,
+  gpu_paged_kv_shared_blocks, gpu_expert_release_buffer_with_completion,
+  gpu_expert_release_completion}`; `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION =
+  1`, `GpuPagedKvCopyOperation`, `GpuPagedKvCopyObservation`,
+  `GpuPagedKvCopyState`, `GpuPagedKvCowDestination`, `GpuPagedKvCowReport`,
+  `GpuPagedKvBlockObservation::{shared, mutable_private}`. D2D copies use
+  R12.0 async device transfers + R13 event fences; no new native patch, no host
+  staging, no RAMforge policy. See
+  [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime

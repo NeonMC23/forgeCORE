@@ -1,0 +1,18 @@
+   Compiling forge-sys v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.92s
+     Running unittests src/lib.rs (target/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 9 tests
+test native_streaming::tests::bind_replacement_generations_and_id_reuse ... ok
+test native_streaming::tests::immediate_release_and_shutdown_release_live_resources ... ok
+test native_streaming::tests::read_leases_allow_multiple_readers_and_exclude_mutation ... ok
+test native_streaming::tests::release_completion_exact_generation_and_aba_protection ... ok
+test native_streaming::tests::shared_registry_covers_dense_expert_and_paged_metadata ... ok
+test native_streaming::tests::release_while_inflight_defers_destruction_until_lease_drop ... ok
+test native_streaming::tests::release_completion_tracks_operation_leases_and_retained_references ... ok
+test native_streaming::tests::expert_group_binding_is_atomic_and_per_expert_slot ... ok
+test native_streaming::tests::release_completion_tracks_immediate_deferred_and_repeated_release ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.01s
+

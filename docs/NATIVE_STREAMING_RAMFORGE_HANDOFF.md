@@ -1,6 +1,6 @@
-# Native Streaming Execution API — RAMforge handoff (R13)
+# Native Streaming Execution API — RAMforge handoff (R14 ownership extension)
 
-Status: **current handoff for R13** (2026-12-18). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension / RAMforge M3** (2026-12-18). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -43,12 +43,21 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   `GpuRuntime::stage_host_from_file` (file/SSD→RAM staging). Ordering is
   explicit event-based; streams/events are not shared/adopted and in-flight
   cancellation returns `CancellationUnsupported`.
+- **Usable now for RAMforge M3 ownership work (R14 extension):** exact
+  per-resource deferred-release completion (`NativeStreamingReleaseCompletion`
+  and `*_with_completion` methods on dense/expert/paged-KV standalone and
+  model-level Context APIs), native CUDA D2D paged-KV block copy
+  (`GpuPagedKvCopyOperation`), atomic sequence fork
+  (`fork_sequence`/`gpu_paged_kv_fork_sequence`), transactional COW write
+  preparation (`cow_prepare_write`/`gpu_paged_kv_cow_prepare_write`), and
+  shared-block observations (`shared_blocks`, `GpuPagedKvBlockObservation::
+  {shared, mutable_private}`).
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,
   MLA/SWA/PLE/multi-position or mixed CPU/CUDA paged placement, shared
   stream/event adoption, multi-tier SSD/RAM/VRAM transition APIs or an
-  overlapped scheduler (R14/R15), and foreign raw CUDA pointers outside R12.0
+  overlapped scheduler, and foreign raw CUDA pointers outside R12.0
   allocation/view ownership.
 - All three native CUDA mechanisms (dense, dynamic routed experts, external
   paged KV/attention) now have executed RTX 3050 evidence and validated
@@ -560,6 +569,188 @@ streams/multi-tier APIs, and (d) preserve truthful evidence for any overlap
 claim (R14 scheduler required for scheduling claims). Evidence:
 `docs/evidence/R13_CUDA_ASYNC_EXECUTION/` and
 `docs/R13_CUDA_ASYNC_EXECUTION.md`.
+
+### 2.6 R14 ownership extension handoff for RAMforge M3 (10 items)
+
+**1. Capability.** Exact deferred-release completion for dense, expert and
+paged-KV resources (standalone and model-level), native asynchronous CUDA D2D
+copy between registered paged-KV blocks, atomic sequence fork sharing block
+ownership, transactional COW write preparation (private copy + atomic mapping
+publish), shared-block observation, and preserved R12/R13 behavior. Validated
+on RTX 3050 with zero payload host staging and zero leaks.
+
+**2. Exact public API** (all re-exported at `forge_core` root):
+
+```rust
+pub const NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION: u32 = 1;
+pub enum NativeStreamingReleaseState { Active, ReleaseRequested, Destroyed, Failed(String) }
+pub struct NativeStreamingReleaseObservation {
+    pub contract_version: u32, pub resource_id: u64, pub resource_generation: u64,
+    pub state: NativeStreamingReleaseState, pub release_requested: bool,
+    pub retired: bool, pub destroyed: bool, pub deferred: bool,
+    pub outstanding_operations: u32, pub outstanding_read_leases: u32,
+    pub outstanding_write_leases: u32, pub outstanding_retained_references: u32,
+}
+pub struct NativeStreamingReleaseCompletion { /* exact id/generation */ }
+impl NativeStreamingReleaseCompletion {
+    pub fn resource_id(&self) -> u64;
+    pub fn resource_generation(&self) -> u64;
+    pub fn query(&self) -> NativeStreamingReleaseObservation;
+    pub fn observation(&self) -> NativeStreamingReleaseObservation;
+    pub fn is_destroyed(&self) -> bool;
+    pub fn wait_timeout(&self, timeout: Duration) -> Result<NativeStreamingReleaseObservation, GpuError>;
+}
+
+impl GpuDenseStreaming {
+    pub fn release_dense_resource_with_completion(&mut self, id: u64, gen: u64)
+        -> Result<(NativeStreamingReleaseOutcome, NativeStreamingReleaseCompletion), GpuError>;
+    pub fn release_completion(&self, id: u64, gen: u64) -> Result<NativeStreamingReleaseCompletion, GpuError>;
+}
+impl GpuExpertStreaming { /* release_expert_resource_with_completion, release_completion */ }
+impl GpuPagedKv {
+    pub fn release_block_with_completion(&mut self, id: u64, gen: u64)
+        -> Result<(NativeStreamingReleaseOutcome, NativeStreamingReleaseCompletion), GpuError>;
+    pub fn release_completion(&self, id: u64, gen: u64) -> Result<NativeStreamingReleaseCompletion, GpuError>;
+}
+impl Context {
+    pub fn gpu_paged_kv_release_block_with_completion(&mut self, id: u64, gen: u64)
+        -> Result<(NativeStreamingReleaseOutcome, NativeStreamingReleaseCompletion), GpuError>;
+    pub fn gpu_paged_kv_release_completion(&self, id: u64, gen: u64)
+        -> Result<NativeStreamingReleaseCompletion, GpuError>;
+    pub fn gpu_expert_release_buffer_with_completion(&mut self, id: u64, gen: u64)
+        -> Result<(NativeStreamingReleaseOutcome, NativeStreamingReleaseCompletion), GpuError>;
+    pub fn gpu_expert_release_completion(&self, id: u64, gen: u64)
+        -> Result<NativeStreamingReleaseCompletion, GpuError>;
+}
+
+pub const CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION: u32 = 1;
+pub enum GpuPagedKvCopyState { Pending, Completed, Failed }
+pub struct GpuPagedKvCopyObservation { /* source/dest resource+block id/gen, k/v/total bytes,
+    async_d2d, k/v directions, host_staging_bytes */ }
+pub struct GpuPagedKvCopyOperation { /* query, wait, wait_timeout, completion_fence,
+    observation, transfer_reports */ }
+pub struct GpuPagedKvCowDestination { pub source_block_id: u64,
+    pub destination_resource_id: u64, pub destination_resource_generation: u64 }
+impl GpuPagedKvCowDestination { pub const fn new(source_block_id: u64,
+    destination_resource_id: u64, destination_resource_generation: u64) -> Self; }
+pub struct GpuPagedKvCowReport { pub contract_version: u32, pub changed: bool,
+    pub sequence: GpuPagedKvSequenceObservation,
+    pub copied_blocks: Vec<GpuPagedKvCopyObservation>, pub bytes_copied: u64,
+    pub host_staging_bytes: u64 }
+impl GpuPagedKv {
+    pub fn copy_block(&mut self, source_resource_id: u64, source_generation: u64,
+        destination_resource_id: u64, destination_generation: u64,
+        stream: &GpuStream) -> Result<GpuPagedKvCopyOperation, GpuError>;
+    pub fn fork_sequence(&mut self, source_sequence: SeqId, destination_sequence: SeqId,
+        destination_generation: u64, expected_destination_generation: u64)
+        -> Result<GpuPagedKvSequenceObservation, GpuError>;
+    pub fn cow_prepare_write(&mut self, sequence: SeqId, positions: &[i32],
+        destinations: &[GpuPagedKvCowDestination], expected_sequence_generation: u64,
+        stream: &GpuStream) -> Result<GpuPagedKvCowReport, GpuError>;
+    pub fn shared_blocks(&self) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError>;
+}
+impl GpuPagedKvBlockObservation {
+    pub fn shared(&self) -> bool;
+    pub fn mutable_private(&self) -> bool;
+}
+impl Context { /* gpu_paged_kv_copy_block, gpu_paged_kv_fork_sequence,
+    gpu_paged_kv_cow_prepare_write, gpu_paged_kv_shared_blocks */ }
+```
+
+**3. Rust example (fork + transactional COW prep + private write):**
+
+```rust
+use forge_core::{GpuPagedKvCowDestination, GpuPagedKvCopyState, NativeStreamingReleaseState};
+// ... register source blocks 10,20 and spare mutable blocks 30,40 ...
+gpu.bind_sequence(0, 1, 0, &[10, 20], 3)?;
+let fork = gpu.fork_sequence(0, 1, 1, 0)?;          // seq 1 shares [10,20]
+assert_eq!(fork.block_ids, vec![10, 20]);
+let shared = gpu.shared_blocks()?;                  // sequence_refs == 2
+assert!(shared.iter().all(|b| b.shared()));
+
+let report = gpu.cow_prepare_write(
+    1, &[0],
+    &[GpuPagedKvCowDestination::new(10, 1003, 1)], // block 10 -> spare resource 1003
+    1, &transfer_stream,
+)?;
+assert!(report.changed);
+assert_eq!(report.sequence.block_ids, vec![30, 20]);
+assert_eq!(report.host_staging_bytes, 0);
+
+gpu.store_layer(1, 0, &[0], &new_k, &new_v)?; // now private, no hidden copy
+let noop = gpu.cow_prepare_write(1, &[0], &[], 2, &transfer_stream)?;
+assert!(!noop.changed);
+
+// Release completion:
+let (outcome, completion) = gpu.release_block_with_completion(1002, 1)?;
+let state = completion.query();
+if state.state == NativeStreamingReleaseState::ReleaseRequested {
+    let done = completion.wait_timeout(std::time::Duration::from_secs(5))?;
+    assert!(done.destroyed);
+}
+```
+
+**4. Lifecycle guarantees.** Fork shares blocks via exact per-sequence
+retentions; each sequence has independent metadata and generation; releasing a
+mapped block returns `Busy`; unbinding one forked sequence keeps block
+retentions for others. COW destinations must be registered, mutable, unmapped
+and unique; copies hold operation/read/write leases; mapping publish occurs
+only after all D2D copies complete and generations validate; old retentions
+drop only after commit. Release completion observes exact id/generation until
+payload destruction; the completion token itself never retains the payload.
+
+**5. Errors.** Stale generations return `StaleGeneration`; missing/mismatched
+blocks return `NotFound`/`InvalidArgument`; mapped destinations return `Busy`;
+immutable destinations return `Unsupported`; shared/immutable direct writes
+return `Unsupported`; completion wait timeout returns `NotReady`; copy
+submission/fence failure returns typed `GpuError` with no mapping published;
+release completion `Failed(message)` maps to `GpuError::Internal` if recorded.
+
+**6. Sync guarantees.** Copy uses `cuMemcpyDtoDAsync` on caller-supplied R12.0
+`GpuStream`, records a `GpuResourceFence` after K/V submissions; wait/query is
+targeted (no global device sync). To order native ggml attention/store after
+copy, call `gpu.session().wait_for_fence(copy.completion_fence())` (or the
+model context's CUDA event APIs) then `wait_timeout`/wait if desired. COW
+prep waits its own targeted completion fences before native mapping commit.
+No hidden global synchronization; no host staging in D2D copy/COW.
+
+**7. Transfer/copy accounting.** D2D copy/COW uses R12.0 D2D transfers only:
+`host_staging_bytes=0`, `GpuPagedKvCopyObservation::{k_direction,v_direction}
+= DeviceToDevice`, `async_d2d=true`; runtime `d2d_bytes` increases by copied
+block K+V bytes while `h2d_bytes`/`d2h_bytes`/`h2h_bytes` remain unchanged.
+Streaming registry registry `copied_bytes` remains zero for native payload
+path; paged metadata bytes remain tracked separately.
+
+**8. Validated formats/placements.** RTX 3050 standalone and model-level
+paged KV with F32 blocks in validation (F32 test payloads; F16 model-level
+registration path), external R12.0 device-local K/V buffers registered through
+the existing shared registry; no SSD/host placement. Copy/fork/COW operate on
+any registered layout supported by R12.4 (F32/F16/BF16 K/V) with matching
+layout geometry; actual D2D byte copy is dtype-agnostic.
+
+**9. Limitations.** No new llama/ggml patch; no state for arbitrary raw CUDA
+pointers; no host-staged fallback; direct `copy_block` destination must be
+unmapped/mutable; `cow_prepare_write` is a synchronous transactional
+preparation call (targeted waits) and does not implement scheduling/overlap or
+async commit; no CUDA fault injection; no concurrent multi-thread scheduler
+(handles remain single-threaded); no claim of host-free copy for anything
+other than registered device-local blocks.
+
+**10. RAMforge M3 integration and validation criteria.** Use only public
+`forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`
+whenever M3 needs to wait/decide safe allocation reuse; never infer completion
+from `deferred=true` or from a query before `Destroyed`. Use `fork_sequence` /
+`gpu_paged_kv_fork_sequence` for shared prefixes; use `cow_prepare_write` (with
+caller-selected spare registered blocks) before writing shared/immutable
+positions; use `shared_blocks` / block observation `shared()` for ownership
+accounting; retain stream/fence handles for ordering. M3 must keep its own
+policy/budgets outside forgeCORE. Acceptance: run new tests
+(`cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3) and
+existing R12/R13 regression suites on target GPU; verify zero leaks and
+`host_staging_bytes=0`; exercise stale-generation, mapped-destination, missing
+spare, fork rollback and release-while-pending cases. Evidence:
+`docs/evidence/R14_PAGED_KV_OWNERSHIP/` and
+`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`.
 
 ## 3. Ownership and lifetime rules
 

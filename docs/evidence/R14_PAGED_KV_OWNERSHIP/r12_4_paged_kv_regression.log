@@ -1,0 +1,23 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/cuda_paged_kv_real.rs (target/debug/build/forge-core/8ce2ef223d69a685/out/cuda_paged_kv_real-8ce2ef223d69a685)
+
+running 5 tests
+test native_cuda_external_paged_kv_gqa_head_dim_128_dtypes ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+standalone CUDA paged KV GQA OK: dtype=F32 heads=12/2 head_dim=128 block_tokens=2 max_diff=0.000000238
+standalone CUDA paged KV GQA OK: dtype=F16 heads=12/2 head_dim=128 block_tokens=2 max_diff=0.000258923
+standalone CUDA paged KV GQA OK: dtype=BF16 heads=12/2 head_dim=128 block_tokens=2 max_diff=0.002394497
+ok
+test native_cuda_external_paged_kv_standalone_attention_append_and_lifecycle ... standalone CUDA paged KV OK: blocks=3 block_tokens=2 committed=5 heads=2/1 head_dim=4 reads=32 writes=10 metadata_bytes=1544
+ok
+test native_cuda_model_paged_kv_multisequence_cow_and_errors ... model CUDA paged KV multi-sequence/COW OK: seq0_diff=0.000000007 seq1_diff=0.000000007 single_diff=0.000000000
+ok
+test native_cuda_model_paged_kv_qwen25_real_prefill_decode_append ... real model CUDA paged KV OK: layers=28 heads=12/2 head_dim=128 prompt_tokens=5 block_tokens=3 prompt_diff=1.037626743 spread=0.856304169 overlaps=9/9/9/8 next1_diff=1.253196359 spread1=1.520315647 next2_diff=1.224461555 spread2=1.243855715 next3_diff=1.274405956 spread3=1.254667759 remap_diffs=0.000000000/0.000000000/0.000000000/0.000000000 remapped_next4_vs_baseline=2.020685196 corruption_diff=13.004690170 reads=12096 writes=224 metadata_bytes=517504
+ok
+test native_cuda_model_paged_kv_qwen2moe_prefill_decode_append ... model CUDA paged KV OK: dtype=F32 layers=2 heads=2/2 head_dim=8 block_tokens=2 prompt_diff=0.000000007 fourth_diff=0.000000015 fifth_diff=0.000000007 corruption_diff=0.014555201 reads=84 writes=12 metadata_bytes=36880
+model CUDA paged KV OK: dtype=F16 layers=2 heads=2/2 head_dim=8 block_tokens=2 prompt_diff=0.000015174 fourth_diff=0.000012591 fifth_diff=0.000003030 corruption_diff=0.014556110 reads=84 writes=12 metadata_bytes=36880
+model CUDA paged KV OK: dtype=BF16 layers=2 heads=2/2 head_dim=8 block_tokens=2 prompt_diff=0.000010822 fourth_diff=0.000000082 fifth_diff=0.000000026 corruption_diff=0.014542073 reads=84 writes=12 metadata_bytes=36880
+ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.47s
+

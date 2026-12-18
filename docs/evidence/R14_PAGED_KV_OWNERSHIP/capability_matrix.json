@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "matrix": "forgecore_paged_kv_ownership_and_release_completion",
+  "milestone": "R14 ownership extension (RAMforge M3)",
+  "generated_date": "2026-12-18",
+  "state_definitions": {
+    "implemented": "API/code exists but not the strongest evidence.",
+    "compiled": "Compiles; no execution claim.",
+    "unit-tested": "Deterministic unit tests passed.",
+    "native-cuda-tested": "Executed on real CUDA hardware.",
+    "validated": "Executed with assertions/parity/lifecycle evidence.",
+    "unsupported": "Explicitly not supported/claimed."
+  },
+  "capabilities": {
+    "deferred_release_completion": {
+      "state": "validated",
+      "scope": "NativeStreamingReleaseCompletion exact id/generation tracker: Active/ReleaseRequested/Destroyed/Failed; counts of operations, read/write leases, retained refs; NotReady timeout; repeated release deterministic; ABA/stale generation rejected.",
+      "evidence": [
+        "native_streaming_unit_tests.log",
+        "deferred_release_real_test.log"
+      ]
+    },
+    "dense_expert_paged_release_completion_apis": {
+      "state": "validated",
+      "scope": "Additive *_with_completion/release_completion on dense/expert/paged standalone and model-level Context; old strict release behavior preserved.",
+      "evidence": [
+        "deferred_release_real_test.log",
+        "cuda_build_workspace_tests.log"
+      ]
+    },
+    "paged_kv_native_d2d_copy": {
+      "state": "validated",
+      "scope": "Registered external F32 K/V device blocks; K and V copied through R12.0 async DeviceToDevice transfers on caller CUDA stream; bytes=128 d2d_delta=128 h2d_delta=0 d2h_delta=0 host_staging_bytes=0; payload byte equality via test-only D2H readback; event-fence ordering into ggml attention verified; negative mapped/immutable/same-block rejection.",
+      "evidence": [
+        "paged_kv_ownership_real_test.log"
+      ]
+    },
+    "sequence_fork": {
+      "state": "validated",
+      "scope": "Atomic shared block table + committed tokens with independent metadata/generations/retentions; stale/missing failure rollback; model-level native llama sequence table updated and observed; shared refs observation.",
+      "evidence": [
+        "paged_kv_ownership_real_test.log"
+      ]
+    },
+    "transactional_cow_prepare_write": {
+      "state": "validated",
+      "scope": "Detects shared/immutable touched blocks; validates spare destinations; submits native D2D copies; targeted waits; validates generations; native model table update; atomic sequence generation republish; rollback on missing/mapped/stale/foreign-stream failure; subsequent private write no-op; original/other sequence contents unchanged verified via attention.",
+      "evidence": [
+        "paged_kv_ownership_real_test.log"
+      ]
+    },
+    "shared_block_observations": {
+      "state": "validated",
+      "scope": "GpuPagedKvBlockObservation::{shared,mutable_private} and shared_blocks() standalone/model; sequence_refs/mapped blocks.",
+      "evidence": [
+        "paged_kv_ownership_real_test.log"
+      ]
+    },
+    "copy_failure_cuda_fault_injection": {
+      "state": "unsupported",
+      "scope": "No artificial CUDA hardware fault injection; validation/submission failure rollback and async error propagation are covered, but not injected GPU copy faults."
+    },
+    "overlapped_scheduler": {
+      "state": "unsupported",
+      "scope": "cow_prepare_write waits its own targeted copy fences before commit; no scheduling/overlap policy or async commit queue in this mission."
+    },
+    "host_staging_for_copy": {
+      "state": "unsupported",
+      "scope": "No host fallback/staging for paged-KV block copy; host_staging_bytes is asserted 0 and only D2D byte counters increase."
+    }
+  },
+  "non_claims": [
+    "No new llama.cpp/ggml patch; series remains 12 patches/29 changed files.",
+    "No RAMforge policy/budget/eviction changes.",
+    "No quantized KV or format expansion beyond R12.4 scope.",
+    "No global device synchronization in D2D copy/COW paths.",
+    "No claim of concurrent multi-thread execution (safe handles remain single-threaded)."
+  ],
+  "evidence": {
+    "doc": "docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md",
+    "handoff": "docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md#26-r14-ownership-extension-handoff-for-ramforge-m3-10-items",
+    "real_tests": [
+      "docs/evidence/R14_PAGED_KV_OWNERSHIP/deferred_release_real_test.log",
+      "docs/evidence/R14_PAGED_KV_OWNERSHIP/paged_kv_ownership_real_test.log"
+    ],
+    "cpu_verify": "docs/evidence/R14_PAGED_KV_OWNERSHIP/cpu_full_verify.log",
+    "cuda_workspace": "docs/evidence/R14_PAGED_KV_OWNERSHIP/cuda_build_workspace_tests.log"
+  }
+}

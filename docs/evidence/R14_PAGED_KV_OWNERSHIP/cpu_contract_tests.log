@@ -1,0 +1,20 @@
+   Compiling forge-core v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.32s
+     Running tests/cuda_async_cpu_contract.rs (target/debug/build/forge-core/33b0610e70f9cba1/out/cuda_async_cpu_contract-33b0610e70f9cba1)
+
+running 3 tests
+test event_fence_and_transfer_wait_timeout_contracts ... ok
+test cpu_context_rejects_cuda_event_interop_truthfully ... ok
+test host_staging_reads_file_chunks_and_preserves_accounting ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/gpu_paged_kv_cpu_contract.rs (target/debug/build/forge-core/65b8181e4867a8ac/out/gpu_paged_kv_cpu_contract-65b8181e4867a8ac)
+
+running 3 tests
+test gpu_paged_kv_ownership_contract_is_versioned_and_additive ... ok
+test gpu_paged_kv_layout_derives_sizes_and_rejects_invalid_geometry ... ok
+test gpu_paged_kv_refuses_cpu_devices_and_unprepared_contexts ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+

@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "milestone": "R14 ownership extension",
+  "upstream_pin": {
+    "repository": "https://github.com/ggml-org/llama.cpp",
+    "tag": "v0.5.0",
+    "commit": "7fe450e19305b828c199d602c23a8337aaa1f03b"
+  },
+  "patch_series": {
+    "count": 12,
+    "changed_files": 29,
+    "new_native_patch": false,
+    "patch_0012_sha256": "a540f7eb9880f8d1b97b6d442f4dba65a844ea4f32ef5467d8065fbc00750fb3"
+  },
+  "artifact": {
+    "name": "libggml-cuda.so.0.25.1",
+    "sha256": "64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192",
+    "rebuilt_for_this_mission": false
+  },
+  "validation": {
+    "native_streaming_unit_tests": {
+      "passed": 9,
+      "failed": 0
+    },
+    "cpu_contract_tests": {
+      "gpu_paged_kv_cpu_contract": 3,
+      "cuda_async_cpu_contract": 3,
+      "failed": 0
+    },
+    "real_gpu_deferred_release": {
+      "passed": 2,
+      "failed": 0
+    },
+    "real_gpu_paged_kv_ownership": {
+      "passed": 3,
+      "failed": 0
+    },
+    "cpu_full_verify": {
+      "passed": 518,
+      "failed": 0,
+      "ignored": 67
+    },
+    "cuda_workspace_suite": {
+      "passed": 518,
+      "failed": 0,
+      "ignored": 67
+    },
+    "regressions": {
+      "r12_4_paged_kv": 5,
+      "r13_async": 3,
+      "r12_3_expert": 3,
+      "r12_2_dense": 2,
+      "r12_1_proof": 1,
+      "r12_0_driver": 7,
+      "r12_0_staging": 9
+    },
+    "msrv_1_88": "passed",
+    "rustdoc": "passed"
+  },
+  "measured_evidence": {
+    "d2d_copy": {
+      "bytes": 128,
+      "d2d_delta_bytes": 128,
+      "h2d_delta_bytes": 0,
+      "d2h_delta_bytes": 0,
+      "host_staging_bytes": 0
+    },
+    "fork_cow": {
+      "shared_refs_after_fork": 2,
+      "copied_blocks": 1,
+      "copied_bytes": 128,
+      "d2d_delta_bytes": 128,
+      "host_staging_bytes": 0,
+      "sequence_generation_after": 2,
+      "subsequent_private_noop": true
+    },
+    "leaks": false
+  },
+  "evidence": {
+    "doc": "docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md",
+    "capability_matrix": "docs/evidence/R14_PAGED_KV_OWNERSHIP/capability_matrix.json",
+    "logs_sha256": {
+      "cpu_contract_tests.log": "7e0ec2f655229b2402065c785d4b64ba8710911d74fa35d2b1781cbc82fcfe08",
+      "cpu_full_verify.log": "96a3dab0c59ef9092bb32bc21d0ba2cc924aa9ff5a2a4e4570031dfb387dba0b",
+      "cuda_build_workspace_tests.log": "33ba4cd48278fe2d2508ef3c9207da89debfcfd798f4be5b4e68e68d4a625f96",
+      "deferred_release_real_test.log": "222f1faa54d660b9cdad3a740a90e11a3512666e6502ab8741cb14658dcd5537",
+      "msrv_1_88_check.log": "b94b83c5d11556bb907059ad95c9c8a589a8ca7fad816e0528573826a53e89ed",
+      "native_streaming_unit_tests.log": "b3079ce5291e7b8262421e1c98837f1e8d6f74c38872bf7e3479d2dafe3be6e8",
+      "paged_kv_ownership_real_test.log": "9740214f1d581197181ae4d84ac14a32663475e5b068a490326fc3b8bbc608c3",
+      "r12_0_driver_regression.log": "ff5cdc6600af8cd18d433bca39d9a3f3f3058a44f562909d913819615b7da7d6",
+      "r12_0_staging_regression.log": "3605f6eddf90919abe203bfe70b06fb0e0e7ba07349be6e06bbc5253c362302a",
+      "r12_1_proof_regression.log": "ff83aff30262bcb822bd70c3d217a35e6390beb5d0201fc518b155cb8559c41b",
+      "r12_2_dense_regression.log": "e301ab9291dccf1a59366fc1ff4c54440f4c91b07a225c3e656c4edbee06eaea",
+      "r12_3_expert_regression.log": "a3fd6eb68f1ed6b723d590616274359223390c5b450dec7405aab51281594c2e",
+      "r12_4_paged_kv_regression.log": "e3ac0139249f8d56e42e7575a21825fb04d3b7c5d2d5fe567be50544e643d86c",
+      "r13_async_regression.log": "dad88aa1ad88ed7c8ed7f5d384efa193593da662bdc12e2d3f2f8eaedbb1eaad",
+      "rustdoc.log": "0aef90f39502fdebf16b0a7a2f8e4b82710633b383cfefc9bf53c62d67260940"
+    }
+  }
+}

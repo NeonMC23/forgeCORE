@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/build/forge-staging/f66d4544e39b6b74/out/forge_staging-f66d4544e39b6b74)
+
+running 9 tests
+test batch_submission_starts_and_completes_with_external_pointers ... ok
+test benchmarks::transfer_benchmark_matrix ... engine: "NVIDIA GeForce RTX 3050 Laptop GPU"
+smollm_layer pinned bytes=2596608 H2D_med_ns=218208 H2D_p25_ns=217823 H2D_p75_ns=218912 D2H_med_ns=206527 D2H_p95_ns=210368 submit_med_ns=3036 H2D_GBps=11.90 D2H_GBps=12.57
+smollm_layer pageable bytes=2596608 H2D_med_ns=251551 H2D_p25_ns=251071 H2D_p75_ns=253632 D2H_med_ns=201184 D2H_p95_ns=201471 submit_med_ns=147069 H2D_GBps=10.32 D2H_GBps=12.91
+medium pinned bytes=16777216 H2D_med_ns=1407904 H2D_p25_ns=1403552 H2D_p75_ns=1514688 D2H_med_ns=1266783 D2H_p95_ns=1336127 submit_med_ns=3521 H2D_GBps=11.92 D2H_GBps=13.24
+medium pageable bytes=16777216 H2D_med_ns=2088927 H2D_p25_ns=1773247 H2D_p75_ns=2451456 D2H_med_ns=1298207 D2H_p95_ns=1334367 submit_med_ns=2008585 H2D_GBps=8.03 D2H_GBps=12.92
+large pinned bytes=67108864 H2D_med_ns=5677055 H2D_p25_ns=5533567 H2D_p75_ns=5814112 D2H_med_ns=5102911 D2H_p95_ns=5560768 submit_med_ns=7664 H2D_GBps=11.82 D2H_GBps=13.15
+large pageable bytes=67108864 H2D_med_ns=7828703 H2D_p25_ns=7729728 H2D_p75_ns=8994848 D2H_med_ns=5138976 D2H_p95_ns=5319903 submit_med_ns=7753705 H2D_GBps=8.57 D2H_GBps=13.06
+qwen_layer pinned bytes=191889408 H2D_med_ns=15870592 H2D_p25_ns=15793567 H2D_p75_ns=16171007 D2H_med_ns=14780511 D2H_p95_ns=15593888 submit_med_ns=26500 H2D_GBps=12.09 D2H_GBps=12.98
+snapshot_overhead_1000_ns=94169
+ok
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ok
+test tests::allocation_failure_and_duplicate_release_are_typed ... ok
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ok
+test tests::invalid_arguments_are_typed ... ok
+test tests::pageable_transfer_is_available_and_measured ... ok
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ok
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.97s
+
+   Doc-tests forge_staging
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

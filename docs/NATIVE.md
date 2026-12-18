@@ -255,6 +255,26 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```
 
+### R14 ownership extension — deferred release and paged-KV copy/fork/COW (2026-12-18, no new patch)
+
+No new llama.cpp/ggml patch: R14 reuses R12.0 async D2D transfers and R13 CUDA
+event interop. Adds exact per-resource deferred-release completion
+(`NativeStreamingReleaseCompletion`, `*_with_completion` APIs), native
+`GpuPagedKvCopyOperation`/`copy_block` (device-side D2D, `host_staging_bytes=0`),
+atomic `fork_sequence`, transactional `cow_prepare_write` with native sequence
+table updates for model contexts, and shared-block observations. Series remains
+**12 patches / 29 changed files**; upstream pin unchanged. Real RTX 3050 tests:
+`cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3;
+workspace CPU/CUDA **518 passed, 0 failed, 67 ignored**. See
+[`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
+handoff section 2.6 and `docs/evidence/R14_PAGED_KV_OWNERSHIP/`.
+
+```sh
+cargo test -p forge-core --lib native_streaming --locked
+FORGE_LLAMA_BUILD_DIR=build-cuda cargo test -p forge-core --test cuda_deferred_release_real --locked -- --ignored --nocapture --test-threads=1
+FORGE_LLAMA_BUILD_DIR=build-cuda cargo test -p forge-core --test cuda_paged_kv_ownership_real --locked -- --ignored --nocapture --test-threads=1
+```
+
 ### R13 CUDA asynchronous execution foundation (patch 0012, 2026-12-18)
 
 R13 adds explicit R12.0↔ggml CUDA event interop and targeted completion
