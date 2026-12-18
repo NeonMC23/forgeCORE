@@ -169,7 +169,7 @@ fn check_norm(a: &Tensor, eps: f32, op: &str) -> Result<()> {
 // Private single-purpose runner: nine heterogeneous, all-used
 // parameters; bundling would obscure every op call site.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn finish(
+fn finish_impl(
     op: &str,
     backend: &Backend,
     ctx: *mut forge_sys::ggml_context,
@@ -179,6 +179,7 @@ pub(crate) fn finish(
     shape: Vec<usize>,
     graph_size: usize,
     inputs: &[&Tensor],
+    asynchronous: bool,
 ) -> Result<Tensor> {
     if raw.is_null() {
         // SAFETY: ctx is live and uniquely owned here.
@@ -201,7 +202,11 @@ pub(crate) fn finish(
                 "{op}: backend buffer allocation failed"
             )));
         }
-        let status = forge_sys::ggml_backend_graph_compute(backend.raw(), graph);
+        let status = if asynchronous {
+            forge_sys::ggml_backend_graph_compute_async(backend.raw(), graph)
+        } else {
+            forge_sys::ggml_backend_graph_compute(backend.raw(), graph)
+        };
         if status != forge_sys::status::SUCCESS {
             forge_sys::ggml_backend_buffer_free(buffer);
             forge_sys::ggml_free(ctx);
@@ -214,6 +219,43 @@ pub(crate) fn finish(
             backend, ctx, raw, buffer, dtype, shape, graph_size, inputs,
         ))
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish(
+    op: &str,
+    backend: &Backend,
+    ctx: *mut forge_sys::ggml_context,
+    graph_cap: usize,
+    raw: *mut forge_sys::ggml_tensor,
+    dtype: DType,
+    shape: Vec<usize>,
+    graph_size: usize,
+    inputs: &[&Tensor],
+) -> Result<Tensor> {
+    finish_impl(
+        op, backend, ctx, graph_cap, raw, dtype, shape, graph_size, inputs, false,
+    )
+}
+
+/// Queue one scratch graph on an asynchronous backend (for example CUDA)
+/// without synchronizing. The caller must retain the returned tensor and
+/// record/wait a completion fence before reading it or dropping its inputs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_async(
+    op: &str,
+    backend: &Backend,
+    ctx: *mut forge_sys::ggml_context,
+    graph_cap: usize,
+    raw: *mut forge_sys::ggml_tensor,
+    dtype: DType,
+    shape: Vec<usize>,
+    graph_size: usize,
+    inputs: &[&Tensor],
+) -> Result<Tensor> {
+    finish_impl(
+        op, backend, ctx, graph_cap, raw, dtype, shape, graph_size, inputs, true,
+    )
 }
 
 /// Elementwise `a + b`.
@@ -312,6 +354,17 @@ pub fn div(a: &Tensor, b: &Tensor) -> Result<Tensor> {
 /// Matrix product over the first two dims with row-broadcast over the
 /// rest: `a [K, M, ...] * b [K, N, ...] -> [M, N, ...]`.
 pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor> {
+    matmul_impl(a, b, false)
+}
+
+/// Asynchronous variant of [`matmul`] for backends that queue graph compute
+/// asynchronously. The caller must keep the returned tensor alive until a
+/// completion fence recorded after this call has completed.
+pub(crate) fn matmul_async(a: &Tensor, b: &Tensor) -> Result<Tensor> {
+    matmul_impl(a, b, true)
+}
+
+fn matmul_impl(a: &Tensor, b: &Tensor, asynchronous: bool) -> Result<Tensor> {
     check_same_backend(&[a, b], "matmul")?;
     if a.dtype() != DType::F32 || b.dtype() != DType::F32 {
         return Err(Error::unsupported(format!(
@@ -353,17 +406,31 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor> {
     unsafe {
         let raw = forge_sys::ggml_mul_mat(ctx, a.raw(), b.raw());
 
-        finish(
-            "matmul",
-            &backend,
-            ctx,
-            graph_cap,
-            raw,
-            DType::F32,
-            out_shape,
-            graph_size,
-            &[a, b],
-        )
+        if asynchronous {
+            finish_async(
+                "matmul",
+                &backend,
+                ctx,
+                graph_cap,
+                raw,
+                DType::F32,
+                out_shape,
+                graph_size,
+                &[a, b],
+            )
+        } else {
+            finish(
+                "matmul",
+                &backend,
+                ctx,
+                graph_cap,
+                raw,
+                DType::F32,
+                out_shape,
+                graph_size,
+                &[a, b],
+            )
+        }
     }
 }
 
@@ -378,6 +445,26 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor> {
 /// the same backend-owned CUDA/CPU operation used as the contiguous baseline
 /// against external expert streaming.
 pub fn mul_mat_id(weights: &Tensor, activation: &Tensor, ids: &Tensor) -> Result<Tensor> {
+    mul_mat_id_impl(weights, activation, ids, false)
+}
+
+/// Asynchronous variant of [`mul_mat_id`] for backends that queue graph
+/// compute asynchronously. The caller must keep the returned tensor alive
+/// until a completion fence recorded after this call has completed.
+pub(crate) fn mul_mat_id_async(
+    weights: &Tensor,
+    activation: &Tensor,
+    ids: &Tensor,
+) -> Result<Tensor> {
+    mul_mat_id_impl(weights, activation, ids, true)
+}
+
+fn mul_mat_id_impl(
+    weights: &Tensor,
+    activation: &Tensor,
+    ids: &Tensor,
+    asynchronous: bool,
+) -> Result<Tensor> {
     check_same_backend(&[weights, activation, ids], "mul_mat_id")?;
     if weights.dtype() != DType::F32 || activation.dtype() != DType::F32 {
         return Err(Error::unsupported(format!(
@@ -440,17 +527,31 @@ pub fn mul_mat_id(weights: &Tensor, activation: &Tensor, ids: &Tensor) -> Result
     // NULL op node unwinds through finish.
     unsafe {
         let raw = forge_sys::ggml_mul_mat_id(ctx, weights.raw(), activation.raw(), ids.raw());
-        finish(
-            "mul_mat_id",
-            &backend,
-            ctx,
-            graph_cap,
-            raw,
-            DType::F32,
-            vec![m, n_used, n_tokens],
-            graph_size,
-            &[weights, activation, ids],
-        )
+        if asynchronous {
+            finish_async(
+                "mul_mat_id",
+                &backend,
+                ctx,
+                graph_cap,
+                raw,
+                DType::F32,
+                vec![m, n_used, n_tokens],
+                graph_size,
+                &[weights, activation, ids],
+            )
+        } else {
+            finish(
+                "mul_mat_id",
+                &backend,
+                ctx,
+                graph_cap,
+                raw,
+                DType::F32,
+                vec![m, n_used, n_tokens],
+                graph_size,
+                &[weights, activation, ids],
+            )
+        }
     }
 }
 

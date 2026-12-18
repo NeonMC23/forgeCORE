@@ -1252,6 +1252,10 @@ unsafe extern "C" {
         size: usize,
     );
     pub fn ggml_backend_graph_compute(backend: ggml_backend_t, cgraph: *mut ggml_cgraph) -> c_int;
+    pub fn ggml_backend_graph_compute_async(
+        backend: ggml_backend_t,
+        cgraph: *mut ggml_cgraph,
+    ) -> c_int;
     pub fn ggml_backend_synchronize(backend: ggml_backend_t);
     // -- ggml-backend.h: association / plans / copies (Phase 6) -----
     // `get_device` only asserts liveness. Plan creation asserts the
@@ -1649,6 +1653,8 @@ unsafe extern "C" {
     // Wait for in-flight work and fold evaluation stats (`llama.h`).
     // Safe to call any time, including before any decode.
     pub fn llama_synchronize(ctx: *mut llama_context);
+    pub fn llama_context_cuda_record_event(ctx: *mut llama_context, event_handle: u64) -> i32;
+    pub fn llama_context_cuda_stream_wait_event(ctx: *mut llama_context, event_handle: u64) -> i32;
     // Embedding output rows (`llama.h`): same failure contract as
     // `llama_get_logits_ith` (NULL for invalid ids in release builds).
     // `_ith` rows hold `n_embd_out` floats; `_seq` rows hold

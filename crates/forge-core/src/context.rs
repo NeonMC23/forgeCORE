@@ -34,6 +34,7 @@ use crate::batch::{Batch, SeqId};
 use crate::dtype::DType;
 use crate::error::{Error, Result};
 use crate::expert::ExpertObserverState;
+use crate::gpu::{GpuDeviceId, GpuError, GpuEvent, GpuResourceFence, GpuRuntime};
 use crate::memory::{Memory, SeqState, State};
 use crate::model::{Model, ModelInner, TensorMappingInfo};
 use crate::residency::ContextLifetimeState;
@@ -761,6 +762,74 @@ impl Context {
     pub fn synchronize(&mut self) {
         // SAFETY: raw is a live context; safe on an idle context.
         unsafe { forge_sys::llama_synchronize(self.raw) };
+    }
+
+    fn map_cuda_event_status(operation: &str, code: i32) -> std::result::Result<(), GpuError> {
+        match code {
+            0 => Ok(()),
+            -1 => Err(GpuError::InvalidArgument(format!(
+                "{operation}: invalid context or event handle"
+            ))),
+            -2 => Err(GpuError::Unsupported(format!(
+                "{operation}: context has no single CUDA backend exposing R13 event interop (patch 0012)"
+            ))),
+            -3 => Err(GpuError::Unsupported(format!(
+                "{operation}: context spans multiple CUDA backends; only single-CUDA-backend contexts are supported"
+            ))),
+            -4 => Err(GpuError::Cuda(format!(
+                "{operation}: native CUDA event operation failed"
+            ))),
+            other => Err(GpuError::Internal(format!(
+                "{operation}: unexpected native status {other}"
+            ))),
+        }
+    }
+
+    /// Record an R12.0 GPU event on this context's native ggml CUDA compute
+    /// stream, capturing completion of previously queued decode work without a
+    /// global `llama_synchronize`. Requires a context whose backend set has
+    /// exactly one CUDA backend (native patch 0012); CPU/multi-backend
+    /// contexts return `GpuError::Unsupported`. The event must have been
+    /// created on the same CUDA device/primary context as the model backend.
+    pub fn cuda_record_event(&self, event: &GpuEvent) -> std::result::Result<(), GpuError> {
+        let handle = event.native_handle()?;
+        // SAFETY: raw is a live context; handle is a valid CUevent for its device.
+        let code = unsafe { forge_sys::llama_context_cuda_record_event(self.raw, handle) };
+        Self::map_cuda_event_status("cuda_record_event", code)?;
+        event.mark_recorded_externally()
+    }
+
+    /// Make this context's native ggml CUDA compute stream wait for an R12.0
+    /// GPU event (for example a transfer completion event) before subsequent
+    /// native compute, without a global synchronization.
+    pub fn cuda_wait_for_event(&self, event: &GpuEvent) -> std::result::Result<(), GpuError> {
+        let handle = event.native_handle()?;
+        // SAFETY: raw is a live context; handle is a valid CUevent for its device.
+        let code = unsafe { forge_sys::llama_context_cuda_stream_wait_event(self.raw, handle) };
+        Self::map_cuda_event_status("cuda_wait_for_event", code)
+    }
+
+    /// Create an R12.0 event on `device` and record it on this context's native
+    /// CUDA compute stream after all currently queued native work. The returned
+    /// fence supports targeted `query`/`wait`/`wait_timeout` and can order an
+    /// R12.0 stream after the native work via `wait_on_stream`.
+    pub fn cuda_record_completion_fence(
+        &self,
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+    ) -> std::result::Result<GpuResourceFence, GpuError> {
+        let event = runtime.create_event(device)?;
+        self.cuda_record_event(&event)?;
+        Ok(GpuResourceFence::from_event(event))
+    }
+
+    /// Make this context's native CUDA compute stream wait for a completion
+    /// fence (for example one recorded after an R12.0 H2D transfer).
+    pub fn cuda_wait_for_fence(
+        &self,
+        fence: &GpuResourceFence,
+    ) -> std::result::Result<(), GpuError> {
+        self.cuda_wait_for_event(fence.event())
     }
 
     /// Native context identity and execution state.

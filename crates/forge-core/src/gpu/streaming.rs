@@ -15,6 +15,7 @@
 //! R12.3 dynamic CUDA experts and R12.4 CUDA paged KV remain future work.
 
 use crate::dtype::DType;
+use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuAsyncTensor};
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
 };
@@ -28,7 +29,7 @@ use crate::native_streaming::{
     NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseOutcome,
     NativeStreamingResourceDescriptor, NativeStreamingResourceRef, NativeStreamingState,
 };
-use crate::runtime::matmul;
+use crate::runtime::{matmul, matmul_async};
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
 use crate::tensor::Tensor;
 use std::collections::BTreeMap;
@@ -567,6 +568,81 @@ impl GpuDenseStreaming {
         drop(_read_lease);
         drop(operation);
         Ok(output)
+    }
+
+    /// Queue a real native ggml CUDA F32 matmul asynchronously using a bound
+    /// external dense weight resource. The returned handle owns the output
+    /// tensor, the operation/read leases and retained inputs until its
+    /// completion fence is observed; `query`/`wait`/`wait_timeout` are
+    /// targeted and do not synchronize the whole backend.
+    pub fn matmul_bound_async(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+        activation: &Tensor,
+    ) -> Result<GpuAsyncTensor, GpuError> {
+        self.session.ensure_session_open()?;
+        let observation = self
+            .registry
+            .observation(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        if !observation.bound {
+            return Err(GpuError::InvalidState(format!(
+                "dense resource {resource_id} is not bound"
+            )));
+        }
+        let tensor = self
+            .tensors
+            .get(&(resource_id, resource_generation))
+            .ok_or_else(|| {
+                GpuError::NotFound(format!(
+                    "dense resource {resource_id} generation {resource_generation}"
+                ))
+            })?;
+        let operation_lease = self
+            .registry
+            .begin_operation(&[NativeStreamingResourceRef::new(
+                resource_id,
+                resource_generation,
+            )])
+            .map_err(map_streaming_error)?;
+        let read_lease = self
+            .registry
+            .acquire_lease(
+                resource_id,
+                resource_generation,
+                NativeStreamingLeaseMode::SharedRead,
+            )
+            .map_err(map_streaming_error)?;
+        let output = match matmul_async(tensor, activation) {
+            Ok(output) => output,
+            Err(error) => {
+                drop(read_lease);
+                drop(operation_lease);
+                return Err(map_matmul_error(error));
+            }
+        };
+        let fence = match record_completion_or_drain(&self.session) {
+            Ok(fence) => fence,
+            Err(error) => {
+                drop(read_lease);
+                drop(operation_lease);
+                return Err(error);
+            }
+        };
+        if let Err(error) =
+            self.registry
+                .record_consumption(resource_id, resource_generation, true, false)
+        {
+            let _ = fence.wait();
+            drop(read_lease);
+            drop(operation_lease);
+            return Err(map_streaming_error(error));
+        }
+        let retained = vec![activation.clone_handle(), output.clone_handle()];
+        let operation =
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], retained);
+        Ok(GpuAsyncTensor::new(output, operation))
     }
 
     /// Release a dense resource. Removal from the active registry happens

@@ -2011,6 +2011,38 @@ int32_t fgpu_buffer_get_info(uint64_t runtime_handle, uint64_t id, uint64_t gene
     return FGPU_OK;
 }
 
+int32_t fgpu_buffer_host_ptr(uint64_t runtime_handle, uint64_t id, uint64_t generation,
+        uint64_t * out_ptr, uint64_t * out_bytes) {
+    if (out_ptr == nullptr || out_bytes == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "host pointer output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    Resource * resource = find_resource_locked(*runtime, id, generation, error);
+    if (resource == nullptr) {
+        return error;
+    }
+    if (resource->drop_requested) {
+        return fail(FGPU_ALREADY_RELEASED, "buffer is dropping");
+    }
+    Resource * owner = underlying_of_locked(*runtime, *resource);
+    if (owner == nullptr) {
+        return fail(FGPU_INVALID_STATE, "resource underlying allocation is unavailable");
+    }
+    const bool host_kind = owner->memory_kind == FGPU_MEMORY_HOST_PAGEABLE ||
+                           owner->memory_kind == FGPU_MEMORY_HOST_PINNED;
+    if (resource->underlying_id != 0 || !host_kind || owner->host_ptr == nullptr) {
+        return fail(FGPU_NOT_HOST_ACCESSIBLE, "buffer has no direct host pointer");
+    }
+    *out_ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resource->host_ptr));
+    *out_bytes = resource->byte_length;
+    return FGPU_OK;
+}
+
 int32_t fgpu_buffer_write_host(uint64_t runtime_handle, uint64_t id, uint64_t generation,
         uint64_t offset, const void * data, uint64_t bytes) {
     if (data == nullptr) {
@@ -2772,6 +2804,64 @@ int32_t fgpu_event_get_info(uint64_t runtime_handle, uint64_t event_id, fgpu_eve
     out->device_index = event->device_index;
     out->recorded = event->recorded ? 1u : 0u;
     out->completed = event->completed ? 1u : 0u;
+    return FGPU_OK;
+}
+
+int32_t fgpu_event_handle(uint64_t runtime_handle, uint64_t event_id, uint64_t * out_handle) {
+    if (out_handle == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "event handle output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    EventObj * event = find_event_locked(*runtime, event_id, error);
+    if (event == nullptr) {
+        return error;
+    }
+    if (event->device_index >= runtime->devices.size()) {
+        return fail(FGPU_INTERNAL, "event device index is invalid");
+    }
+    const Device & dev = runtime->devices[event->device_index];
+    if (dev.backend != FGPU_BACKEND_CUDA || event->event == nullptr) {
+        return fail(FGPU_UNSUPPORTED, "event has no CUDA driver handle");
+    }
+    *out_handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(event->event));
+    return FGPU_OK;
+}
+
+int32_t fgpu_event_mark_externally_recorded(uint64_t runtime_handle, uint64_t event_id) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    EventObj * event = find_event_locked(*runtime, event_id, error);
+    if (event == nullptr) {
+        return error;
+    }
+    if (event->device_index >= runtime->devices.size()) {
+        return fail(FGPU_INTERNAL, "event device index is invalid");
+    }
+    const Device & dev = runtime->devices[event->device_index];
+    if (dev.backend != FGPU_BACKEND_CUDA || event->event == nullptr) {
+        return fail(FGPU_UNSUPPORTED, "event has no CUDA driver handle");
+    }
+    // The event was recorded on a stream owned by another runtime (ggml CUDA
+    // backend or llama context). Mark it recorded without fabricating R12.0
+    // stream dependency snapshots; query/synchronize/wait_on_stream use the
+    // real CUevent state from here on.
+    event->recorded = true;
+    event->completed = false;
+    event->recorded_ns = 0;
+    event->snapshot_stream_id = 0;
+    event->snapshot_stream_seq = 0;
+    event->snapshot_dependencies.clear();
+    event->has_snapshot = false;
+    g_last_error.clear();
     return FGPU_OK;
 }
 

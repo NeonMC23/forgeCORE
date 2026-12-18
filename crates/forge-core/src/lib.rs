@@ -82,6 +82,9 @@ pub use gguf::{
     inspect_path as inspect_gguf_path, GgufInspection, GgufValueType, MetadataValue,
     TensorDescriptor,
 };
+pub use gpu::async_exec::{
+    GpuAsyncOperation, GpuAsyncState, GpuAsyncTensor, GPU_ASYNC_EXECUTION_CONTRACT_VERSION,
+};
 pub use gpu::backend::{
     GpuGgmlBackendCaps, GpuGgmlContextModel, GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState,
     GpuGgmlIdentityMatch, GpuGgmlIntegration, GpuGgmlIntegrationStatus, GpuGgmlResourceContract,
@@ -100,11 +103,12 @@ pub use gpu::{
     GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,
     GpuDeviceCapabilities, GpuDeviceId, GpuDeviceInfo, GpuDeviceKind, GpuDeviceState,
     GpuDriverInfo, GpuError, GpuEvent, GpuEventInfo, GpuEventState, GpuExternalHostBuffer,
-    GpuLeaseMode, GpuMemoryAccess, GpuMemoryInfo, GpuMemoryOwnership, GpuMemoryPlacement,
-    GpuObservation, GpuResourceFence, GpuResourceId, GpuResourceKind, GpuResourceLease, GpuRuntime,
-    GpuRuntimeStats, GpuStream, GpuStreamInfo, GpuStreamKind, GpuStreamState, GpuStreamingBinding,
-    GpuSyncReport, GpuTransfer, GpuTransferDirection, GpuTransferEndpoint, GpuTransferReport,
-    GpuTransferRequest, DEFAULT_GPU_BUFFER_ALIGNMENT, GPU_RUNTIME_CONTRACT_VERSION,
+    GpuHostStageReport, GpuLeaseMode, GpuMemoryAccess, GpuMemoryInfo, GpuMemoryOwnership,
+    GpuMemoryPlacement, GpuObservation, GpuResourceFence, GpuResourceId, GpuResourceKind,
+    GpuResourceLease, GpuRuntime, GpuRuntimeStats, GpuStream, GpuStreamInfo, GpuStreamKind,
+    GpuStreamState, GpuStreamingBinding, GpuSyncReport, GpuTransfer, GpuTransferDirection,
+    GpuTransferEndpoint, GpuTransferReport, GpuTransferRequest, DEFAULT_GPU_BUFFER_ALIGNMENT,
+    GPU_RUNTIME_CONTRACT_VERSION,
 };
 pub use graph::{Graph, NodeInfo, Plan, DEFAULT_GRAPH_CAPACITY};
 pub use memory::{Memory, SeqState, State};

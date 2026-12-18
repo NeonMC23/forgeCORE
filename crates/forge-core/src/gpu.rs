@@ -21,11 +21,13 @@ use std::ops::{Deref, DerefMut};
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use forge_staging::gpu_driver as raw;
 
 use crate::streaming::StreamingResourceKind;
 
+pub mod async_exec;
 pub mod backend;
 pub mod expert;
 pub mod paged_kv;
@@ -58,6 +60,7 @@ pub enum GpuError {
     CancellationUnsupported(String),
     AlreadyReleased(String),
     InvalidState(String),
+    Io(String),
     Shutdown,
 }
 
@@ -83,6 +86,7 @@ impl GpuError {
             Self::CancellationUnsupported(_) => raw::FGPU_CANCELLATION_UNSUPPORTED,
             Self::AlreadyReleased(_) => raw::FGPU_ALREADY_RELEASED,
             Self::InvalidState(_) => raw::FGPU_INVALID_STATE,
+            Self::Io(_) => raw::FGPU_INTERNAL,
             Self::Shutdown => raw::FGPU_INVALID_STATE,
         }
     }
@@ -106,7 +110,8 @@ impl GpuError {
             | Self::NotReady(m)
             | Self::CancellationUnsupported(m)
             | Self::AlreadyReleased(m)
-            | Self::InvalidState(m) => Some(m),
+            | Self::InvalidState(m)
+            | Self::Io(m) => Some(m),
             Self::Shutdown => None,
         }
     }
@@ -145,6 +150,7 @@ impl GpuError {
             Self::CancellationUnsupported(_) => "cancellation unsupported",
             Self::AlreadyReleased(_) => "already released",
             Self::InvalidState(_) => "invalid state",
+            Self::Io(_) => "I/O error",
             Self::Shutdown => "shutdown",
         }
     }
@@ -843,6 +849,22 @@ pub struct GpuSyncReport {
     pub wait_ns: u64,
 }
 
+/// Result of staging bytes from a file (SSD/host storage) into an R12.0 host
+/// buffer (pageable or pinned). The transfer is host-side; use
+/// `submit_transfer` afterwards for asynchronous H2D into device memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuHostStageReport {
+    pub buffer_id: GpuResourceId,
+    pub generation: u64,
+    pub buffer_offset: u64,
+    pub file_offset: u64,
+    pub byte_length: u64,
+    pub bytes_written: u64,
+    pub chunks: u64,
+    pub pinned: bool,
+    pub duration_ns: u64,
+}
+
 /// Completed or in-flight transfer report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuTransferReport {
@@ -1502,18 +1524,7 @@ impl GpuRuntime {
 
     /// Create an event object bound to an initialized device.
     pub fn create_event(&self, device: GpuDeviceId) -> Result<GpuEvent, GpuError> {
-        let event_id = self.inner.with_handle(|handle| {
-            let mut event_id = 0u64;
-            // SAFETY: out pointer is valid.
-            let code = unsafe { raw::fgpu_event_create(handle, device.index(), &mut event_id) };
-            (code, event_id)
-        })?;
-        Ok(GpuEvent {
-            inner: Arc::clone(&self.inner),
-            id: event_id,
-            device,
-            active: true,
-        })
+        GpuEvent::create_for_inner(Arc::clone(&self.inner), device)
     }
 
     /// Bind a runtime buffer to a streaming resource category through the
@@ -1605,6 +1616,100 @@ impl GpuRuntime {
             inner: Arc::clone(&self.inner),
             operation_id,
             initial_report: report,
+        })
+    }
+}
+
+impl GpuRuntime {
+    /// Stage bytes from a file into a runtime host buffer (pageable or pinned).
+    ///
+    /// This models the SSD/host-storage to RAM step of a multi-tier load. It
+    /// reads in bounded chunks with positional reads (no file-offset mutation)
+    /// and writes through the runtime host-buffer API, so `host_write_bytes`
+    /// accounting remains truthful. An I/O error (including unexpected EOF)
+    /// returns `GpuError::Io`; chunks already written before the error remain in
+    /// the buffer and are documented as a partial stage.
+    pub fn stage_host_from_file(
+        &self,
+        buffer: &GpuBuffer,
+        buffer_offset: u64,
+        file: &std::fs::File,
+        file_offset: u64,
+        byte_length: u64,
+    ) -> Result<GpuHostStageReport, GpuError> {
+        if !Arc::ptr_eq(&self.inner, &buffer.inner) {
+            return Err(GpuError::InvalidArgument(
+                "host staging buffer belongs to a different GPU runtime".to_string(),
+            ));
+        }
+        buffer.ensure_active()?;
+        if byte_length == 0 {
+            return Err(GpuError::InvalidArgument(
+                "host staging byte length must be nonzero".to_string(),
+            ));
+        }
+        let info = buffer.info()?;
+        if !info.host_accessible {
+            return Err(GpuError::NotHostAccessible(
+                "host staging requires a pageable or pinned host buffer".to_string(),
+            ));
+        }
+        if buffer_offset > info.byte_length || byte_length > info.byte_length - buffer_offset {
+            return Err(GpuError::InvalidArgument(
+                "host staging range is out of bounds".to_string(),
+            ));
+        }
+        let pinned = info.placement == GpuMemoryPlacement::HostPinned;
+        let started = Instant::now();
+        let chunk_size = 1024 * 1024usize;
+        let mut chunk = vec![0u8; chunk_size];
+        let mut written = 0u64;
+        let mut chunks = 0u64;
+        while written < byte_length {
+            let want = std::cmp::min(chunk_size as u64, byte_length - written) as usize;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileExt;
+                let mut filled = 0usize;
+                while filled < want {
+                    let count = file
+                        .read_at(
+                            &mut chunk[filled..want],
+                            file_offset + written + filled as u64,
+                        )
+                        .map_err(|error| {
+                            GpuError::Io(format!("stage_host_from_file read failed: {error}"))
+                        })?;
+                    if count == 0 {
+                        return Err(GpuError::Io(format!(
+                            "stage_host_from_file unexpected EOF at byte {}",
+                            written + filled as u64
+                        )));
+                    }
+                    filled += count;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = want;
+                return Err(GpuError::Unsupported(
+                    "stage_host_from_file requires a Unix file descriptor".to_string(),
+                ));
+            }
+            buffer.write_host(buffer_offset + written, &chunk[..want])?;
+            written += want as u64;
+            chunks += 1;
+        }
+        Ok(GpuHostStageReport {
+            buffer_id: info.resource_id,
+            generation: info.generation,
+            buffer_offset,
+            file_offset,
+            byte_length,
+            bytes_written: written,
+            chunks,
+            pinned,
+            duration_ns: started.elapsed().as_nanos() as u64,
         })
     }
 }
@@ -2203,6 +2308,50 @@ impl fmt::Debug for GpuEvent {
 }
 
 impl GpuEvent {
+    pub(crate) fn create_for_inner(
+        inner: Arc<RuntimeInner>,
+        device: GpuDeviceId,
+    ) -> Result<Self, GpuError> {
+        let event_id = inner.with_handle(|handle| {
+            let mut event_id = 0u64;
+            // SAFETY: out pointer is valid.
+            let code = unsafe { raw::fgpu_event_create(handle, device.index(), &mut event_id) };
+            (code, event_id)
+        })?;
+        Ok(Self {
+            inner,
+            id: event_id,
+            device,
+            active: true,
+        })
+    }
+
+    pub(crate) fn native_handle(&self) -> Result<u64, GpuError> {
+        self.ensure_active()?;
+        let handle = self.inner.with_handle(|handle| {
+            let mut event_handle = 0u64;
+            // SAFETY: out pointer is valid; native validates event state/device.
+            let code = unsafe { raw::fgpu_event_handle(handle, self.id, &mut event_handle) };
+            (code, event_handle)
+        })?;
+        Ok(handle)
+    }
+
+    pub(crate) fn belongs_to(&self, inner: &Arc<RuntimeInner>) -> bool {
+        Arc::ptr_eq(&self.inner, inner)
+    }
+
+    /// Mark this event as recorded on an external CUDA stream (ggml backend
+    /// stream or llama context stream) after the native record proc succeeded.
+    pub(crate) fn mark_recorded_externally(&self) -> Result<(), GpuError> {
+        self.ensure_active()?;
+        self.inner.with_handle(|handle| {
+            // SAFETY: native validates event state and CUDA handle presence.
+            let code = unsafe { raw::fgpu_event_mark_externally_recorded(handle, self.id) };
+            (code, ())
+        })
+    }
+
     /// Runtime-minted event identifier.
     pub fn id(&self) -> u64 {
         self.id
@@ -2276,6 +2425,28 @@ impl GpuEvent {
             let code = unsafe { raw::fgpu_event_synchronize(handle, self.id, &mut wait_ns) };
             (code, wait_ns)
         })
+    }
+
+    /// Poll until this event completes or `timeout` elapses. Returns
+    /// `GpuError::NotReady` on timeout while leaving the event pending.
+    pub fn wait_timeout(&self, timeout: Duration) -> Result<(), GpuError> {
+        self.ensure_active()?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.query()? {
+                GpuEventState::Complete => return Ok(()),
+                GpuEventState::NeverRecorded => {
+                    return Err(GpuError::InvalidState(
+                        "event has not been recorded".to_string(),
+                    ))
+                }
+                GpuEventState::Pending => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(GpuError::NotReady("event wait timed out".to_string()));
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
     }
 
     /// Measured elapsed milliseconds between this (earlier) event and `end`.
@@ -2358,6 +2529,14 @@ impl fmt::Debug for GpuResourceFence {
 }
 
 impl GpuResourceFence {
+    pub(crate) fn from_event(event: GpuEvent) -> Self {
+        Self { event }
+    }
+
+    pub(crate) fn event(&self) -> &GpuEvent {
+        &self.event
+    }
+
     /// Event identifier backing this fence.
     pub fn event_id(&self) -> u64 {
         self.event.id()
@@ -2381,6 +2560,11 @@ impl GpuResourceFence {
     /// Block until the fence completes; returns wait time in nanoseconds.
     pub fn wait(&self) -> Result<u64, GpuError> {
         self.event.synchronize()
+    }
+
+    /// Poll until the fence completes or `timeout` elapses.
+    pub fn wait_timeout(&self, timeout: Duration) -> Result<(), GpuError> {
+        self.event.wait_timeout(timeout)
     }
 
     /// Measured elapsed milliseconds between an earlier fence and this fence.
@@ -2452,6 +2636,21 @@ impl GpuTransfer {
             (code, report)
         })?;
         GpuTransferReport::from_raw(report)
+    }
+
+    /// Poll until the transfer completes or `timeout` elapses. Returns
+    /// `GpuError::NotReady` on timeout while leaving the operation pending.
+    pub fn wait_timeout(&self, timeout: Duration) -> Result<GpuTransferReport, GpuError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(report) = self.query()? {
+                return Ok(report);
+            }
+            if Instant::now() >= deadline {
+                return Err(GpuError::NotReady("transfer wait timed out".to_string()));
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
     }
 
     /// Request cancellation. In-flight cancellation is explicitly unsupported

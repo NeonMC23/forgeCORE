@@ -287,6 +287,8 @@ FGPU_API int32_t fgpu_buffer_register_device_view(uint64_t runtime,
         uint64_t owner_id, uint64_t owner_generation, uint64_t offset, uint64_t bytes,
         uint32_t access, uint64_t * out_id, uint64_t * out_generation);
 FGPU_API int32_t fgpu_buffer_get_info(uint64_t runtime, uint64_t id, uint64_t generation, fgpu_buffer_info * out);
+FGPU_API int32_t fgpu_buffer_host_ptr(uint64_t runtime, uint64_t id, uint64_t generation,
+        uint64_t * out_ptr, uint64_t * out_bytes);
 // Returns the effective non-owning device pointer/size for a live device-local
 // buffer or device view. This is an internal FFI for native engines (for
 // example wrapping the allocation in a ggml CUDA buffer); safe Rust handles do
@@ -316,6 +318,8 @@ FGPU_API int32_t fgpu_event_synchronize(uint64_t runtime, uint64_t event, uint64
 FGPU_API int32_t fgpu_event_elapsed_ms(uint64_t runtime, uint64_t start, uint64_t end, double * out_ms);
 FGPU_API int32_t fgpu_event_get_info(uint64_t runtime, uint64_t event, fgpu_event_info * out);
 FGPU_API int32_t fgpu_event_destroy(uint64_t runtime, uint64_t event);
+FGPU_API int32_t fgpu_event_handle(uint64_t runtime, uint64_t event, uint64_t * out_handle);
+FGPU_API int32_t fgpu_event_mark_externally_recorded(uint64_t runtime, uint64_t event);
 
 FGPU_API int32_t fgpu_transfer_submit(uint64_t runtime,
         uint64_t source_id, uint64_t source_generation, uint64_t source_offset,

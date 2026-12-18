@@ -8,6 +8,7 @@
 //! staging copy or CPU fallback is used on the validated path.
 
 use crate::dtype::DType;
+use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuAsyncTensor};
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
 };
@@ -1154,6 +1155,147 @@ impl GpuExpertStreaming {
         drop(read_leases);
         drop(operation);
         Ok(output)
+    }
+
+    /// Asynchronous variant of [`Self::mul_mat_id_selected`]. The returned
+    /// handle owns the output tensor, selected-expert operation/read leases and
+    /// retained inputs until its completion fence is observed; no global
+    /// backend synchronization is performed.
+    pub fn mul_mat_id_selected_async(
+        &mut self,
+        tensor_name: &str,
+        activation: &Tensor,
+        ids: &[i32],
+        n_expert_used: usize,
+    ) -> Result<GpuAsyncTensor, GpuError> {
+        self.session.ensure_session_open()?;
+        let (spec, bound) = self.store.bound_table_inputs(tensor_name)?;
+        if !activation.belongs_to_backend(self.session.backend()) {
+            return Err(GpuError::InvalidArgument(
+                "activation tensor belongs to a different ggml backend than the expert session"
+                    .to_string(),
+            ));
+        }
+        if activation.dtype() != DType::F32 || !activation.is_contiguous() {
+            return Err(GpuError::Unsupported(
+                "MUL_MAT_ID activation must be contiguous F32".to_string(),
+            ));
+        }
+        let activation_shape = activation.shape();
+        let n_tokens = match activation_shape {
+            [k] if *k == spec.shape[0] => 1usize,
+            [k, 1, n_tokens] if *k == spec.shape[0] && *n_tokens > 0 => *n_tokens,
+            _ => {
+                return Err(GpuError::Unsupported(format!(
+                    "MUL_MAT_ID activation shape {:?} is unsupported; expected [{}, 1, n_tokens] (or [{}] for one token)",
+                    activation_shape, spec.shape[0], spec.shape[0]
+                )))
+            }
+        };
+        if n_expert_used == 0 || n_expert_used > spec.n_expert as usize {
+            return Err(GpuError::InvalidArgument(format!(
+                "n_expert_used {n_expert_used} is outside 1..={}",
+                spec.n_expert
+            )));
+        }
+        let expected_ids = n_expert_used
+            .checked_mul(n_tokens)
+            .ok_or_else(|| GpuError::InvalidArgument("ids count overflow".to_string()))?;
+        if ids.len() != expected_ids {
+            return Err(GpuError::InvalidArgument(format!(
+                "ids has {} entries but n_expert_used*n_tokens is {expected_ids}",
+                ids.len()
+            )));
+        }
+        let mut selected = BTreeMap::new();
+        for token in 0..n_tokens {
+            let mut token_experts = std::collections::BTreeSet::new();
+            for used in 0..n_expert_used {
+                let id = ids[token * n_expert_used + used];
+                if id < 0 || id as u32 >= spec.n_expert {
+                    return Err(GpuError::InvalidArgument(format!(
+                        "selected expert id {id} is outside 0..{}",
+                        spec.n_expert
+                    )));
+                }
+                if !token_experts.insert(id) {
+                    return Err(GpuError::InvalidArgument(format!(
+                        "MUL_MAT_ID selected expert {id} appears more than once for token {token}"
+                    )));
+                }
+            }
+        }
+        for &id in ids {
+            let expert = id as u32;
+            let Some((reference, _, _)) = bound.get(&expert) else {
+                return Err(GpuError::InvalidState(format!(
+                    "selected expert {expert} is not bound for tensor {tensor_name:?}"
+                )));
+            };
+            selected.insert(expert, *reference);
+        }
+        let selected_refs: Vec<NativeStreamingResourceRef> = selected.into_values().collect();
+        let operation_lease = self.store.acquire_operation_lease(&selected_refs)?;
+        let mut read_leases = Vec::with_capacity(selected_refs.len());
+        for reference in &selected_refs {
+            if let Ok(lease) = self
+                .store
+                .acquire_read_lease(reference.resource_id, reference.resource_generation)
+            {
+                read_leases.push(lease);
+            } else {
+                return Err(GpuError::Internal(
+                    "failed to acquire read lease for selected expert".to_string(),
+                ));
+            }
+        }
+        let binding_generation = self.store.state().binding_generation;
+        let needs_build = self
+            .cached_tensors
+            .get(tensor_name)
+            .is_none_or(|cached| cached.binding_generation != binding_generation);
+        if needs_build {
+            let tensor = self.build_bound_tensor(tensor_name, &spec, &bound)?;
+            self.cached_tensors.insert(
+                tensor_name.to_string(),
+                CachedExpertTensor {
+                    binding_generation,
+                    tensor,
+                },
+            );
+            self.cached_tensors.retain(|name, cached| {
+                name == tensor_name || cached.binding_generation == binding_generation
+            });
+        }
+        let weights = &self
+            .cached_tensors
+            .get(tensor_name)
+            .ok_or_else(|| GpuError::Internal("cached expert tensor missing".to_string()))?
+            .tensor;
+        let ids_tensor = Tensor::from_i32(self.session.backend(), &[n_expert_used, n_tokens], ids)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let output = match crate::runtime::mul_mat_id_async(weights, activation, &ids_tensor) {
+            Ok(output) => output,
+            Err(error) => return Err(GpuError::Internal(error.to_string())),
+        };
+        let fence = record_completion_or_drain(&self.session)?;
+        for reference in &selected_refs {
+            if let Err(error) = self
+                .store
+                .record_consumption(reference.resource_id, reference.resource_generation)
+            {
+                let _ = fence.wait();
+                return Err(error);
+            }
+        }
+        let retained = vec![
+            activation.clone_handle(),
+            ids_tensor.clone_handle(),
+            weights.clone_handle(),
+            output.clone_handle(),
+        ];
+        let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained);
+        Ok(GpuAsyncTensor::new(output, operation))
     }
 
     /// Release one expert slice. Active registry entry/binding is removed

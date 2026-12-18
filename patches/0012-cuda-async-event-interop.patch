@@ -1,0 +1,150 @@
+diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
+--- a/ggml/include/ggml-cuda.h
++++ b/ggml/include/ggml-cuda.h
+@@ -110,6 +110,17 @@
+         struct ggml_tensor * out,
+         const struct ggml_cuda_paged_kv_desc * desc);
+ 
++// R13 asynchronous stream/event interop. `event_handle` is a CUevent handle
++// created on the same CUDA primary context as the backend. The procs record
++// that event on the backend's current compute stream or make that stream wait
++// for the event without a global device/backend synchronization. Return 0 on
++// success; -1 for invalid arguments/backend; -2 for a CUDA runtime error.
++// Also exposed through the CUDA backend registry proc table under
++// "ggml_backend_cuda_record_event" and
++// "ggml_backend_cuda_stream_wait_event".
++GGML_BACKEND_API int32_t ggml_backend_cuda_record_event(ggml_backend_t backend, uint64_t event_handle);
++GGML_BACKEND_API int32_t ggml_backend_cuda_stream_wait_event(ggml_backend_t backend, uint64_t event_handle);
++
+ // conduct allreduce operation between devices
+ GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
+ 
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -6306,6 +6306,28 @@
+     return ggml_cuda_paged_kv_attn_impl(ctx, q, positions, seq_ids, out, desc);
+ }
+ 
++int32_t ggml_backend_cuda_record_event(ggml_backend_t backend, uint64_t event_handle) {
++    if (backend == nullptr || !ggml_backend_is_cuda(backend) || event_handle == 0) {
++        return -1;
++    }
++    auto * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
++    ggml_cuda_set_device(cuda_ctx->device);
++    const cudaError_t err = cudaEventRecord(
++            (cudaEvent_t) (uintptr_t) event_handle, cuda_ctx->stream());
++    return err == cudaSuccess ? 0 : -2;
++}
++
++int32_t ggml_backend_cuda_stream_wait_event(ggml_backend_t backend, uint64_t event_handle) {
++    if (backend == nullptr || !ggml_backend_is_cuda(backend) || event_handle == 0) {
++        return -1;
++    }
++    auto * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
++    ggml_cuda_set_device(cuda_ctx->device);
++    const cudaError_t err = cudaStreamWaitEvent(
++            cuda_ctx->stream(), (cudaEvent_t) (uintptr_t) event_handle, 0);
++    return err == cudaSuccess ? 0 : -2;
++}
++
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+@@ -6344,6 +6366,12 @@
+     if (strcmp(name, "ggml_backend_cuda_paged_kv_attn") == 0) {
+         return (void *)ggml_backend_cuda_paged_kv_attn;
+     }
++    if (strcmp(name, "ggml_backend_cuda_record_event") == 0) {
++        return (void *)ggml_backend_cuda_record_event;
++    }
++    if (strcmp(name, "ggml_backend_cuda_stream_wait_event") == 0) {
++        return (void *)ggml_backend_cuda_stream_wait_event;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_cuda_get_features;
+     }
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1815,6 +1815,15 @@
+     // and is not necessary to call it explicitly in most cases
+     LLAMA_API void llama_synchronize(struct llama_context * ctx);
+ 
++    // R13 CUDA stream/event interop for single-CUDA-backend contexts. The
++    // event handle is a CUevent created on the same primary context as the
++    // model's CUDA backend. Recording captures queued native compute without
++    // synchronizing; stream_wait makes subsequent native compute wait for the
++    // event. Return 0 on success, -1 invalid argument, -2 unsupported/absent
++    // CUDA backend or proc, -3 multiple CUDA backends, -4 backend error.
++    LLAMA_API int32_t llama_context_cuda_record_event(struct llama_context * ctx, uint64_t event_handle);
++    LLAMA_API int32_t llama_context_cuda_stream_wait_event(struct llama_context * ctx, uint64_t event_handle);
++
+     // Token logits obtained from the last call to llama_decode()
+     // The logits for which llama_batch.logits[i] != 0 are stored contiguously
+     // in the order they have appeared in the batch.
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -5279,6 +5279,61 @@
+     ctx->set_warmup(warmup);
+ }
+ 
++namespace {
++using llama_cuda_event_proc_t = int32_t (*)(ggml_backend_t, uint64_t);
++
++int32_t llama_context_cuda_event_apply(
++        llama_context * ctx, uint64_t event_handle, const char * proc_name) {
++    if (ctx == nullptr || event_handle == 0 || proc_name == nullptr) {
++        return -1;
++    }
++    ggml_backend_sched_t sched = ctx->get_sched();
++    if (sched == nullptr) {
++        return -2;
++    }
++    const int n_backends = ggml_backend_sched_get_n_backends(sched);
++    ggml_backend_t cuda_backend = nullptr;
++    llama_cuda_event_proc_t proc = nullptr;
++    int cuda_count = 0;
++    for (int i = 0; i < n_backends; ++i) {
++        ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
++        if (backend == nullptr) {
++            continue;
++        }
++        ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++        if (dev == nullptr) {
++            continue;
++        }
++        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++        if (reg == nullptr) {
++            continue;
++        }
++        void * raw = ggml_backend_reg_get_proc_address(reg, proc_name);
++        if (raw == nullptr) {
++            continue;
++        }
++        cuda_count++;
++        if (cuda_count > 1) {
++            return -3;
++        }
++        cuda_backend = backend;
++        proc = reinterpret_cast<llama_cuda_event_proc_t>(raw);
++    }
++    if (cuda_backend == nullptr || proc == nullptr) {
++        return -2;
++    }
++    return proc(cuda_backend, event_handle) == 0 ? 0 : -4;
++}
++} // namespace
++
++int32_t llama_context_cuda_record_event(llama_context * ctx, uint64_t event_handle) {
++    return llama_context_cuda_event_apply(ctx, event_handle, "ggml_backend_cuda_record_event");
++}
++
++int32_t llama_context_cuda_stream_wait_event(llama_context * ctx, uint64_t event_handle) {
++    return llama_context_cuda_event_apply(ctx, event_handle, "ggml_backend_cuda_stream_wait_event");
++}
++
+ void llama_synchronize(llama_context * ctx) {
+     ctx->synchronize();
+ }

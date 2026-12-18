@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use crate::batch::SeqId;
 use crate::dtype::DType;
+use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuAsyncTensor};
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState, GpuGgmlResourceContract, GpuGgmlSession,
     GpuGgmlSynchronization,
@@ -1662,6 +1663,357 @@ impl GpuPagedKv {
         self.pending_tensors.push(positions_tensor);
         self.pending_tensors.push(seq_tensor);
         Ok(out)
+    }
+
+    /// Asynchronous variant of [`Self::store_layer`]. The returned operation
+    /// owns the completion fence, exclusive write leases on the touched blocks,
+    /// operation leases and retained K/V/metadata tensors until completion is
+    /// observed; no global backend synchronization is performed.
+    pub fn store_layer_async(
+        &mut self,
+        sequence: SeqId,
+        layer: u32,
+        positions: &[i32],
+        k: &Tensor,
+        v: &Tensor,
+    ) -> Result<GpuAsyncOperation, GpuError> {
+        self.session.ensure_session_open()?;
+        if layer >= self.store.layout.n_layer {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV layer {layer} is outside 0..{}",
+                self.store.layout.n_layer
+            )));
+        }
+        if positions.is_empty() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV store requires at least one position".to_string(),
+            ));
+        }
+        let n_tokens = positions.len();
+        if !k.belongs_to_backend(self.session.backend())
+            || !v.belongs_to_backend(self.session.backend())
+        {
+            return Err(GpuError::InvalidArgument(
+                "paged KV K/V tensors belong to a different ggml backend than the session"
+                    .to_string(),
+            ));
+        }
+        if dtype_bytes(k.dtype()).is_none() || dtype_bytes(v.dtype()).is_none() {
+            return Err(GpuError::Unsupported(
+                "paged KV store K/V tensors must be F32, F16 or BF16".to_string(),
+            ));
+        }
+        if !k.is_contiguous() || !v.is_contiguous() {
+            return Err(GpuError::Unsupported(
+                "paged KV store K/V tensors must be contiguous".to_string(),
+            ));
+        }
+        let expected_k = [
+            self.store.layout.head_dim_k as usize,
+            self.store.layout.n_head_kv as usize,
+            n_tokens,
+        ];
+        let expected_v = [
+            self.store.layout.head_dim_v as usize,
+            self.store.layout.n_head_kv as usize,
+            n_tokens,
+        ];
+        if !shape_matches(k.shape(), expected_k) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV K tensor shape {:?} does not match expected {:?}",
+                k.shape(),
+                expected_k
+            )));
+        }
+        if !shape_matches(v.shape(), expected_v) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV V tensor shape {:?} does not match expected {:?}",
+                v.shape(),
+                expected_v
+            )));
+        }
+        let block_ids = self.validate_append_blocks(sequence, positions)?;
+        let mut touched: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        for &block_id in &block_ids {
+            let meta = self
+                .store
+                .block_by_id(block_id)
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            touched.insert(block_id, (meta.resource_id, meta.resource_generation));
+        }
+        let refs: Vec<NativeStreamingResourceRef> = touched
+            .values()
+            .map(|&(resource_id, generation)| {
+                NativeStreamingResourceRef::new(resource_id, generation)
+            })
+            .collect();
+        let operation_lease = self
+            .store
+            .registry
+            .begin_operation(&refs)
+            .map_err(map_streaming_error)?;
+        let mut write_leases: Vec<NativeStreamingLease> = Vec::with_capacity(refs.len());
+        for reference in &refs {
+            match self.store.registry.acquire_lease(
+                reference.resource_id,
+                reference.resource_generation,
+                NativeStreamingLeaseMode::ExclusiveWrite,
+            ) {
+                Ok(lease) => write_leases.push(lease),
+                Err(error) => return Err(map_streaming_error(error)),
+            }
+        }
+        let meta = self.store.build_cuda_meta(layer, false, 0.0, 0.0, 0.0)?;
+        let seq_ids = vec![sequence as i32; n_tokens];
+        let backend = self.session.backend();
+        let positions_tensor = Tensor::from_i32(backend, &[n_tokens], positions)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let seq_tensor = Tensor::from_i32(backend, &[n_tokens], &seq_ids)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let out = Tensor::empty(backend, DType::F32, &[1])
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let bytes = unsafe {
+            (self.procs.store)(
+                self.session.backend().raw(),
+                k.raw(),
+                v.raw(),
+                positions_tensor.raw(),
+                seq_tensor.raw(),
+                out.raw(),
+                &meta.desc,
+            )
+        };
+        if bytes == 0 {
+            return Err(GpuError::Internal(
+                "native CUDA paged KV store rejected the operation".to_string(),
+            ));
+        }
+        let fence = record_completion_or_drain(&self.session)?;
+        self.store.metadata_transfer_bytes.set(
+            self.store
+                .metadata_transfer_bytes
+                .get()
+                .saturating_add(bytes),
+        );
+        self.last_metadata_transfer_bytes = bytes;
+        for &pos in positions {
+            let state = self.store.sequence_state(sequence)?;
+            let logical = pos as u32 / self.store.layout.block_tokens;
+            let block_id = state.block_ids[logical as usize];
+            let block = self
+                .store
+                .block_by_id(block_id)
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            if let Err(error) =
+                self.store
+                    .registry
+                    .record_io(block.resource_id, block.resource_generation, 0, 1)
+            {
+                let _ = fence.wait();
+                return Err(map_streaming_error(error));
+            }
+        }
+        let retained = vec![
+            k.clone_handle(),
+            v.clone_handle(),
+            positions_tensor.clone_handle(),
+            seq_tensor.clone_handle(),
+            out.clone_handle(),
+        ];
+        Ok(GpuAsyncOperation::new(
+            fence,
+            vec![operation_lease],
+            write_leases,
+            retained,
+        ))
+    }
+
+    /// Asynchronous variant of [`Self::attn_layer`]. The returned tensor handle
+    /// owns the completion fence, shared read leases on the active blocks,
+    /// operation leases and retained Q/metadata/output tensors until completion
+    /// is observed; no global backend synchronization is performed.
+    pub fn attn_layer_async(
+        &mut self,
+        layer: u32,
+        q: &Tensor,
+        positions: &[i32],
+        seq_ids: &[i32],
+        causal: bool,
+        scale: f32,
+    ) -> Result<GpuAsyncTensor, GpuError> {
+        self.session.ensure_session_open()?;
+        if layer >= self.store.layout.n_layer {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV layer {layer} is outside 0..{}",
+                self.store.layout.n_layer
+            )));
+        }
+        if positions.is_empty() || positions.len() != seq_ids.len() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV attention requires matching non-empty positions and seq_ids".to_string(),
+            ));
+        }
+        let n_tokens = positions.len();
+        if !q.belongs_to_backend(self.session.backend()) {
+            return Err(GpuError::InvalidArgument(
+                "paged KV Q tensor belongs to a different ggml backend than the session"
+                    .to_string(),
+            ));
+        }
+        if dtype_bytes(q.dtype()).is_none() || !q.is_contiguous() {
+            return Err(GpuError::Unsupported(
+                "paged KV attention Q tensor must be contiguous F32/F16/BF16".to_string(),
+            ));
+        }
+        let expected_q = [
+            self.store.layout.head_dim_k as usize,
+            self.store.layout.n_head as usize,
+            n_tokens,
+        ];
+        if !shape_matches(q.shape(), expected_q) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV Q tensor shape {:?} does not match expected {:?}",
+                q.shape(),
+                expected_q
+            )));
+        }
+        if !scale.is_finite() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV attention scale must be finite".to_string(),
+            ));
+        }
+        for (index, &seq) in seq_ids.iter().enumerate() {
+            if seq < 0 {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV attention seq_id at token {index} is negative"
+                )));
+            }
+            let _ = self.store.sequence_state(seq as u32)?;
+            if positions[index] < 0 {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV attention position at token {index} is negative"
+                )));
+            }
+        }
+        // Collect the unique active blocks for this attention operation.
+        let mut touched: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        for token in 0..n_tokens {
+            let seq = seq_ids[token] as u32;
+            let pos = positions[token] as u32;
+            let state = self.store.sequence_state(seq)?;
+            let active = state.committed_tokens;
+            for pk in 0..active {
+                if causal && pk > pos {
+                    continue;
+                }
+                let logical = pk / self.store.layout.block_tokens;
+                if logical as usize >= state.block_ids.len() {
+                    continue;
+                }
+                let block_id = state.block_ids[logical as usize];
+                let block = self.store.block_by_id(block_id).ok_or_else(|| {
+                    GpuError::Internal("paged KV block metadata missing".to_string())
+                })?;
+                touched.insert(block_id, (block.resource_id, block.resource_generation));
+            }
+        }
+        let refs: Vec<NativeStreamingResourceRef> = touched
+            .values()
+            .map(|&(resource_id, generation)| {
+                NativeStreamingResourceRef::new(resource_id, generation)
+            })
+            .collect();
+        let operation_lease = self
+            .store
+            .registry
+            .begin_operation(&refs)
+            .map_err(map_streaming_error)?;
+        let mut read_leases: Vec<NativeStreamingLease> = Vec::with_capacity(refs.len());
+        for reference in &refs {
+            match self.store.registry.acquire_lease(
+                reference.resource_id,
+                reference.resource_generation,
+                NativeStreamingLeaseMode::SharedRead,
+            ) {
+                Ok(lease) => read_leases.push(lease),
+                Err(error) => return Err(map_streaming_error(error)),
+            }
+        }
+        let meta = self.store.build_cuda_meta(layer, causal, scale, 0.0, 0.0)?;
+        let backend = self.session.backend();
+        let positions_tensor = Tensor::from_i32(backend, &[n_tokens], positions)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let seq_tensor = Tensor::from_i32(backend, &[n_tokens], seq_ids)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let out_shape = [
+            (self.store.layout.n_head as usize)
+                .checked_mul(self.store.layout.head_dim_v as usize)
+                .ok_or_else(|| {
+                    GpuError::InvalidArgument("paged KV output shape overflow".to_string())
+                })?,
+            n_tokens,
+        ];
+        let out = Tensor::empty(backend, DType::F32, &out_shape)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let bytes = unsafe {
+            (self.procs.attn)(
+                self.session.backend().raw(),
+                q.raw(),
+                positions_tensor.raw(),
+                seq_tensor.raw(),
+                out.raw(),
+                &meta.desc,
+            )
+        };
+        if bytes == 0 {
+            return Err(GpuError::Internal(
+                "native CUDA paged KV attention rejected the operation".to_string(),
+            ));
+        }
+        let fence = record_completion_or_drain(&self.session)?;
+        self.store.metadata_transfer_bytes.set(
+            self.store
+                .metadata_transfer_bytes
+                .get()
+                .saturating_add(bytes),
+        );
+        self.last_metadata_transfer_bytes = bytes;
+        for token in 0..n_tokens {
+            let seq = seq_ids[token] as u32;
+            let pos = positions[token] as u32;
+            let state = self.store.sequence_state(seq)?;
+            let active = state.committed_tokens;
+            for pk in 0..active {
+                if causal && pk > pos {
+                    continue;
+                }
+                let logical = pk / self.store.layout.block_tokens;
+                if logical as usize >= state.block_ids.len() {
+                    continue;
+                }
+                let block_id = state.block_ids[logical as usize];
+                let block = self.store.block_by_id(block_id).ok_or_else(|| {
+                    GpuError::Internal("paged KV block metadata missing".to_string())
+                })?;
+                if let Err(error) = self.store.registry.record_io(
+                    block.resource_id,
+                    block.resource_generation,
+                    self.store.layout.n_head as u64,
+                    0,
+                ) {
+                    let _ = fence.wait();
+                    return Err(map_streaming_error(error));
+                }
+            }
+        }
+        let retained = vec![
+            q.clone_handle(),
+            positions_tensor.clone_handle(),
+            seq_tensor.clone_handle(),
+            out.clone_handle(),
+        ];
+        let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained);
+        Ok(GpuAsyncTensor::new(out, operation))
     }
 
     pub fn state(&self) -> Result<GpuPagedKvState, GpuError> {

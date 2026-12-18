@@ -16,6 +16,7 @@
 //! through each owner's API are required until a future native patch adds an
 //! explicit import contract.
 
+use std::ffi::{c_void, CString};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,7 +24,10 @@ use std::time::Instant;
 use crate::backend::Backend;
 use crate::device::{self, DeviceInfo, DeviceType};
 use crate::dtype::DType;
-use crate::gpu::{GpuBackend, GpuBuffer, GpuDeviceId, GpuError, GpuRuntime, RuntimeInner};
+use crate::gpu::{
+    GpuBackend, GpuBuffer, GpuDeviceId, GpuError, GpuEvent, GpuResourceFence, GpuRuntime,
+    RuntimeInner,
+};
 use crate::tensor::Tensor;
 
 /// Device identity rule used to pair a R12.0 device with a ggml registry device.
@@ -83,6 +87,10 @@ pub struct GpuGgmlResourceContract {
     pub shared_stream: bool,
     /// Whether R12.0 events/fences and ggml events are interchangeable.
     pub shared_event_or_fence: bool,
+    /// Whether the native CUDA backend exposes explicit event record/wait
+    /// procs so R12.0 events can order the ggml compute stream (R13 patch
+    /// 0012). Streams remain independent; ordering is explicit, not shared.
+    pub explicit_cuda_event_interop: bool,
     /// Whether a buffer allocated by one owner is usable by the other without
     /// an explicit copy through owner APIs.
     pub cross_runtime_buffer_sharing: bool,
@@ -117,6 +125,7 @@ impl GpuGgmlResourceContract {
             external_host_pointer_import: cuda_host_pointer_import,
             shared_stream: false,
             shared_event_or_fence: false,
+            explicit_cuda_event_interop: cuda_gpu_present,
             cross_runtime_buffer_sharing: false,
             copy_between_owners_required: true,
         }
@@ -254,6 +263,70 @@ impl std::fmt::Debug for GpuGgmlSession {
     }
 }
 
+const CUDA_RECORD_EVENT_PROC: &str = "ggml_backend_cuda_record_event";
+const CUDA_WAIT_EVENT_PROC: &str = "ggml_backend_cuda_stream_wait_event";
+
+type CudaEventProc = unsafe extern "C" fn(forge_sys::ggml_backend_t, u64) -> i32;
+
+struct CudaEventProcs {
+    record: CudaEventProc,
+    wait: CudaEventProc,
+}
+
+fn resolve_cuda_event_procs(mapping: &GpuGgmlDeviceMapping) -> Result<CudaEventProcs, GpuError> {
+    if mapping.backend != GpuBackend::Cuda
+        || !mapping.ggml_backend_name.eq_ignore_ascii_case("CUDA")
+        || !mapping.ggml_device_name.starts_with("CUDA")
+    {
+        return Err(GpuError::Unsupported(format!(
+            "mapped device {:?} (backend {:?}) is not a CUDA ggml device",
+            mapping.ggml_device_name, mapping.ggml_backend_name
+        )));
+    }
+    let device_handle = unsafe { forge_sys::ggml_backend_dev_get(mapping.ggml_device_index) };
+    if device_handle.is_null() {
+        return Err(GpuError::Unsupported(
+            "mapped ggml device handle is unavailable".to_string(),
+        ));
+    }
+    let reg = unsafe { forge_sys::ggml_backend_dev_backend_reg(device_handle) };
+    if reg.is_null() {
+        return Err(GpuError::Unsupported(
+            "mapped ggml CUDA backend registry is unavailable".to_string(),
+        ));
+    }
+    let record_name = CString::new(CUDA_RECORD_EVENT_PROC)
+        .map_err(|_| GpuError::Internal("invalid record-event proc name".to_string()))?;
+    let wait_name = CString::new(CUDA_WAIT_EVENT_PROC)
+        .map_err(|_| GpuError::Internal("invalid wait-event proc name".to_string()))?;
+    let record = unsafe { forge_sys::ggml_backend_reg_get_proc_address(reg, record_name.as_ptr()) };
+    let wait = unsafe { forge_sys::ggml_backend_reg_get_proc_address(reg, wait_name.as_ptr()) };
+    if record.is_null() || wait.is_null() {
+        return Err(GpuError::Unsupported(format!(
+            "native CUDA backend does not expose R13 event interop procs ({CUDA_RECORD_EVENT_PROC}, {CUDA_WAIT_EVENT_PROC}); rebuild with native patch 0012"
+        )));
+    }
+    // SAFETY: signatures match patch 0012's exported procs.
+    let record = unsafe { std::mem::transmute::<*mut c_void, CudaEventProc>(record) };
+    let wait = unsafe { std::mem::transmute::<*mut c_void, CudaEventProc>(wait) };
+    Ok(CudaEventProcs { record, wait })
+}
+
+fn map_cuda_event_status(operation: &str, code: i32) -> Result<(), GpuError> {
+    match code {
+        0 => Ok(()),
+        -1 => Err(GpuError::InvalidArgument(format!(
+            "{operation} rejected backend or event arguments"
+        ))),
+        -2 => Err(GpuError::Unsupported(format!(
+            "{operation} is unsupported by the native CUDA backend"
+        ))),
+        other => Err(GpuError::Cuda(format!(
+            "{operation} failed with native CUDA interop status {other}"
+        ))),
+    }
+}
+
 impl GpuGgmlSession {
     /// R12.0/ggml device identity mapping backing this session.
     pub fn mapping(&self) -> &GpuGgmlDeviceMapping {
@@ -360,6 +433,73 @@ impl GpuGgmlSession {
         self.backend.synchronize();
         let wait_ns = start.elapsed().as_nanos() as u64;
         Ok(GpuGgmlSynchronization { wait_ns })
+    }
+
+    /// Record an R12.0 event on the ggml CUDA backend compute stream. This
+    /// captures completion of previously queued native work without a global
+    /// synchronization. The event must belong to this session's runtime and
+    /// mapped CUDA device.
+    pub fn record_cuda_event(&self, event: &GpuEvent) -> Result<(), GpuError> {
+        self.ensure_runtime_open()?;
+        let procs = resolve_cuda_event_procs(&self.mapping)?;
+        if event.device() != self.mapping.gpu_device {
+            return Err(GpuError::InvalidArgument(format!(
+                "event device {} does not match session device {}",
+                event.device().index(),
+                self.mapping.gpu_device.index()
+            )));
+        }
+        if !event.belongs_to(&self.inner) {
+            return Err(GpuError::InvalidArgument(
+                "event belongs to a different R12.0 GPU runtime".to_string(),
+            ));
+        }
+        let handle = event.native_handle()?;
+        let code = unsafe { (procs.record)(self.backend.raw(), handle) };
+        map_cuda_event_status("record_cuda_event", code)?;
+        event.mark_recorded_externally()
+    }
+
+    /// Make the ggml CUDA backend compute stream wait for an R12.0 event.
+    /// Subsequent native compute is ordered after the event without a global
+    /// synchronization.
+    pub fn wait_for_cuda_event(&self, event: &GpuEvent) -> Result<(), GpuError> {
+        self.ensure_runtime_open()?;
+        let procs = resolve_cuda_event_procs(&self.mapping)?;
+        if event.device() != self.mapping.gpu_device {
+            return Err(GpuError::InvalidArgument(format!(
+                "event device {} does not match session device {}",
+                event.device().index(),
+                self.mapping.gpu_device.index()
+            )));
+        }
+        if !event.belongs_to(&self.inner) {
+            return Err(GpuError::InvalidArgument(
+                "event belongs to a different R12.0 GPU runtime".to_string(),
+            ));
+        }
+        let handle = event.native_handle()?;
+        let code = unsafe { (procs.wait)(self.backend.raw(), handle) };
+        map_cuda_event_status("wait_for_cuda_event", code)
+    }
+
+    /// Create an R12.0 event on the session's mapped CUDA device and record it
+    /// on the ggml backend stream after all currently queued native work.
+    pub fn record_completion_fence(&self) -> Result<GpuResourceFence, GpuError> {
+        self.ensure_runtime_open()?;
+        let procs = resolve_cuda_event_procs(&self.mapping)?;
+        let event = GpuEvent::create_for_inner(Arc::clone(&self.inner), self.mapping.gpu_device)?;
+        let handle = event.native_handle()?;
+        let code = unsafe { (procs.record)(self.backend.raw(), handle) };
+        map_cuda_event_status("record_completion_fence", code)?;
+        event.mark_recorded_externally()?;
+        Ok(GpuResourceFence::from_event(event))
+    }
+
+    /// Make the ggml CUDA backend compute stream wait for a completion fence
+    /// (for example a fence recorded on an R12.0 transfer stream).
+    pub fn wait_for_fence(&self, fence: &GpuResourceFence) -> Result<(), GpuError> {
+        self.wait_for_cuda_event(fence.event())
     }
 
     pub(crate) fn ensure_session_open(&self) -> Result<(), GpuError> {
@@ -689,11 +829,17 @@ impl GpuRuntime {
             GpuError::DeviceUnavailable(format!("ggml backend init failed: {error}"))
         })?;
         self.inner.ensure_open()?;
+        let mut resource_contract = integration.resource_contract;
+        if !(mapping.backend == GpuBackend::Cuda
+            && mapping.ggml_backend_name.eq_ignore_ascii_case("CUDA"))
+        {
+            resource_contract.explicit_cuda_event_interop = false;
+        }
         Ok(GpuGgmlSession {
             inner: Arc::clone(&self.inner),
             backend,
             mapping,
-            resource_contract: integration.resource_contract,
+            resource_contract,
         })
     }
 }

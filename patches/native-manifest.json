@@ -152,6 +152,18 @@
         "src/llama-kv-cache.h"
       ],
       "summary": "R12.4 CUDA native paged KV and attention: optional CUDA custom-op callback in ggml custom ops, external-device paged KV descriptors/procs (ggml_cuda_paged_kv_store/attn, ggml_backend_cuda_paged_kv_store/attn), metadata-only CUDA store/attention kernels reading/writing caller-owned device pages, llama paged_cuda KV cache mode and graph emission, and EXTERNAL_DEVICE block placement flag."
+    },
+    {
+      "order": 12,
+      "path": "patches/0012-cuda-async-event-interop.patch",
+      "sha256": "a540f7eb9880f8d1b97b6d442f4dba65a844ea4f32ef5467d8065fbc00750fb3",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "include/llama.h",
+        "src/llama-context.cpp"
+      ],
+      "summary": "R13 CUDA asynchronous execution foundation: native CUDA backend event record/wait procs (`ggml_backend_cuda_record_event`, `ggml_backend_cuda_stream_wait_event`) exposed through the backend registry proc table, and `llama_context_cuda_record_event` / `llama_context_cuda_stream_wait_event` C API for single-CUDA-backend model contexts. Enables explicit R12.0<->ggml event ordering and targeted completion fences without a global backend synchronization."
     }
   ],
   "applied_state": {
@@ -188,7 +200,7 @@
     ],
     "files_sha256": {
       "ggml/include/ggml-cpu.h": "0c51b7a78469d84c93b2a685d1a101ae77f142cabc997a8bb5e6acd9d9c559a5",
-      "ggml/include/ggml-cuda.h": "7e489a9831d4d5b2b35c2902a00c467f89ea79b77086234b631d19937c16a7af",
+      "ggml/include/ggml-cuda.h": "1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301",
       "ggml/include/ggml.h": "428132e794d2ac048860d8b5d3914d4c3d6b314d951e33a63aa77efb4c452c7a",
       "ggml/src/ggml-backend-meta.cpp": "04227b1e207271996344ee768427cb05f8b8b53755ce84af74b708f599ea2725",
       "ggml/src/ggml-backend.cpp": "016fde8311c22103f11dad9d04ccbd3305573dd31f552a7bde961aeddfb21bc3",
@@ -198,11 +210,11 @@
       "ggml/src/ggml-cpu/ops.cpp": "7a6c3a1b0d8a455f18f0470d8ea8c62126ecebf279953d4693feb9b6634dfc7e",
       "ggml/src/ggml-cpu/repack.cpp": "d40d26b97e2b5035eb706b6610d787fbf0e855517979a177649c91bd9a9c51c0",
       "ggml/src/ggml-cuda/common.cuh": "a06310db3ff03438b016929312a3d82b9bc62a4283f3ccd87029da203c2a9da3",
-      "ggml/src/ggml-cuda/ggml-cuda.cu": "f2dc5bf34de4e29ab663cf3cae1b2fef2d963142e46c3479c7adbaf3b52bf71b",
+      "ggml/src/ggml-cuda/ggml-cuda.cu": "fd488bb2def6862d4ef69700d302f550ff47b8b9624486541c1cafbf70111733",
       "ggml/src/ggml-impl.h": "5e5c93f751580d3a3c6120834d21c9912438596a1a612f1068dd10496162209a",
       "ggml/src/ggml.c": "3ed824e67d3536521e84bd874e10affec99a0b6e57bc4f8a1068e9f546d91ce4",
-      "include/llama.h": "d0c45ab843acb4a8dacb42c1982e37698af290116534d05eda39494b25bc5cd2",
-      "src/llama-context.cpp": "eb0a2cde317f02f8777cbbe0c01266e23f066a1e41c95722b0870b3b13ece3c9",
+      "include/llama.h": "c3b9ae3bad1c8389c36e25ede82ce8dad61f1f0468191d14453dbacb9f4f34d6",
+      "src/llama-context.cpp": "7fde6fff5d182cdff523b55713293164167cbecadf088bf1d857e733b39a6f98",
       "src/llama-context.h": "5287fd455db7f9f93fd1b8c65ad65576cbe15f1ccef7b41fc85d256be2760866",
       "src/llama-cparams.h": "1e88fe1221c0303596e3dd1598edaacf1469f9ad98cdee809e2e9c2fcea122e6",
       "src/llama-graph.cpp": "498702d0c1e367be6ccbbc4022160edb172c0f6df566ee2fc910c2e16b2bae9c",

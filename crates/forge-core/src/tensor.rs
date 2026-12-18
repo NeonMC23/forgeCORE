@@ -256,6 +256,20 @@ pub struct Tensor {
 }
 
 impl Tensor {
+    /// Retain another handle to the same native tensor/allocation. Used by
+    /// asynchronous operation handles to keep inputs/outputs alive until GPU
+    /// completion; not part of the public clone contract.
+    pub(crate) fn clone_handle(&self) -> Self {
+        Self {
+            history: Rc::clone(&self.history),
+            backend: Rc::clone(&self.backend),
+            raw: self.raw,
+            dtype: self.dtype,
+            shape: self.shape.clone(),
+            graph_size: self.graph_size,
+        }
+    }
+
     /// Upper bound helper: 1 + the inputs' bounds, or an error on
     /// (practically unreachable) overflow.
     pub(crate) fn child_graph_size(inputs: &[&Tensor]) -> Result<usize> {

@@ -358,6 +358,13 @@ extern "C" {
         generation: u64,
         out: *mut FgpuBufferInfo,
     ) -> c_int;
+    pub fn fgpu_buffer_host_ptr(
+        runtime: u64,
+        id: u64,
+        generation: u64,
+        out_ptr: *mut u64,
+        out_bytes: *mut u64,
+    ) -> c_int;
     pub fn fgpu_buffer_device_ptr(
         runtime: u64,
         id: u64,
@@ -415,6 +422,8 @@ extern "C" {
     pub fn fgpu_event_elapsed_ms(runtime: u64, start: u64, end: u64, out_ms: *mut f64) -> c_int;
     pub fn fgpu_event_get_info(runtime: u64, event: u64, out: *mut FgpuEventInfo) -> c_int;
     pub fn fgpu_event_destroy(runtime: u64, event: u64) -> c_int;
+    pub fn fgpu_event_handle(runtime: u64, event: u64, out_handle: *mut u64) -> c_int;
+    pub fn fgpu_event_mark_externally_recorded(runtime: u64, event: u64) -> c_int;
 
     pub fn fgpu_transfer_submit(
         runtime: u64,
