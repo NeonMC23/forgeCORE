@@ -15,6 +15,10 @@ use crate::expert::{
     map_expert_status, parse_model_expert_info, parse_tensor_expert_desc, ExpertTensorInfo,
     ModelExpertInfo, EXPERT_CONTRACT_VERSION,
 };
+use crate::gpu::safety::{
+    self, GpuFailure, GpuFailureCounters, GpuModelSafetyObservation, GpuRecoveryRequirement,
+    GpuScopeHealth,
+};
 use crate::residency::{ModelLifetimeState, ResidencyError, RESIDENCY_CONTRACT_VERSION};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -46,13 +50,45 @@ pub fn set_log_quiet(quiet: bool) {
 }
 
 /// Shared ownership of one native model behind [`Model`] and [`Context`](crate::context::Context).
+pub(crate) struct ModelSafety {
+    pub(crate) failure: Option<GpuFailure>,
+    pub(crate) failures: u64,
+    pub(crate) quarantined_contexts: u32,
+    pub(crate) operations_retained: u64,
+    pub(crate) resources_quarantined: u64,
+}
+
 pub(crate) struct ModelInner {
     raw: *mut forge_sys::llama_model,
     pub(crate) streaming: std::cell::RefCell<crate::streaming::ModelStreamingStore>,
+    pub(crate) gpu_capable: bool,
+    pub(crate) safety: std::cell::RefCell<ModelSafety>,
+}
+
+impl ModelInner {
+    pub(crate) fn mark_context_quarantined(&self, failure: &GpuFailure) {
+        let mut safety = self.safety.borrow_mut();
+        if safety.failure.is_none() {
+            safety.failure = Some(failure.clone());
+            safety.failures = safety.failures.saturating_add(1);
+        }
+        safety.quarantined_contexts = safety.quarantined_contexts.saturating_add(1);
+    }
+
+    pub(crate) fn is_quarantined(&self) -> bool {
+        self.safety.borrow().failure.is_some()
+    }
 }
 
 impl Drop for ModelInner {
     fn drop(&mut self) {
+        if self.safety.borrow().failure.is_some()
+            || (self.gpu_capable && safety::process_restart_required())
+        {
+            // Quarantined GPU model: never free native weights while work may
+            // still reference them. Ownership remains until process exit.
+            return;
+        }
         // SAFETY: raw came from a successful load, is freed exactly once
         // (Drop on the shared owner), and no Context outlives the Rc.
         unsafe { forge_sys::llama_model_free(self.raw) };
@@ -412,6 +448,11 @@ impl Model {
             .map_err(|_| Error::invalid("model path contains an interior NUL"))?;
         let registry_count = device::device_count();
         let n_gpu_layers = options.gpu_layers.as_native()?;
+        if n_gpu_layers != 0 && safety::process_restart_required() {
+            return Err(Error::context(
+                "process GPU safety state is quarantined; restart the process before loading a GPU model",
+            ));
+        }
         if let Some(split) = options.tensor_split.as_deref() {
             validate_tensor_split_values(split)?;
         }
@@ -517,6 +558,14 @@ impl Model {
                     streaming: std::cell::RefCell::new(
                         crate::streaming::ModelStreamingStore::default(),
                     ),
+                    gpu_capable: n_gpu_layers != 0,
+                    safety: std::cell::RefCell::new(ModelSafety {
+                        failure: None,
+                        failures: 0,
+                        quarantined_contexts: 0,
+                        operations_retained: 0,
+                        resources_quarantined: 0,
+                    }),
                 }),
             })
         }
@@ -612,6 +661,51 @@ impl Model {
         })
     }
 
+    /// Bounded operation-safety observation for this model instance. Read-only;
+    /// available after a safety quarantine.
+    pub fn safety_observation(&self) -> GpuModelSafetyObservation {
+        let safety = self.inner.safety.borrow();
+        let process = safety::process_safety_observation();
+        let affected_by_process = self.inner.gpu_capable && process.restart_required;
+        let quarantined = safety.failure.is_some() || affected_by_process;
+        let health = if quarantined {
+            GpuScopeHealth::Quarantined
+        } else {
+            GpuScopeHealth::Healthy
+        };
+        let failure = safety.failure.clone().or_else(|| {
+            if affected_by_process {
+                process.failure
+            } else {
+                None
+            }
+        });
+        GpuModelSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            instance_id: self.instance_id(),
+            health,
+            recovery: if quarantined {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+            fault_epoch: failure
+                .as_ref()
+                .map(|failure| failure.fault_epoch)
+                .unwrap_or(0),
+            failure,
+            quarantined_contexts: safety.quarantined_contexts,
+            can_open_context: !quarantined,
+            can_mutate_mappings: !quarantined,
+            can_destroy_cleanly: !quarantined,
+            counters: GpuFailureCounters {
+                failures_observed: safety.failures,
+                operations_retained: safety.operations_retained,
+                resources_quarantined: safety.resources_quarantined,
+            },
+        }
+    }
+
     /// Advise the OS to reclaim resident pages from this model's file-backed
     /// mappings.
     ///
@@ -622,6 +716,9 @@ impl Model {
     /// must not be decoding while this is called; `Model`/`Context` are
     /// `!Send + !Sync`, so synchronous callers satisfy this by construction.
     pub fn release_mapping_pages(&mut self) -> std::result::Result<(), ResidencyError> {
+        if !self.safety_observation().can_mutate_mappings {
+            return Err(ResidencyError::Busy);
+        }
         // SAFETY: raw is a live model; &mut self states exclusive use. The
         // native side takes its execution gate with try_to_lock and refuses
         // with EBUSY if any context has asynchronous compute in flight. It
@@ -794,6 +891,9 @@ impl Model {
                 "release_tensor_pages requires at least one tensor index".to_string(),
             ));
         }
+        if !self.safety_observation().can_mutate_mappings {
+            return Err(ResidencyError::Busy);
+        }
         let mut out = forge_sys::llama_model_page_release_result::default();
         // SAFETY: raw is a live model; indices is a live slice; out is writable.
         let rc = unsafe {
@@ -824,6 +924,11 @@ impl Model {
         if indices.is_empty() {
             return Err(Error::invalid(
                 "prefetch_tensor_pages requires at least one tensor index",
+            ));
+        }
+        if !self.safety_observation().can_mutate_mappings {
+            return Err(Error::context(
+                "model is quarantined; prefetch refused until process restart",
             ));
         }
         let mut requested = 0u64;

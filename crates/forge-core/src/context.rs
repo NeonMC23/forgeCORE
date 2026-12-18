@@ -34,11 +34,16 @@ use crate::batch::{Batch, SeqId};
 use crate::dtype::DType;
 use crate::error::{Error, Result};
 use crate::expert::ExpertObserverState;
+use crate::gpu::safety::{
+    self, GpuContextSafetyObservation, GpuFailure, GpuFailureCause, GpuFailureCounters,
+    GpuFailureSource, GpuRecoveryRequirement, GpuScopeHealth,
+};
 use crate::gpu::{GpuDeviceId, GpuError, GpuEvent, GpuResourceFence, GpuRuntime};
 use crate::memory::{Memory, SeqState, State};
 use crate::model::{Model, ModelInner, TensorMappingInfo};
 use crate::residency::ContextLifetimeState;
 use crate::streaming::StreamingObserverState;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
@@ -370,9 +375,18 @@ impl BufferMemory {
     }
 }
 
+struct ContextSafety {
+    failure: Option<GpuFailure>,
+    failures: u64,
+    operations_retained: u64,
+    resources_quarantined: u64,
+}
+
 /// An owned libllama execution context bound to one [`Model`].
 pub struct Context {
     raw: *mut forge_sys::llama_context,
+    context_id: u64,
+    safety: RefCell<ContextSafety>,
     // Shared model handle: keeps the native model alive while any
     // context exists. Never read, only kept alive (Drop order frees
     // the context first, then releases this share).
@@ -423,6 +437,34 @@ pub struct Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
+        if self.is_destroy_quarantined() {
+            // Never synchronize, clean up observers/stores, or free the
+            // native context while GPU completion is uncertain. Leak the
+            // native observer allocations, attached GPU stores and one model
+            // share until process exit so field destructors cannot free
+            // anything referenced by the leaked native context.
+            if let Some(state) = self.trace.take() {
+                std::mem::forget(state);
+            }
+            if let Some(state) = self.dispatch.take() {
+                std::mem::forget(state);
+            }
+            if let Some(state) = self.expert_observer.take() {
+                std::mem::forget(state);
+            }
+            if let Some(state) = self.streaming_observer.take() {
+                std::mem::forget(state);
+            }
+            if let Some(state) = self.gpu_expert_streaming.take() {
+                std::mem::forget(state);
+            }
+            if let Some(state) = self.gpu_paged_kv.take() {
+                std::mem::forget(state);
+            }
+            let model_share = Rc::clone(&self.model);
+            std::mem::forget(model_share);
+            return;
+        }
         if self.expert_observer.is_some() || self.streaming_observer.is_some() {
             // SAFETY: the context is exclusively borrowed and no decode is
             // running. Clear the native observer while its Rust state is
@@ -460,6 +502,142 @@ impl Drop for Context {
 }
 
 impl Context {
+    fn uses_gpu(&self) -> bool {
+        self.model.gpu_capable || self.gpu_expert_streaming.is_some() || self.gpu_paged_kv.is_some()
+    }
+
+    fn attached_gpu_quarantined(&self) -> bool {
+        if let Some(state) = self.gpu_paged_kv.as_deref() {
+            if state.safety_observation().health != GpuScopeHealth::Healthy {
+                return true;
+            }
+        }
+        if let Some(state) = self.gpu_expert_streaming.as_deref() {
+            if state.safety_observation().health != GpuScopeHealth::Healthy {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_destroy_quarantined(&self) -> bool {
+        if self.safety.borrow().failure.is_some() {
+            return true;
+        }
+        if !self.uses_gpu() {
+            return false;
+        }
+        self.model.is_quarantined()
+            || safety::process_restart_required()
+            || self.attached_gpu_quarantined()
+    }
+
+    fn ensure_usable(&self) -> Result<()> {
+        if self.safety.borrow().failure.is_some() {
+            return Err(Error::context(
+                "context is quarantined after a native execution failure; restart the process",
+            ));
+        }
+        if self.uses_gpu()
+            && (self.model.is_quarantined()
+                || safety::process_restart_required()
+                || self.attached_gpu_quarantined())
+        {
+            return Err(Error::context(
+                "context/model GPU safety state is quarantined; restart the process",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn ensure_gpu_usable(&self) -> std::result::Result<(), GpuError> {
+        self.ensure_usable().map_err(|error| {
+            GpuError::DeviceUnavailable(format!("context is quarantined: {error}"))
+        })
+    }
+
+    fn mark_quarantined(&self, failure: GpuFailure) {
+        {
+            let mut safety = self.safety.borrow_mut();
+            if safety.failure.is_none() {
+                safety.failure = Some(failure.clone());
+                safety.failures = safety.failures.saturating_add(1);
+            }
+        }
+        self.model.mark_context_quarantined(&failure);
+        safety::latch_process(&failure, 0, 0);
+    }
+
+    /// Bounded operation-safety observation for this context. Read-only and
+    /// available after quarantine.
+    pub fn safety_observation(&self) -> GpuContextSafetyObservation {
+        let own = self.safety.borrow();
+        let model_failure = self.model.safety.borrow().failure.clone();
+        let process = safety::process_safety_observation();
+        let paged = self
+            .gpu_paged_kv
+            .as_deref()
+            .map(|state| state.safety_observation());
+        let expert = self
+            .gpu_expert_streaming
+            .as_deref()
+            .map(|state| state.safety_observation());
+        let gpu_scopes = paged
+            .as_ref()
+            .map_or(0, |obs| u32::from(obs.health != GpuScopeHealth::Healthy))
+            + expert
+                .as_ref()
+                .map_or(0, |obs| u32::from(obs.health != GpuScopeHealth::Healthy));
+        let gpu_affected = self.uses_gpu()
+            && (model_failure.is_some() || process.restart_required || gpu_scopes > 0);
+        let quarantined = own.failure.is_some() || gpu_affected;
+        let failure = own
+            .failure
+            .clone()
+            .or(model_failure)
+            .or_else(|| {
+                process
+                    .restart_required
+                    .then(|| paged.as_ref().and_then(|o| o.failure.clone()))
+                    .flatten()
+            })
+            .or_else(|| {
+                process
+                    .restart_required
+                    .then_some(process.failure)
+                    .flatten()
+            })
+            .or_else(|| paged.as_ref().and_then(|o| o.failure.clone()))
+            .or_else(|| expert.as_ref().and_then(|o| o.failure.clone()));
+        GpuContextSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            context_id: self.context_id,
+            health: if quarantined {
+                GpuScopeHealth::Quarantined
+            } else {
+                GpuScopeHealth::Healthy
+            },
+            recovery: if quarantined {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+            fault_epoch: failure
+                .as_ref()
+                .map(|failure| failure.fault_epoch)
+                .unwrap_or(0),
+            failure,
+            quarantined_gpu_scopes: gpu_scopes,
+            can_decode: !quarantined,
+            can_destroy_cleanly: !quarantined,
+            counters: GpuFailureCounters {
+                failures_observed: own.failures,
+                operations_retained: own.operations_retained,
+                resources_quarantined: own.resources_quarantined,
+            },
+        }
+    }
+
     /// Create a context for `model` with explicit [`ContextOptions`].
     ///
     /// Returns [`Error`] for invalid options (`n_threads == 0`,
@@ -475,6 +653,18 @@ impl Context {
             // constructor (assert on the output sizing), so this must
             // never reach the native call.
             return Err(Error::invalid("context n_batch must be at least 1"));
+        }
+        let model_safety = model.safety_observation();
+        if model_safety.health != GpuScopeHealth::Healthy {
+            return Err(Error::context(
+                "model is quarantined after a GPU safety failure; restart the process",
+            ));
+        }
+        let gpu_capable = model.effective_gpu_layers()? > 0;
+        if gpu_capable && safety::process_restart_required() {
+            return Err(Error::context(
+                "process GPU safety state is quarantined; restart the process before opening a GPU context",
+            ));
         }
         let model_instance_id = model.lifetime_state()?.instance_id;
         let n_threads = c_int::try_from(options.n_threads)
@@ -590,8 +780,23 @@ impl Context {
                 AttentionType::NonCausal => false,
                 AttentionType::Unspecified => !model.has_encoder(),
             };
+            let mut native_lifetime = forge_sys::llama_context_lifetime_state::default();
+            let lifetime_rc = forge_sys::llama_context_lifetime_state(raw, &mut native_lifetime);
+            if lifetime_rc != 0 || native_lifetime.context_id == 0 {
+                forge_sys::llama_free(raw);
+                return Err(Error::context(
+                    "native context did not provide a nonzero lifetime identity",
+                ));
+            }
             Ok(Self {
                 raw,
+                context_id: native_lifetime.context_id,
+                safety: RefCell::new(ContextSafety {
+                    failure: None,
+                    failures: 0,
+                    operations_retained: 0,
+                    resources_quarantined: 0,
+                }),
                 model: Rc::clone(model.inner()),
                 n_ctx,
                 n_ctx_seq,
@@ -649,6 +854,7 @@ impl Context {
     /// type. The values are a point-in-time native snapshot after the context
     /// exists; they are not a process-wide GPU memory measurement.
     pub fn memory_breakdown(&self) -> Result<Vec<BufferMemory>> {
+        self.ensure_usable()?;
         // SAFETY: self.raw is a live context for this borrow.
         let count = unsafe { forge_sys::llama_context_memory_breakdown_count(self.raw) };
         if count < 0 {
@@ -737,6 +943,7 @@ impl Context {
             .map_err(|_| Error::invalid("context n_threads too large"))?;
         let batch = c_int::try_from(n_threads_batch)
             .map_err(|_| Error::invalid("context n_threads_batch too large"))?;
+        self.ensure_usable()?;
         // SAFETY: raw is a live context; the setter is infallible and
         // only updates validated fields.
         unsafe { forge_sys::llama_set_n_threads(self.raw, gen, batch) };
@@ -751,6 +958,9 @@ impl Context {
     /// Prefer [`AttentionType`] at construction when the choice is
     /// known up front.
     pub fn set_causal_attn(&mut self, causal: bool) {
+        if self.ensure_usable().is_err() {
+            return;
+        }
         // SAFETY: raw is a live context; the setter is infallible.
         unsafe { forge_sys::llama_set_causal_attn(self.raw, causal) };
         self.causal_attn = causal;
@@ -760,6 +970,12 @@ impl Context {
     /// execution; required before reading device-side state directly
     /// on GPU execution. Safe to call any time.
     pub fn synchronize(&mut self) {
+        if self.is_destroy_quarantined() {
+            // A void API cannot report failure; after quarantine native
+            // synchronization could abort the process. Safety observation is
+            // the authoritative status.
+            return;
+        }
         // SAFETY: raw is a live context; safe on an idle context.
         unsafe { forge_sys::llama_synchronize(self.raw) };
     }
@@ -792,10 +1008,21 @@ impl Context {
     /// contexts return `GpuError::Unsupported`. The event must have been
     /// created on the same CUDA device/primary context as the model backend.
     pub fn cuda_record_event(&self, event: &GpuEvent) -> std::result::Result<(), GpuError> {
+        self.ensure_gpu_usable()?;
         let handle = event.native_handle()?;
         // SAFETY: raw is a live context; handle is a valid CUevent for its device.
         let code = unsafe { forge_sys::llama_context_cuda_record_event(self.raw, handle) };
-        Self::map_cuda_event_status("cuda_record_event", code)?;
+        if let Err(error) = Self::map_cuda_event_status("cuda_record_event", code) {
+            if self.uses_gpu() && matches!(code, -4) {
+                let failure = safety::new_failure(
+                    GpuFailureCause::NativeStatus { status: code },
+                    GpuFailureSource::ContextGraph,
+                    &error.to_string(),
+                );
+                self.mark_quarantined(failure);
+            }
+            return Err(error);
+        }
         event.mark_recorded_externally()
     }
 
@@ -803,10 +1030,22 @@ impl Context {
     /// GPU event (for example a transfer completion event) before subsequent
     /// native compute, without a global synchronization.
     pub fn cuda_wait_for_event(&self, event: &GpuEvent) -> std::result::Result<(), GpuError> {
+        self.ensure_gpu_usable()?;
         let handle = event.native_handle()?;
         // SAFETY: raw is a live context; handle is a valid CUevent for its device.
         let code = unsafe { forge_sys::llama_context_cuda_stream_wait_event(self.raw, handle) };
-        Self::map_cuda_event_status("cuda_wait_for_event", code)
+        if let Err(error) = Self::map_cuda_event_status("cuda_wait_for_event", code) {
+            if self.uses_gpu() && matches!(code, -4) {
+                let failure = safety::new_failure(
+                    GpuFailureCause::NativeStatus { status: code },
+                    GpuFailureSource::ContextGraph,
+                    &error.to_string(),
+                );
+                self.mark_quarantined(failure);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Create an R12.0 event on `device` and record it on this context's native
@@ -903,6 +1142,7 @@ impl Context {
                 )));
             }
         }
+        self.ensure_usable()?;
         if let Some(trace) = &self.trace {
             trace.begin_execution();
         }
@@ -918,6 +1158,14 @@ impl Context {
         // reference (`llama_context::decode(const llama_batch &)`) and
         // retains no pointers after the call returns.
         let code = unsafe { forge_sys::llama_decode(self.raw, batch.as_sys()) };
+        if code != 0 && self.uses_gpu() && code != -1 && code != 1 {
+            let failure = safety::new_failure(
+                GpuFailureCause::NativeStatus { status: code },
+                GpuFailureSource::ContextGraph,
+                &format!("llama_decode returned native status {code}"),
+            );
+            self.mark_quarantined(failure);
+        }
         match code {
             0 => Ok(()),
             1 => Err(Error::decode(
@@ -951,6 +1199,7 @@ impl Context {
     pub fn logits(&mut self, token_index: u32) -> Result<Logits> {
         let index = c_int::try_from(token_index)
             .map_err(|_| Error::invalid("logits token index too large"))?;
+        self.ensure_usable()?;
         // SAFETY: raw is a live context; NULL (no such output) is
         // checked; on success upstream guarantees a row of exactly
         // n_vocab floats, which is copied before returning.
@@ -978,6 +1227,7 @@ impl Context {
     pub fn embeddings(&mut self, token_index: u32) -> Result<Embeddings> {
         let index = c_int::try_from(token_index)
             .map_err(|_| Error::invalid("embeddings token index too large"))?;
+        self.ensure_usable()?;
         // SAFETY: raw is a live context; NULL (no such output) is
         // checked; on success upstream guarantees a row of exactly
         // n_embd_out floats, which is copied before returning.
@@ -1010,6 +1260,7 @@ impl Context {
         } else {
             self.n_embd_out
         };
+        self.ensure_usable()?;
         // SAFETY: raw is a live context; NULL (no pooling, or sequence
         // absent) is checked; on success upstream guarantees a row of
         // exactly `width` floats for this pooling mode, which is copied
@@ -1035,6 +1286,9 @@ impl Context {
     /// sequence surgery is meaningless there, while state snapshots
     /// still work (they carry just the architecture tag).
     pub fn memory(&mut self) -> Option<Memory<'_>> {
+        if self.ensure_usable().is_err() {
+            return None;
+        }
         // SAFETY: raw is a live context; the borrowed handle cannot
         // outlive this `&mut` borrow, and NULL (memory-less model) maps
         // to `None` rather than a dangling handle.
@@ -1061,6 +1315,7 @@ impl Context {
     /// pinned C API does not report (the breakdown helper is C++-only).
     /// RAMforge must not mistake it for residency.
     pub fn state_size(&mut self) -> Result<u64> {
+        self.ensure_usable()?;
         // SAFETY: raw is a live context; the native query catches its
         // own failures internally and reports 0, which is never a
         // valid state size (even an empty cache serializes headers).
@@ -1075,6 +1330,7 @@ impl Context {
     /// size query and the copy happen under one `&mut` borrow, so no
     /// decode or sequence op can change the state between them.
     pub fn export_state(&mut self) -> Result<State> {
+        self.ensure_usable()?;
         let size = usize::try_from(self.state_size()?)
             .map_err(|_| Error::state("native state size exceeds addressable memory"))?;
         let mut bytes = vec![0u8; size];
@@ -1099,6 +1355,7 @@ impl Context {
     /// rejected (exact consumption). On failure the cache is left
     /// empty (native clears before reporting the error).
     pub fn import_state(&mut self, state: &State) -> Result<()> {
+        self.ensure_usable()?;
         let bytes = state.as_bytes();
         // SAFETY: raw is a live context; the slice is borrowed for the
         // call; native reads at most `len` (overrun throws internally,
@@ -1119,6 +1376,7 @@ impl Context {
     /// serialization-not-residency semantics as [`Context::state_size`].
     pub fn seq_state_size(&mut self, seq: SeqId) -> Result<u64> {
         let id = self.check_state_seq(seq, "seq_state_size")?;
+        self.ensure_usable()?;
         // SAFETY: as in `state_size`; the id satisfies the general
         // bound, which collapses to `n_seq_max` on DeepSeek-V4 (its
         // export asserts that bound via the inner position query).
@@ -1136,6 +1394,7 @@ impl Context {
     /// [`Context::import_seq_state`], even on another context over the
     /// same model.
     pub fn export_seq_state(&mut self, seq: SeqId) -> Result<SeqState> {
+        self.ensure_usable()?;
         let id = self.check_state_seq(seq, "export_seq_state")?;
         let size = usize::try_from(self.seq_state_size(seq)?)
             .map_err(|_| Error::state("native sequence state size exceeds addressable memory"))?;
@@ -1158,6 +1417,7 @@ impl Context {
     /// recurrent implementations assert that bound). Same strict
     /// byte-consumption rule as [`Context::import_state`].
     pub fn import_seq_state(&mut self, seq: SeqId, state: &SeqState) -> Result<()> {
+        self.ensure_usable()?;
         // Tight bound (not the general unified one): restore asserts
         // `n_seq_max` on DSV4/recurrent implementations.
         if seq >= self.n_seq_max {

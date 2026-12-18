@@ -1919,6 +1919,21 @@ impl ContextGpuExpertStreaming {
         let _ = self.store.request_shutdown();
     }
 
+    pub(crate) fn safety_observation(&self) -> GpuStreamingSafetyObservation {
+        self.store.registry.safety_observation()
+    }
+
+    pub(crate) fn resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        self.store
+            .registry
+            .resource_safety(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
+
     pub(crate) fn observation(
         &self,
         resource_id: u64,

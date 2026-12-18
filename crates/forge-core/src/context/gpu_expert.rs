@@ -8,6 +8,7 @@
 
 use super::Context;
 use crate::gpu::expert::{ContextGpuExpertStreaming, GpuExpertBufferDescriptor};
+use crate::gpu::safety::{GpuResourceSafetyObservation, GpuStreamingSafetyObservation};
 use crate::gpu::GpuBuffer;
 use crate::gpu::{GpuDeviceId, GpuError, GpuRuntime};
 use crate::native_streaming::NativeStreamingResourceRef;
@@ -18,6 +19,27 @@ use crate::native_streaming::{
 use crate::streaming::StreamingBindOutcome;
 
 impl Context {
+    /// Bounded safety observation for the context-attached GPU expert store.
+    /// Read-only and available after quarantine.
+    pub fn gpu_expert_safety_observation(&self) -> Result<GpuStreamingSafetyObservation, GpuError> {
+        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
+            GpuError::InvalidState("GPU expert streaming is not open".to_string())
+        })?;
+        Ok(state.safety_observation())
+    }
+
+    /// Safety observation for one context-attached expert resource.
+    pub fn gpu_expert_resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
+            GpuError::InvalidState("GPU expert streaming is not open".to_string())
+        })?;
+        state.resource_safety(resource_id, generation)
+    }
+
     /// Enable R12.3 model-level CUDA external expert streaming for this GPU
     /// model context. The loaded model must have GPU-offloaded layers and the
     /// runtime must expose a mapped CUDA ggml backend with patch 0010 procs.
@@ -26,6 +48,7 @@ impl Context {
         runtime: &GpuRuntime,
         device: GpuDeviceId,
     ) -> Result<(), GpuError> {
+        self.ensure_gpu_usable()?;
         if self.gpu_expert_streaming.is_some() {
             return Err(GpuError::InvalidState(
                 "GPU expert streaming is already open for this context".to_string(),
@@ -45,6 +68,7 @@ impl Context {
     }
 
     fn gpu_expert_state_mut(&mut self) -> Result<&mut ContextGpuExpertStreaming, GpuError> {
+        self.ensure_gpu_usable()?;
         self.gpu_expert_streaming.as_deref_mut().ok_or_else(|| {
             GpuError::InvalidState(
                 "GPU expert streaming is not open for this context; call gpu_expert_streaming_open first"

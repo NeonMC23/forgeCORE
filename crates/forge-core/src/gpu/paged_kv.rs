@@ -785,7 +785,7 @@ fn shape_matches(got: &[usize], expected: [usize; 3]) -> bool {
     expected[got.len()..].iter().all(|&value| value == 1)
 }
 
-fn map_streaming_error(error: StreamingError) -> GpuError {
+pub(crate) fn map_streaming_error(error: StreamingError) -> GpuError {
     match error {
         StreamingError::InvalidArgument(message) => GpuError::InvalidArgument(message),
         StreamingError::Unsupported(message) => GpuError::Unsupported(message),

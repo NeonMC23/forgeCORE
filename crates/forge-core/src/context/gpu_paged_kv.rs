@@ -10,11 +10,13 @@
 use super::Context;
 use crate::batch::SeqId;
 use crate::gpu::paged_kv::{
-    prepare_cow_write_transaction, prepare_paged_kv_block, resolve_cuda_paged_kv_procs,
-    submit_paged_kv_block_copy, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
-    GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
-    GpuPagedKvSequenceObservation, GpuPagedKvState, PagedKvStore,
+    map_streaming_error, prepare_cow_write_transaction, prepare_paged_kv_block,
+    resolve_cuda_paged_kv_procs, submit_paged_kv_block_copy, GpuPagedKvBlockDescriptor,
+    GpuPagedKvBlockObservation, GpuPagedKvCopyOperation, GpuPagedKvCowDestination,
+    GpuPagedKvCowReport, GpuPagedKvLayout, GpuPagedKvSequenceObservation, GpuPagedKvState,
+    PagedKvStore,
 };
+use crate::gpu::safety::{GpuResourceSafetyObservation, GpuStreamingSafetyObservation};
 use crate::gpu::{GpuBuffer, GpuDeviceId, GpuError, GpuRuntime, GpuStream, RuntimeInner};
 use crate::native_streaming::{
     NativeBindingEvidence, NativeStreamingReleaseCompletion, NativeStreamingReleaseOutcome,
@@ -528,9 +530,51 @@ impl ContextGpuPagedKv {
             block_ids,
         })
     }
+
+    pub(crate) fn safety_observation(&self) -> GpuStreamingSafetyObservation {
+        self.store.registry.safety_observation()
+    }
+
+    pub(crate) fn resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        self.store
+            .registry
+            .resource_safety(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
 }
 
 impl Context {
+    /// Bounded safety observation for the context-attached GPU paged-KV store.
+    /// Read-only and available after quarantine.
+    pub fn gpu_paged_kv_safety_observation(
+        &self,
+    ) -> Result<GpuStreamingSafetyObservation, GpuError> {
+        let state = self.gpu_paged_kv.as_deref().ok_or_else(|| {
+            GpuError::InvalidState(
+                "GPU paged KV streaming is not open for this context".to_string(),
+            )
+        })?;
+        Ok(state.safety_observation())
+    }
+
+    /// Safety observation for one context-attached paged-KV resource.
+    pub fn gpu_paged_kv_resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        let state = self.gpu_paged_kv.as_deref().ok_or_else(|| {
+            GpuError::InvalidState(
+                "GPU paged KV streaming is not open for this context".to_string(),
+            )
+        })?;
+        state.resource_safety(resource_id, generation)
+    }
+
     /// Open the R12.4 model-level CUDA paged-KV session for a context opened
     /// with `ContextOptions::paged_kv = true` on a CUDA-offloaded standard
     /// attention model. Configures the native paged-KV geometry and attaches
@@ -541,6 +585,7 @@ impl Context {
         device: GpuDeviceId,
         layout: GpuPagedKvLayout,
     ) -> Result<(), GpuError> {
+        self.ensure_gpu_usable()?;
         if self.gpu_paged_kv.is_some() {
             return Err(GpuError::InvalidState(
                 "GPU paged KV streaming is already open for this context".to_string(),
@@ -600,6 +645,7 @@ impl Context {
     }
 
     fn gpu_paged_kv_state_mut(&mut self) -> Result<&mut ContextGpuPagedKv, GpuError> {
+        self.ensure_gpu_usable()?;
         self.gpu_paged_kv.as_deref_mut().ok_or_else(|| {
             GpuError::InvalidState(
                 "GPU paged KV streaming is not open for this context; call gpu_paged_kv_open first"
@@ -817,6 +863,7 @@ impl Context {
         resource_id: u64,
         generation: u64,
     ) -> Result<crate::native_streaming::NativeStreamingLease, GpuError> {
+        self.ensure_gpu_usable()?;
         let state = self.gpu_paged_kv_state_ref()?;
         state
             .store
@@ -842,6 +889,7 @@ impl Context {
         resource_id: u64,
         generation: u64,
     ) -> Result<crate::native_streaming::NativeStreamingLease, GpuError> {
+        self.ensure_gpu_usable()?;
         let state = self.gpu_paged_kv_state_ref()?;
         state
             .store
@@ -867,6 +915,7 @@ impl Context {
         &self,
         resources: &[NativeStreamingResourceRef],
     ) -> Result<crate::native_streaming::NativeStreamingOperationLease, GpuError> {
+        self.ensure_gpu_usable()?;
         let state = self.gpu_paged_kv_state_ref()?;
         state
             .store

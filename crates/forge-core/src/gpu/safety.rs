@@ -349,14 +349,6 @@ pub(crate) fn process_restart_required() -> bool {
     PROCESS_LATCHED.load(Ordering::Acquire)
 }
 
-pub(crate) fn process_failure_recovery() -> GpuRecoveryRequirement {
-    if process_restart_required() {
-        GpuRecoveryRequirement::ProcessRestart
-    } else {
-        GpuRecoveryRequirement::None
-    }
-}
-
 /// Bounded process-wide safety snapshot. Read-only and never blocks on CUDA.
 pub fn process_safety_observation() -> GpuProcessSafetyObservation {
     let last = PROCESS_LAST_FAILURE
@@ -443,6 +435,58 @@ mod tests {
         assert!(bounded.len() <= GPU_FAILURE_MESSAGE_MAX_BYTES);
         assert!(bounded.is_char_boundary(bounded.len()));
         assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn process_latch_preserves_cpu_context_and_blocks_gpu_model_load() {
+        if std::env::var_os("FORGE_R15_CPU_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::safety::tests::process_latch_preserves_cpu_context_and_blocks_gpu_model_load",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_CPU_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child CPU-preservation test failed: {status}"
+            );
+            return;
+        }
+        let failure = new_failure(
+            GpuFailureCause::CudaDriver { code: 700 },
+            GpuFailureSource::CudaDriver,
+            "child GPU fault",
+        );
+        assert!(latch_process(&failure, 1, 1));
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gguf/tiny-llama.gguf");
+        let model =
+            super::super::super::Model::load(&fixture).expect("CPU model load after GPU latch");
+        assert_eq!(
+            model.safety_observation().health,
+            GpuScopeHealth::Healthy,
+            "CPU-only model must remain usable after a GPU-only quarantine"
+        );
+        let mut context = super::super::super::Context::open(
+            &model,
+            &super::super::super::ContextOptions::default(),
+        )
+        .expect("CPU context open after GPU latch");
+        let mut batch = super::super::super::BatchBuilder::new(32);
+        batch.push(1, 0, true).expect("batch push");
+        let batch = batch.build().expect("batch build");
+        context.decode(&batch).expect("CPU decode after GPU latch");
+        let gpu_options = super::super::super::ModelOptions {
+            gpu_layers: super::super::super::GpuLayers::Count(1),
+            ..Default::default()
+        };
+        let error = super::super::super::Model::load_with_options(&fixture, &gpu_options)
+            .expect_err("GPU model load must be refused after process latch");
+        assert!(error.to_string().starts_with("context error: "), "{error}");
     }
 
     #[test]

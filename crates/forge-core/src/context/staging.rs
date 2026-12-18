@@ -137,6 +137,7 @@ impl Context {
     /// Must be called before the first graph build (native enforces no active
     /// graph); the caller then fills the exposed device pointers.
     pub fn stage_layer_cuda(&self, layer: u32) -> Result<()> {
+        self.ensure_usable()?;
         let layer =
             i32::try_from(layer).map_err(|_| Error::invalid("layer index exceeds i32::MAX"))?;
         // SAFETY: self.raw is a live context; native validates layer/graph state.
@@ -223,6 +224,7 @@ impl Context {
     /// current staged sources, so they may be evicted or added before the next
     /// graph build. Idempotent.
     pub fn invalidate_graph(&self) -> Result<()> {
+        self.ensure_usable()?;
         // SAFETY: self.raw is a live context; native performs quiescence and
         // only resets state it owns.
         let rc = unsafe { forge_sys::llama_context_invalidate_graph(self.raw) };
@@ -236,6 +238,7 @@ impl Context {
     /// refuses with `busy` when any graph, scheduler mapping or execution can
     /// still reference the allocation.
     pub fn evict_layer_cuda(&self, layer: u32) -> Result<()> {
+        self.ensure_usable()?;
         let layer_i32 =
             i32::try_from(layer).map_err(|_| Error::invalid("layer index exceeds i32::MAX"))?;
         // SAFETY: live context; native validates state and layer.
@@ -317,6 +320,7 @@ impl Context {
     /// are not substituted into an active graph, so this is allowed while the
     /// active selection executes.
     pub fn stage_layer_pending_cuda(&self, layer: u32) -> Result<()> {
+        self.ensure_usable()?;
         let layer =
             i32::try_from(layer).map_err(|_| Error::invalid("layer index exceeds i32::MAX"))?;
         // SAFETY: live context; native validates layer and slot state.
@@ -385,6 +389,7 @@ impl Context {
 
     /// Activate the pending selection. Requires a successfully invalidated graph.
     pub fn commit_pending_cuda(&self) -> Result<()> {
+        self.ensure_usable()?;
         // SAFETY: live context; native enforces invalidation and quiescence.
         let rc = unsafe { forge_sys::llama_context_commit_pending_cuda(self.raw) };
         if rc != 0 {
@@ -396,6 +401,7 @@ impl Context {
     /// Atomically remove obsolete active layers, preserve all other active
     /// layers, and append the pending selection. Requires invalidation.
     pub fn commit_pending_delta_cuda(&self, remove_layers: &[u32]) -> Result<()> {
+        self.ensure_usable()?;
         let mut raw = Vec::with_capacity(remove_layers.len());
         for layer in remove_layers {
             raw.push(
@@ -414,6 +420,7 @@ impl Context {
     }
 
     pub fn set_staging_standby_limit(&self, bytes: u64) -> Result<()> {
+        self.ensure_usable()?;
         // SAFETY: live context; native trims standby layers.
         let rc = unsafe { forge_sys::llama_context_set_staging_standby_limit(self.raw, bytes) };
         if rc != 0 {
@@ -450,6 +457,7 @@ impl Context {
     }
 
     pub fn discard_pending_cuda(&self) -> Result<()> {
+        self.ensure_usable()?;
         // SAFETY: live context; pending buffers are not graph-referenced.
         let rc = unsafe { forge_sys::llama_context_discard_pending_cuda(self.raw) };
         if rc != 0 {
@@ -459,6 +467,7 @@ impl Context {
     }
 
     pub fn set_staging_pool_limit(&self, bytes: u64) -> Result<()> {
+        self.ensure_usable()?;
         // SAFETY: live context; native trims retained buffers.
         let rc = unsafe { forge_sys::llama_context_set_staging_pool_limit(self.raw, bytes) };
         if rc != 0 {
