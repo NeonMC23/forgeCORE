@@ -1,6 +1,6 @@
 # forgeCORE R13–R17 native execution roadmap (post-R12.4 audit)
 
-Date: 2026-12-18. Baseline: R12.4 complete at
+Date: 2026-12-18 (R16/R17 final alignment 2026-12-19). Baseline: R12.4 complete at
 `c7d80731e0aabf830e402f87699c1d6dacb0509f`; upstream pin `v0.5.0`
 `7fe450e19305b828c199d602c23a8337aaa1f03b`.
 
@@ -14,33 +14,146 @@ Date: 2026-12-18. Baseline: R12.4 complete at
   streams/events; native compute APIs synchronized globally; paged KV kernels
   lacked completion handles; operation leases were not tied to GPU completion;
   no bounded wait/timeout, safe cancel contract, or file→host staging; no
-  overlapped transfer/compute scheduling; no unified SSD/RAM/VRAM placement
-  transitions or per-tier residency accounting; no cross-resource coordination
-  beyond the shared registry/leases.
+  bounded native failure-containment/quarantine contract; no overlapped
+  transfer/compute scheduling; no unified multi-tier placement transitions or
+  per-tier residency accounting; no cross-resource coordination beyond the
+  shared registry/leases.
 - Dependency chain: R13 async event/operation/staging foundation → R14
-  overlapped scheduling/conflict detection → R15 unified multi-tier resources
-  and transitions → R16 cross-resource coordination → R17 advanced
-  architecture/format/placement readiness.
+  ownership extension (deferred-release completion and paged-KV copy/fork/COW)
+  → R15 native operation safety, fault containment, recovery and observability
+  (completed locally; unpublished pending separate publication) → R16
+  overlapped streaming execution plus unified multi-tier resource foundations
+  and transitions → R17 cross-resource coordination plus advanced capability
+  readiness.
+
+## Ownership boundaries
+
+- **forgeCORE owns native mechanisms and facts:** native descriptors, resource
+  transitions, execution primitives, accounting observations, synchronization,
+  error/quarantine/lifetime coordination, registries, generations, leases,
+  completion semantics and native capability facts. It does not own RAMforge
+  runtime policy or RAMforge Studio workflows.
+- **RAMforge owns runtime policy and decisions:** policy, budgets, admission,
+  scheduling decisions, eviction decisions, residency/placement policy and
+  higher-level inference orchestration/supervision. It consumes forgeCORE only
+  through safe public APIs at its pinned revision.
+- **RAMforge Studio owns higher-level workflow orchestration:** model-engineering
+  workflows, projects, evaluation and tool adapters through RAMforge; it does
+  not access forgeCORE or native internals directly.
+- R16/R17 may expose native scheduling/overlap primitives, resource transition
+  operations, accounting observations and coordination mechanisms; they must
+  not move RAMforge policy, admission, eviction or scheduling decisions into
+  forgeCORE. No R16/R17 proposal may create a path around the existing public
+  contract boundaries or duplicate RAMforge orchestration.
 
 ## Milestones
 
 | Milestone | Objective | Depends on | Deliverables | Exit criteria |
 |---|---|---|---|---|
-| **R13 — Native Asynchronous Execution Foundation** | Explicit R12.0↔ggml event interop, targeted completion fences/waits, async dense/expert/paged-KV operations with leases retained until completion, host file staging | R12.0–R12.4 | Patch 0012, `GpuAsyncOperation`/`GpuAsyncTensor`, async variants, `Context` fences, `wait_timeout`, `stage_host_from_file`, CPU/real tests, proof/benchmark, docs/handoff | Real transfer↔compute ordering, targeted waits without global sync, deferred release/lifecycle, parity, zero copies/leaks, truthful cancel/limits — **delivered** |
-| **R14 — Overlapped Streaming Execution** | Overlap independent transfers with native compute and measure real overlap; detect/handle stream conflicts | R13 | Async plan/queue API combining transfers, waits/fences and native compute; explicit priorities/dependencies; event timeline measurement | Measured event/timeline overlap (not wall-clock alone), conflict detection/rejection, no unnecessary waits, parity and zero leaks, reproducible benchmark |
-| **R15 — Unified Multi-Tier Resource Foundation** | Location-independent resource descriptors and explicit SSD↔RAM↔VRAM transitions with per-tier residency/accounting and admission/rollback | R13 | Extend shared `native_streaming`/runtime with Storage/Host/Device tiers, transition operations, observations/accounting, staging tests/proof/bench | Real transitions/rollback, exact per-tier byte accounting, in-flight protection, limits left to RAMforge |
-| **R16 — Unified Resource Coordination** | Coordinate dense, experts, paged KV, staging, CUDA resources and in-flight operations without a second registry | R13, R14, R15 | Shared registry cross-resource dependencies/leases/generations and coordinated shutdown/eviction safety | Cross-resource replace/evict/shutdown scenarios without corruption/leaks on real GPU/CPU, handoff |
-| **R17 — Advanced Native Execution Readiness** | Add only consumer-justified advanced capabilities (extra MoE/KV formats, MLA, mixed placement, long context/memory pressure/recovery) | R13–R16 | Scoped capability additions with per-capability evidence | Each capability justified/tested/documented separately; no speculative API |
+| **R13 — Native Asynchronous Execution Foundation** | Explicit R12.0↔ggml event interop, targeted completion fences/waits, async dense/expert/paged-KV operations with leases retained until completion, host file staging | R12.0–R12.4 | Patch 0012, `GpuAsyncOperation`/`GpuAsyncTensor`, async variants, `Context` fences, `wait_timeout`, `stage_host_from_file`, CPU/real tests, proof/benchmark, docs/handoff | Real transfer↔compute ordering, targeted waits without global sync, deferred release/lifecycle, parity, zero copies/leaks, truthful cancel/limits — **delivered (public)** |
+| **R14 — Ownership extension** | Per-resource deferred-release completion and paged-KV D2D copy/fork/COW | R13 | Delivered additive R14 ownership APIs; no new native patch | Real RTX 3050 evidence delivered; public at code baseline `52dd15a`; overlapped scheduler remains future work in R16 |
+| **R15 — Native Operation Safety, Fault Containment, Recovery and Observability** | Safe native failure retention and quarantine, bounded safety observations, honest process-restart boundary | R12–R14 | Additive `gpu::safety` contract, staging safety FFI, R13/R14 operation retention, registry/store/session/context/model gates, R15.1 corrective fixes; CPU/mock/child and safe RTX 3050 normal-path evidence | **Completed locally, including R15.1 corrections; not publicly published**; no new native patch; preserves public R13/R14 contract versions and C layouts. R15/R15.1 remain **LOCAL-ONLY / UNPUBLISHED** pending separate publication; not part of the public contract and not adopted/integrated by RAMforge |
+| **R16 — Overlapped Streaming Execution and Unified Multi-Tier Resources** | Two required workstreams: overlap/scheduling primitives and location-independent multi-tier resource foundations/transitions | R13–R15 (workstream R16-A requires R13 and R15 failure semantics; R16-B requires R13–R15; workstreams may proceed in parallel once their own prerequisites are met) | **R16-A:** async plan/queue primitives, dependency/conflict handling, event timeline measurement. **R16-B:** Storage/Host/Device tier descriptors, explicit transition operations with rollback/in-flight protection, native per-tier accounting observations | **Both** workstream acceptance gates pass independently; integrated R13/R14/R15 compatibility and no-leak/safety evidence; handoff. Neither workstream can substitute for the other, and RAMforge policy/budgets/admission/eviction remain outside forgeCORE |
+| **R17 — Unified Resource Coordination and Advanced Capability Readiness** | Two required workstreams: cross-resource coordination using the existing single registry, and consumer-justified advanced capability readiness built on R13–R16 mechanisms | R13–R16 (R17-B builds on R17-A mechanisms where applicable) | **R17-A:** shared-registry cross-resource dependency/lease/generation coordination and coordinated shutdown/release safety across dense, expert, paged-KV, staging and CUDA resources. **R17-B:** scoped advanced capabilities including extra MoE/KV formats, MLA, mixed placement and long-context/memory-pressure recovery, each with per-capability evidence | **Both** workstream acceptance gates pass independently; R17-A has real GPU/CPU replace/lease/shutdown scenarios without corruption/leaks; R17-B has each capability individually justified, tested and documented with explicit limits and no speculative API. Advanced capabilities cannot satisfy the R17-A gate, and R17-A cannot silently replace R17-B |
+
+### R16 workstreams and acceptance gates
+
+Both workstreams are mandatory for R16 completion; each has its own dependencies
+and evidence gate.
+
+- **R16-A — Overlapped Streaming Execution and Scheduling Primitives**
+  - Scope: async plan/queue primitives combining R12.0 transfers, R13 waits and
+    completion fences, and native compute; explicit dependency and conflict
+    representation/rejection; event timeline measurement; R15-consistent
+    failure/quarantine and resource-retention behavior. These are native
+    execution primitives, not RAMforge admission or scheduling policy.
+  - Acceptance gates: measured event/timeline overlap proof (not wall-clock
+    alone); conflict detection/rejection; no unnecessary waits; numerical parity
+    and zero leaks; reproducible benchmark; documented failure-path safety and
+    ownership behavior; integration handoff.
+- **R16-B — Unified Multi-Tier Resource Foundations and Transitions**
+  - Scope: location-independent native resource descriptors for Storage, Host
+    and Device tiers; explicit transition operations with rollback and
+    in-flight protection; native per-tier accounting observations; staging
+    tests/proof/benchmark and handoff. forgeCORE owns the transition mechanisms
+    and native observations; RAMforge retains budgets, admission and eviction
+    decisions.
+  - Acceptance gates: real transitions and rollback; exact native per-tier byte
+    accounting; in-flight protection; zero leaks/corruption; compatibility with
+    existing R12–R15 contracts; explicit ownership-boundary review; handoff.
+
+**R16 milestone gate:** both R16-A and R16-B are independently accepted against
+their own gates before R16 is complete; combined-path integration evidence must
+confirm compatibility and resource lifetime safety across both workstreams.
+
+### R17 workstreams and acceptance gates
+
+Both workstreams are mandatory for R17 completion and remain distinct; R17-B
+capabilities must build on the coordination and execution mechanisms rather
+than creating parallel orchestration.
+
+- **R17-A — Cross-Resource Coordination**
+  - Scope: shared-registry cross-resource dependencies, leases and generations;
+    coordinated shutdown/release safety across dense, expert, paged-KV,
+    staging and CUDA resources without introducing a second registry. Scope is
+    limited to forgeCORE lifetime/safety coordination mechanisms; it does not
+    implement RAMforge admission, eviction, scheduling policy or runtime
+    supervision.
+  - Acceptance gates: real GPU/CPU replace, lease and shutdown scenarios without
+    corruption or leaks; cross-resource dependency enforcement; R15 safety and
+    quarantine lifetime invariants preserved; no duplicate registry; ownership
+    boundary check; handoff.
+- **R17-B — Advanced Capability Readiness**
+  - Scope: consumer-justified advanced capabilities built on R13–R16 mechanisms
+    and, where applicable, R17-A cross-resource coordination. Candidate areas
+    retained from the former advanced-readiness objective are extra MoE/KV
+    formats, MLA, mixed placement, and long-context/memory-pressure recovery;
+    each is scoped separately and only if a concrete consumer need justifies
+    it. No speculative API or unrestricted feature collection.
+  - Acceptance gates: each capability is independently justified, tested and
+    documented with per-capability evidence and explicit limitations; existing
+    R13/R14 public contracts remain compatible; no speculative API; capabilities
+    that depend on cross-resource coordination require R17-A mechanisms;
+    ownership boundary prevents RAMforge/Studio orchestration from moving into
+    forgeCORE; handoff.
+
+**R17 milestone gate:** both R17-A and R17-B are independently accepted against
+their own gates before R17 is complete. R17-A provides foundational coordination
+mechanisms; R17-B advanced capabilities may use those mechanisms but cannot
+substitute for them. Neither workstream authorizes RAMforge runtime policy or
+Studio workflow implementation.
 
 ## Current status
 
-R13 async execution foundation is implemented and validated (see
+R13 async execution foundation is implemented and validated publicly (see
 [`../R13_CUDA_ASYNC_EXECUTION.md`](../R13_CUDA_ASYNC_EXECUTION.md) and
 [`../evidence/R13_CUDA_ASYNC_EXECUTION/`](../evidence/R13_CUDA_ASYNC_EXECUTION/README.md)).
 
 A separate RAMforge M3-requested ownership extension was delivered on
-2026-12-18 without new native patches: per-resource deferred-release
-completion and native paged-KV D2D copy/fork/COW (see
+2026-12-18 without new native patches and is part of the public `52dd15a` code
+baseline: per-resource deferred-release completion and native paged-KV D2D
+copy/fork/COW (see
 [`../R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](../R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
-and `docs/evidence/R14_PAGED_KV_OWNERSHIP/`). The R14 overlapped scheduler
-and R15–R17 remain not started; no claims are made for them.
+and
+[`../evidence/R14_PAGED_KV_OWNERSHIP/`](../evidence/R14_PAGED_KV_OWNERSHIP/README.md)).
+The overlapped scheduler remains future work in R16.
+
+R15 native operation safety and its R15.1 corrections were completed locally on
+2026-12-18 without new native patches and without changing public R13/R14
+contract versions or C layouts (see
+[`../R15_NATIVE_OPERATION_SAFETY.md`](../R15_NATIVE_OPERATION_SAFETY.md),
+[`../R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](../R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
+[`../evidence/R15_NATIVE_OPERATION_SAFETY/`](../evidence/R15_NATIVE_OPERATION_SAFETY/README.md),
+and
+[`../evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`](../evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/README.md)).
+R15/R15.1 remain **LOCAL-ONLY / UNPUBLISHED**, are not part of the public
+forgeCORE contract, and have not been integrated or adopted by RAMforge
+(RAMforge remains pinned to `52dd15a`). Publication of R15/R15.1 remains a
+separate authorized decision.
+
+R16 (overlapped streaming execution and unified multi-tier resource foundations)
+and R17 (cross-resource coordination and advanced capability readiness) remain
+not started; no claims are made for them. R16 and R17 each retain two distinct,
+independently gated workstreams as defined above. This document records the
+approved roadmap direction and is not itself a public-publication claim; public
+publication remains a separate approval step.
