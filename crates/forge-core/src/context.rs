@@ -461,6 +461,12 @@ impl Drop for Context {
             if let Some(state) = self.gpu_paged_kv.take() {
                 std::mem::forget(state);
             }
+            if let Some(state) = self.paged_kv_state.take() {
+                // Native paged-KV registration stores raw pointers into these
+                // aligned host block allocations; retain them with the leaked
+                // native context until process exit.
+                std::mem::forget(state);
+            }
             let model_share = Rc::clone(&self.model);
             std::mem::forget(model_share);
             return;
