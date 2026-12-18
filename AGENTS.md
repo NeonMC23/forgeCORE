@@ -15,6 +15,25 @@ decisions, compatibility policy or validated evidence.
 - GitHub/issues/Project records coordinate work. They do not override
   repository ownership, architecture decisions or published contracts.
 
+## Operational journal (mandatory)
+
+The Forge Engineering Hub is mandatory operational context for every
+significant forgeCORE mission. A chat transcript alone is not an acceptable
+substitute for a Hub record.
+
+- At mission start, read the Hub README, repository instructions, relevant
+  active/blocked/review items and linked issues, decisions, contracts and
+  handoffs; check whether prior Hub information is stale.
+- During a mission, record significant decisions, blockers, public contract
+  changes, milestone progress, important commits/evidence, dependency-pin
+  changes and cross-repository handoffs in the Hub when they occur.
+- At coherent completion points, update repository/milestone/contract records
+  with exact commits, validation evidence, limitations, remaining work and the
+  next responsible owner.
+- Before mission completion, verify that the Hub reflects the actual
+  repository state and that no important decision, blocker or handoff remains
+  only in a chat transcript.
+
 ## Ownership and boundaries
 
 - Dependency direction is
