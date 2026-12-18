@@ -1144,6 +1144,7 @@ fn native_cuda_external_experts_shared_sessions_validation_and_release() {
     assert!(runtime.shutdown().is_ok());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_model_release_sync_case(
     runtime: &GpuRuntime,
     device: GpuDeviceId,
