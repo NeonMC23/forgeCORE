@@ -354,6 +354,9 @@ impl GpuPagedKvCopyOperation {
     }
 
     fn mark_failed(&self, failure: GpuFailure) {
+        if self.state.get() == GpuPagedKvCopyState::Failed {
+            return;
+        }
         self.state.set(GpuPagedKvCopyState::Failed);
         if self.failure.borrow().is_none() {
             *self.failure.borrow_mut() = Some(failure.clone());
@@ -429,6 +432,7 @@ impl GpuPagedKvCopyOperation {
             GpuPagedKvCopyState::Failed => GpuOperationSafetyState::FailedRetained,
         };
         let failed = self.state.get() == GpuPagedKvCopyState::Failed;
+        let completed = self.state.get() == GpuPagedKvCopyState::Completed;
         GpuOperationObservation {
             contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
             state,
@@ -438,13 +442,23 @@ impl GpuPagedKvCopyOperation {
             retained_read_leases: read_leases,
             retained_write_leases: write_leases,
             retained_tensors: 0,
-            retained_transfer_operations: if failed { 2 } else { 0 },
+            retained_transfer_operations: if completed { 0 } else { 2 },
             recovery: if failed {
                 GpuRecoveryRequirement::ProcessRestart
             } else {
                 GpuRecoveryRequirement::None
             },
         }
+    }
+
+    fn failure_error(&self) -> GpuError {
+        let message = self
+            .failure
+            .borrow()
+            .as_ref()
+            .map(|failure| failure.message.clone())
+            .unwrap_or_else(|| "paged KV copy failed".to_string());
+        GpuError::DeviceUnavailable(format!("paged KV copy failed: {message}"))
     }
 
     pub fn query(&mut self) -> Result<GpuPagedKvCopyState, GpuError> {
@@ -544,6 +558,10 @@ impl GpuPagedKvCopyOperation {
     }
 
     pub fn transfer_reports(&self) -> Result<(GpuTransferReport, GpuTransferReport), GpuError> {
+        match self.state.get() {
+            GpuPagedKvCopyState::Failed => return Err(self.failure_error()),
+            GpuPagedKvCopyState::Completed | GpuPagedKvCopyState::Pending => {}
+        }
         let k = match self.k_transfer.query() {
             Ok(report) => report
                 .ok_or_else(|| GpuError::NotReady("K D2D copy is still pending".to_string()))?,
@@ -3214,5 +3232,182 @@ impl Drop for GpuPagedKv {
         let _ = self.session.synchronize();
         self.pending_tensors.clear();
         let _ = self.store.registry.request_shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::safety::{process_safety_observation, GpuFailureCause};
+    use crate::gpu::{GpuBackend, GpuMemoryAccess, GpuTransferEndpoint, GpuTransferRequest};
+    use crate::native_streaming::NativeStreamingResourceRef;
+
+    fn build_copy_operation() -> GpuPagedKvCopyOperation {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let src_k = runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                32,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("src_k");
+        let dst_k = runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                32,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("dst_k");
+        let src_v = runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                32,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("src_v");
+        let dst_v = runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                32,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("dst_v");
+        let stream = runtime.default_stream(cpu).expect("default stream");
+        let k_transfer = runtime
+            .submit_transfer(
+                &stream,
+                GpuTransferRequest::new(
+                    GpuTransferEndpoint::buffer(&src_k, 0),
+                    GpuTransferEndpoint::buffer(&dst_k, 0),
+                    16,
+                ),
+            )
+            .expect("k transfer");
+        let v_transfer = runtime
+            .submit_transfer(
+                &stream,
+                GpuTransferRequest::new(
+                    GpuTransferEndpoint::buffer(&src_v, 0),
+                    GpuTransferEndpoint::buffer(&dst_v, 0),
+                    16,
+                ),
+            )
+            .expect("v transfer");
+        let event = runtime.create_event(cpu).expect("completion event");
+        let completion_fence = Some(GpuResourceFence::from_event(event));
+
+        let registry = NativeStreamingRegistry::new();
+        let descriptor = NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::PagedKv,
+            resource_id: 601,
+            resource_generation: 1,
+            tensor_name: Some("paged copy test".to_string()),
+            expert: None,
+            layer: Some(0),
+            byte_size: 64,
+            alignment: 64,
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership: NativeStreamingOwnership::RuntimeOwned,
+            immutable: false,
+            device: Some(cpu),
+        };
+        registry
+            .register(descriptor, Box::new(()), NativeBindingEvidence::default())
+            .expect("register");
+        let lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(601, 1)])
+            .expect("operation lease");
+        let observation = GpuPagedKvCopyObservation {
+            contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+            source_resource_id: 601,
+            source_resource_generation: 1,
+            source_block_id: 1,
+            source_block_generation: 1,
+            destination_resource_id: 2,
+            destination_resource_generation: 1,
+            destination_block_id: 2,
+            destination_block_generation: 1,
+            k_bytes: 16,
+            v_bytes: 16,
+            total_bytes: 32,
+            async_d2d: true,
+            k_direction: GpuTransferDirection::HostToHost,
+            v_direction: GpuTransferDirection::HostToHost,
+            host_staging_bytes: 0,
+        };
+        GpuPagedKvCopyOperation {
+            observation,
+            k_transfer,
+            v_transfer,
+            completion_fence,
+            operation_leases: Some(vec![lease]),
+            leases: None,
+            state: Cell::new(GpuPagedKvCopyState::Pending),
+            failure: RefCell::new(None),
+        }
+    }
+
+    #[test]
+    fn failed_copy_operation_quarantines_once_and_guards_reports() {
+        if std::env::var_os("FORGE_R15_COPY_OP_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::paged_kv::tests::failed_copy_operation_quarantines_once_and_guards_reports",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_COPY_OP_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(status.success(), "child copy-op test failed: {status}");
+            return;
+        }
+        let mut op = build_copy_operation();
+        let pending = op.safety();
+        assert_eq!(pending.state, GpuOperationSafetyState::InFlight);
+        assert_eq!(pending.retained_transfer_operations, 2);
+        assert_eq!(pending.retained_operation_leases, 1);
+        let failure = safety::new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::StagingRuntime,
+            "paged copy failed in test",
+        );
+        op.mark_failed(failure.clone());
+        op.mark_failed(failure.clone());
+        assert_eq!(op.state(), GpuPagedKvCopyState::Failed);
+        let failed = op.safety();
+        assert_eq!(failed.state, GpuOperationSafetyState::FailedRetained);
+        assert_eq!(failed.retained_transfer_operations, 2);
+        assert_eq!(failed.retained_operation_leases, 1);
+        assert_eq!(failed.failure.as_ref(), Some(&failure));
+        assert!(process_safety_observation().restart_required);
+        assert_eq!(process_safety_observation().counters.failures_observed, 1);
+        assert_eq!(failed.affected_resources, 1);
+
+        let _ = op.transfer_reports().expect_err("failed copy reports");
+        let _ = op
+            .transfer_reports()
+            .expect_err("repeated failed copy reports");
+        let _ = op.query().expect("failed state is cached");
+        assert_eq!(op.state(), GpuPagedKvCopyState::Failed);
+        assert_eq!(process_safety_observation().counters.failures_observed, 1);
+        // The retained operation lease was quarantined exactly once.
+        assert_eq!(failed.retained_operation_leases, 1);
     }
 }

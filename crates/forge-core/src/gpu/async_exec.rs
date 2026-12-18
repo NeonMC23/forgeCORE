@@ -200,6 +200,9 @@ impl GpuAsyncOperation {
     }
 
     fn mark_failed_with(&mut self, failure: GpuFailure) {
+        if self.state == GpuAsyncState::Failed {
+            return;
+        }
         self.state = GpuAsyncState::Failed;
         self.failure = Some(failure.clone());
         if let Some(operation_leases) = &self.operation_leases {

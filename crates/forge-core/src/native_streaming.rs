@@ -584,17 +584,27 @@ impl NativeStreamingRegistry {
         self.sync_quarantine();
         let inner = self.inner.borrow();
         let metrics = self.metrics.borrow();
-        let process_latched = safety::process_restart_required();
+        let process = safety::process_safety_observation();
+        let process_latched = process.restart_required;
         let quarantined = metrics.quarantine_failure.is_some() || process_latched;
-        let failure = metrics.quarantine_failure.clone().or_else(|| {
-            process_latched
-                .then(|| safety::process_safety_observation().failure)
-                .flatten()
-        });
+        let failure = metrics
+            .quarantine_failure
+            .clone()
+            .or_else(|| process_latched.then(|| process.failure.clone()).flatten());
         let health = if quarantined {
             GpuScopeHealth::Quarantined
         } else {
             GpuScopeHealth::Healthy
+        };
+        let live_resources = inner.resources.len() as u32;
+        let quarantined_resources = if quarantined {
+            if process_latched {
+                metrics.quarantine_resources.max(live_resources as u64)
+            } else {
+                metrics.quarantine_resources
+            }
+        } else {
+            0
         };
         GpuStreamingSafetyObservation {
             contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
@@ -607,21 +617,25 @@ impl NativeStreamingRegistry {
             fault_epoch: failure
                 .as_ref()
                 .map(|failure| failure.fault_epoch)
-                .unwrap_or(0),
+                .unwrap_or(if process_latched {
+                    process.fault_epoch
+                } else {
+                    0
+                }),
             failure,
-            live_resources: inner.resources.len() as u32,
-            quarantined_resources: if quarantined {
-                metrics.quarantine_resources.min(u32::MAX as u64) as u32
-            } else {
-                0
-            },
+            live_resources,
+            quarantined_resources: quarantined_resources.min(u32::MAX as u64) as u32,
             retained_operations: metrics.quarantine_operations_retained.min(u32::MAX as u64) as u32,
             can_accept_work: !quarantined && !inner.shutdown,
             can_shutdown: !quarantined && !inner.shutdown,
             counters: GpuFailureCounters {
                 failures_observed: metrics.quarantine_failures,
                 operations_retained: metrics.quarantine_operations_retained,
-                resources_quarantined: metrics.quarantine_resources,
+                resources_quarantined: if process_latched {
+                    metrics.quarantine_resources.max(live_resources as u64)
+                } else {
+                    metrics.quarantine_resources
+                },
             },
         }
     }
@@ -644,8 +658,13 @@ impl NativeStreamingRegistry {
                 "resource_id {resource_id}"
             )));
         }
-        let quarantined = metrics.quarantine_failure.is_some();
-        let failure = metrics.quarantine_failure.clone();
+        let process = safety::process_safety_observation();
+        let process_latched = process.restart_required;
+        let quarantined = metrics.quarantine_failure.is_some() || process_latched;
+        let failure = metrics
+            .quarantine_failure
+            .clone()
+            .or_else(|| process_latched.then(|| process.failure.clone()).flatten());
         Ok(GpuResourceSafetyObservation {
             contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
             resource_id,
@@ -654,7 +673,11 @@ impl NativeStreamingRegistry {
             fault_epoch: failure
                 .as_ref()
                 .map(|failure| failure.fault_epoch)
-                .unwrap_or(0),
+                .unwrap_or(if process_latched {
+                    process.fault_epoch
+                } else {
+                    0
+                }),
             failure,
         })
     }
@@ -1354,6 +1377,7 @@ impl NativeStreamingRegistry {
             cores,
             resources: resources.to_vec(),
             metrics: Rc::clone(&self.metrics),
+            quarantined: Cell::new(false),
         })
     }
 
@@ -1773,6 +1797,7 @@ pub struct NativeStreamingOperationLease {
     cores: Vec<Rc<ResourceCore>>,
     resources: Vec<NativeStreamingResourceRef>,
     metrics: Rc<RefCell<SharedMetrics>>,
+    quarantined: Cell<bool>,
 }
 
 impl NativeStreamingOperationLease {
@@ -1781,6 +1806,9 @@ impl NativeStreamingOperationLease {
     }
 
     pub(crate) fn quarantine(&self, failure: GpuFailure) {
+        if self.quarantined.replace(true) {
+            return;
+        }
         for core in &self.cores {
             core.quarantined.set(true);
         }
@@ -1824,7 +1852,8 @@ impl Drop for NativeStreamingOperationLease {
 
 impl Drop for NativeStreamingRegistry {
     fn drop(&mut self) {
-        let quarantined = self.metrics.borrow().quarantine_failure.is_some();
+        let quarantined = self.metrics.borrow().quarantine_failure.is_some()
+            || safety::process_restart_required();
         if !quarantined {
             return;
         }
@@ -2350,5 +2379,81 @@ mod tests {
         assert!(completion2.is_destroyed());
         assert_ne!(completion2.query().resource_generation, 1);
         assert_eq!(completion1.query(), before);
+    }
+
+    #[test]
+    fn operation_lease_quarantine_is_idempotent_and_updates_resource_safety() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 501, 1, true),
+                Box::new("quarantine probe"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(501, 1)])
+            .unwrap();
+        let failure = safety::new_failure(
+            crate::gpu::safety::GpuFailureCause::Unknown,
+            safety::GpuFailureSource::GgmlBackend,
+            "operation lease quarantine",
+        );
+        lease.quarantine(failure.clone());
+        lease.quarantine(failure.clone());
+        let safety = registry.safety_observation();
+        assert_eq!(safety.health, GpuScopeHealth::Quarantined);
+        assert_eq!(safety.retained_operations, 1);
+        assert_eq!(safety.counters.operations_retained, 1);
+        assert_eq!(safety.counters.failures_observed, 1);
+        assert!(safety.quarantined_resources >= 1);
+        let resource = registry.resource_safety(501, 1).unwrap();
+        assert!(resource.quarantined);
+        assert_eq!(resource.fault_epoch, failure.fault_epoch);
+        assert_eq!(resource.failure.as_ref(), Some(&failure));
+    }
+
+    #[test]
+    fn process_latch_quarantines_streaming_resource_observation_in_child() {
+        if std::env::var_os("FORGE_R15_STREAMING_LATCH_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "native_streaming::tests::process_latch_quarantines_streaming_resource_observation_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_STREAMING_LATCH_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child streaming latch test failed: {status}"
+            );
+            return;
+        }
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::PagedKv, 502, 1, true),
+                Box::new("process latch probe"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let failure = safety::new_failure(
+            crate::gpu::safety::GpuFailureCause::CudaDriver { code: 700 },
+            safety::GpuFailureSource::CudaDriver,
+            "process latch streaming resource",
+        );
+        assert!(safety::latch_process(&failure, 1, 1));
+        let resource = registry.resource_safety(502, 1).unwrap();
+        assert!(resource.quarantined);
+        assert_eq!(resource.fault_epoch, failure.fault_epoch);
+        assert_eq!(resource.failure.as_ref(), Some(&failure));
+        let safety = registry.safety_observation();
+        assert_eq!(safety.health, GpuScopeHealth::Quarantined);
+        assert!(safety.quarantined_resources >= 1);
+        assert!(!safety.can_accept_work);
+        assert!(!safety.can_shutdown);
     }
 }
