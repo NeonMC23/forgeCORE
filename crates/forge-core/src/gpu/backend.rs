@@ -506,7 +506,7 @@ impl GpuGgmlSession {
         source: &GpuBuffer,
         source_offset: u64,
     ) -> Result<u64, GpuError> {
-        self.ensure_runtime_open()?;
+        self.ensure_can_submit()?;
         self.check_tensor(tensor, "upload_tensor_from_host_buffer")?;
         if source.device() != self.mapping.gpu_device {
             return Err(GpuError::InvalidArgument(format!(
@@ -533,7 +533,7 @@ impl GpuGgmlSession {
         destination: &GpuBuffer,
         destination_offset: u64,
     ) -> Result<u64, GpuError> {
-        self.ensure_runtime_open()?;
+        self.ensure_can_submit()?;
         self.check_tensor(tensor, "download_tensor_to_host_buffer")?;
         if destination.device() != self.mapping.gpu_device {
             return Err(GpuError::InvalidArgument(format!(

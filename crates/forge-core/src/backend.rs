@@ -27,6 +27,21 @@ impl Drop for BackendInner {
     }
 }
 
+impl BackendInner {
+    pub(crate) fn ensure_execution_allowed(&self) -> Result<()> {
+        ensure_device_execution_allowed(self.device_type)
+    }
+}
+
+pub(crate) fn ensure_device_execution_allowed(device_type: DeviceType) -> Result<()> {
+    if device_type != DeviceType::Cpu && crate::gpu::safety::process_restart_required() {
+        return Err(Error::backend(
+            "process GPU safety state is quarantined; restart the process",
+        ));
+    }
+    Ok(())
+}
+
 /// An owned ggml backend (compute device context).
 #[derive(Clone)]
 pub struct Backend {
@@ -78,6 +93,7 @@ impl Backend {
                 device::device_count()
             )));
         }
+        ensure_device_execution_allowed(info.device_type)?;
         // SAFETY: index is bounds-checked, so the device handle is valid;
         // NULL params select defaults; NULL returns are checked.
         unsafe {
@@ -143,7 +159,14 @@ impl Backend {
     /// Block until all work queued on this backend completes. The
     /// native wrapper NULL-checks the interface pointer, so this is
     /// total (a no-op on synchronous backends such as CPU).
+    ///
+    /// After a process-wide GPU safety quarantine this becomes a no-op for
+    /// non-CPU backends: the native synchronize call is void/abort-prone and
+    /// the R15 safety contract requires refusing it after quarantine.
     pub fn synchronize(&self) {
+        if self.inner.ensure_execution_allowed().is_err() {
+            return;
+        }
         // SAFETY: raw is a live backend.
         unsafe { forge_sys::ggml_backend_synchronize(self.inner.raw) };
     }
@@ -204,5 +227,9 @@ impl Backend {
 
     pub(crate) fn inner(&self) -> &Rc<BackendInner> {
         &self.inner
+    }
+
+    pub(crate) fn ensure_execution_allowed(&self) -> Result<()> {
+        self.inner.ensure_execution_allowed()
     }
 }

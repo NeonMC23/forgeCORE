@@ -313,6 +313,7 @@ impl Tensor {
     /// Contents are undefined until written by an op, an upload, or a
     /// fill. Quantized dtypes require a block-divisible dim 0.
     pub fn empty(backend: &Backend, dtype: DType, shape: &[usize]) -> Result<Self> {
+        backend.ensure_execution_allowed()?;
         let shape = normalize_shape(shape);
         let (ne, _) = checked_ne(dtype, &shape)?;
         let ctx = new_ctx(1)?;
@@ -572,6 +573,7 @@ impl Tensor {
     /// element order; a contiguous view writes through to the parent
     /// region it covers).
     pub fn upload_f32(&self, data: &[f32]) -> Result<()> {
+        self.backend.ensure_execution_allowed()?;
         if self.dtype != DType::F32 {
             return Err(Error::unsupported(format!(
                 "F32 upload needs an F32 tensor, got {}",
@@ -606,6 +608,7 @@ impl Tensor {
 
     /// Upload I32 row data into this tensor.
     pub fn upload_i32(&self, data: &[i32]) -> Result<()> {
+        self.backend.ensure_execution_allowed()?;
         if self.dtype != DType::I32 {
             return Err(Error::unsupported(format!(
                 "I32 upload needs an I32 tensor, got {}",
@@ -639,6 +642,7 @@ impl Tensor {
     /// Upload raw bytes into this tensor's full footprint (any dtype,
     /// any strides; `bytes.len()` must equal [`nbytes`](Self::nbytes)).
     pub fn upload_bytes(&self, bytes: &[u8]) -> Result<()> {
+        self.backend.ensure_execution_allowed()?;
         let nbytes = self.nbytes();
         if nbytes != bytes.len() {
             return Err(Error::invalid(format!(
@@ -661,6 +665,7 @@ impl Tensor {
 
     /// Download an F32 tensor to the host.
     pub fn to_vec_f32(&self) -> Result<Vec<f32>> {
+        self.backend.ensure_execution_allowed()?;
         if self.dtype != DType::F32 {
             return Err(Error::unsupported(format!(
                 "host download only supports F32, got {}",
@@ -692,6 +697,7 @@ impl Tensor {
 
     /// Download an I32 tensor to the host.
     pub fn to_vec_i32(&self) -> Result<Vec<i32>> {
+        self.backend.ensure_execution_allowed()?;
         if self.dtype != DType::I32 {
             return Err(Error::unsupported(format!(
                 "I32 download needs an I32 tensor, got {}",
@@ -723,6 +729,7 @@ impl Tensor {
     /// Download this tensor's full footprint as raw bytes (any dtype,
     /// any strides).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.backend.ensure_execution_allowed()?;
         let nbytes = self.nbytes();
         let mut out = vec![0u8; nbytes];
         // SAFETY: out holds exactly nbytes of live host memory;
@@ -741,6 +748,7 @@ impl Tensor {
     /// Fill every element of a contiguous F32 tensor with `value`
     /// (native `ggml_set_f32`, in place).
     pub fn fill_f32(&self, value: f32) -> Result<()> {
+        self.backend.ensure_execution_allowed()?;
         if self.dtype != DType::F32 {
             return Err(Error::unsupported(format!(
                 "F32 fill needs an F32 tensor, got {}",
@@ -788,6 +796,8 @@ impl Tensor {
     /// path resolves them onto the parent buffer) but are refused
     /// symmetrically rather than relying on that path.
     pub fn copy_into(&self, dst: &Tensor) -> Result<()> {
+        self.backend.ensure_execution_allowed()?;
+        dst.backend.ensure_execution_allowed()?;
         if self.dtype != dst.dtype {
             return Err(Error::invalid(format!(
                 "copy needs matching dtypes, got {} and {}",

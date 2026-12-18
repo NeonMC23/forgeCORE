@@ -308,6 +308,7 @@ impl<'t> Graph<'t> {
                 ));
             }
         }
+        backend.ensure_execution_allowed()?;
         // SAFETY: backend matches the graph's, tensors and buffers
         // are borrowed live; the status code is mapped below.
         unsafe {
@@ -355,6 +356,7 @@ impl Plan<'_> {
     /// Execute the plan (results land in the graph's output tensors;
     /// re-upload inputs and call again to re-run).
     pub fn compute(&self) -> Result<()> {
+        self.backend.ensure_execution_allowed()?;
         // SAFETY: the plan was created for this backend and borrows
         // a live graph whose tensors and buffers are live; the
         // status code is mapped below.

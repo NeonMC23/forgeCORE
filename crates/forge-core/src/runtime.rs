@@ -186,6 +186,12 @@ fn finish_impl(
         unsafe { forge_sys::ggml_free(ctx) };
         return Err(Error::backend(format!("{op}: ggml node creation failed")));
     }
+    if let Err(error) = backend.ensure_execution_allowed() {
+        // SAFETY: ctx is live and uniquely owned here; no backend buffer was
+        // allocated yet.
+        unsafe { forge_sys::ggml_free(ctx) };
+        return Err(error);
+    }
     // SAFETY: backend/ctx are live; the graph helpers only assert
     // liveness; compute status is mapped below.
     unsafe {

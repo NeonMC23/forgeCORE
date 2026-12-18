@@ -487,6 +487,39 @@ mod tests {
         let error = super::super::super::Model::load_with_options(&fixture, &gpu_options)
             .expect_err("GPU model load must be refused after process latch");
         assert!(error.to_string().starts_with("context error: "), "{error}");
+
+        // C4: public Backend/Graph/Plan execution stays usable for CPU, while
+        // GPU backend opening/execution is refused by the process latch.
+        use super::super::super::{add, enumerate_devices, Backend, DeviceType, Graph, Tensor};
+        let cpu_info = enumerate_devices()
+            .into_iter()
+            .find(|device| device.device_type == DeviceType::Cpu)
+            .expect("CPU device");
+        let backend = Backend::open_device(&cpu_info).expect("CPU backend after GPU latch");
+        let left = Tensor::from_f32(&backend, &[2], &[1.0, 2.0]).expect("CPU tensor");
+        let right = Tensor::from_f32(&backend, &[2], &[2.0, 3.0]).expect("CPU tensor");
+        let sum = add(&left, &right).expect("CPU eager op after GPU latch");
+        assert_eq!(sum.to_vec_f32().expect("CPU download"), vec![3.0, 5.0]);
+        let mut graph = Graph::with_capacity(16).expect("CPU graph");
+        graph.add_output(&sum).expect("graph output");
+        graph
+            .compute(&backend)
+            .expect("CPU graph compute after GPU latch");
+        let plan = graph.plan(&backend).expect("CPU plan");
+        plan.compute().expect("CPU plan compute after GPU latch");
+
+        let mut fake_gpu = cpu_info.clone();
+        fake_gpu.device_type = DeviceType::Gpu;
+        fake_gpu.name = "FAKE_GPU".to_string();
+        let error = Backend::open_device(&fake_gpu)
+            .expect_err("GPU backend open must be refused after process latch");
+        assert!(error.to_string().contains("quarantined"), "{error}");
+        assert!(
+            super::super::super::backend::ensure_device_execution_allowed(DeviceType::Gpu).is_err()
+        );
+        assert!(
+            super::super::super::backend::ensure_device_execution_allowed(DeviceType::Cpu).is_ok()
+        );
     }
 
     #[test]
