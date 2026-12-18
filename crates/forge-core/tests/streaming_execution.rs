@@ -326,6 +326,7 @@ struct HandlerCore {
     fail_layer: Option<u32>,
     fail_after_bind_layer: Option<u32>,
     manual_cleanup: bool,
+    tensor_limit: Option<usize>,
     next_resource: u64,
     next_window: u64,
     pending: BTreeMap<u64, Vec<PendingBinding>>,
@@ -353,9 +354,10 @@ impl StreamingExpertHandler for TestStreamingHandler {
             .get(&request.layer)
             .cloned()
             .unwrap_or_default();
+        let tensor_limit = core.tensor_limit.unwrap_or(names.len());
         let mut pending = Vec::new();
         for &expert in &request.unique_experts {
-            for name in &names {
+            for name in names.iter().take(tensor_limit) {
                 let bytes = core
                     .slices
                     .get(&(request.layer, expert, name.clone()))
@@ -477,6 +479,7 @@ fn build_expert_handler(
         fail_layer,
         fail_after_bind_layer: None,
         manual_cleanup: true,
+        tensor_limit: None,
         next_resource: 1000,
         next_window: 10,
         pending: BTreeMap::new(),
@@ -1334,5 +1337,263 @@ fn streaming_release_auto_cleanup_retires_unhandled_resources() {
     assert_eq!(state.total_copy_bytes, 0);
     assert_eq!(context.expert_lifecycle_state().unwrap().active_windows, 0);
     assert!(context.expert_bindings().unwrap().is_empty());
+    context.clear_streaming_expert_demand_handler().unwrap();
+}
+
+#[test]
+fn dynamic_expert_partial_tensor_binding_falls_back_per_slot() {
+    let model = load_model(&dsv4_fixture());
+    let vocab = model.vocab_size().unwrap();
+    let mut baseline = Context::open(&model, &dsv4_options()).unwrap();
+    let baseline0 = decode_tokens(&mut baseline, vocab, &[1], 0);
+    drop(baseline);
+
+    let mut context = Context::open(&model, &dsv4_options()).unwrap();
+    let (handler, core) = build_expert_handler(&model, None, None);
+    // Bind only one of the three routed tensors for each MoE layer; the other
+    // two routed tensors must still execute via model-owned storage.
+    core.borrow_mut().tensor_limit = Some(1);
+    context
+        .set_streaming_expert_demand_handler(Box::new(handler))
+        .unwrap();
+    let got = decode_tokens(&mut context, vocab, &[1], 0);
+    context.synchronize();
+    assert_eq!(max_abs_diff(&baseline0, &got), 0.0);
+
+    let core_ref = core.borrow();
+    assert_eq!(core_ref.register_calls, 2);
+    assert_eq!(core_ref.releases.len(), 2, "two MoE layers");
+    for release in &core_ref.releases {
+        assert_eq!(release.outcome, ExpertWindowOutcome::Completed);
+        assert_eq!(release.tensor_names.len(), 1);
+        assert_eq!(release.consume_counts.len(), 1);
+        assert!(
+            release.consume_counts.iter().all(|&(_, count)| count > 0),
+            "the one externally bound routed tensor must be consumed externally"
+        );
+    }
+    drop(core_ref);
+    let state = context.streaming_state().unwrap();
+    assert_eq!(state.registered_expert_resources, 0);
+    assert_eq!(state.bound_expert_resources, 0);
+    assert!(state.total_expert_consumptions > 0);
+    assert_eq!(state.total_copy_bytes, 0);
+    assert_eq!(context.expert_lifecycle_state().unwrap().active_windows, 0);
+    context.clear_streaming_expert_demand_handler().unwrap();
+}
+
+struct ReplacementSlot {
+    bad_id: u64,
+    good_id: u64,
+    tensor_name: String,
+    expert: u32,
+}
+
+struct ReplacementCore {
+    tensors_by_layer: BTreeMap<u32, String>,
+    slices: BTreeMap<(u32, u32), Vec<u8>>,
+    pending: BTreeMap<u64, Vec<ReplacementSlot>>,
+    releases: Vec<(u32, Vec<(u64, u64)>)>,
+    next_resource: u64,
+    next_window: u64,
+    register_calls: usize,
+    bind_calls: usize,
+}
+
+struct ReplacementHandler {
+    core: Rc<RefCell<ReplacementCore>>,
+}
+
+impl StreamingExpertHandler for ReplacementHandler {
+    fn on_expert_demand(
+        &mut self,
+        execution: &mut StreamingExecution<'_>,
+        request: &ExpertDemandRequest,
+    ) -> Result<u64, String> {
+        let mut core = self.core.borrow_mut();
+        let tensor_name = core
+            .tensors_by_layer
+            .get(&request.layer)
+            .cloned()
+            .ok_or_else(|| format!("no routed tensor for layer {}", request.layer))?;
+        let mut slots = Vec::new();
+        for &expert in &request.unique_experts {
+            let bytes = core
+                .slices
+                .get(&(request.layer, expert))
+                .cloned()
+                .ok_or_else(|| {
+                    format!("missing slice for layer {} expert {expert}", request.layer)
+                })?;
+            let bad_id = core.next_resource;
+            core.next_resource += 1;
+            let good_id = core.next_resource;
+            core.next_resource += 1;
+            let bad_buffer =
+                StreamingHostBuffer::zeroed(bytes.len()).map_err(|error| error.to_string())?;
+            execution
+                .register_expert_buffer(bad_id, 1, &tensor_name, expert, bad_buffer)
+                .map_err(|error| error.to_string())?;
+            let first = execution
+                .bind_expert_resource(bad_id, 1, 0)
+                .map_err(|error| error.to_string())?;
+            let good_buffer =
+                StreamingHostBuffer::from_bytes(&bytes).map_err(|error| error.to_string())?;
+            execution
+                .register_expert_buffer(good_id, 1, &tensor_name, expert, good_buffer)
+                .map_err(|error| error.to_string())?;
+            let replacement = execution
+                .bind_expert_resource(good_id, 1, first.binding_generation)
+                .map_err(|error| error.to_string())?;
+            if replacement.replaced_count != 1 || replacement.bound_count != 1 {
+                return Err(format!(
+                    "expected one callback-scoped replacement, got {:?}",
+                    replacement
+                ));
+            }
+            core.register_calls += 2;
+            core.bind_calls += 2;
+            slots.push(ReplacementSlot {
+                bad_id,
+                good_id,
+                tensor_name: tensor_name.clone(),
+                expert,
+            });
+        }
+        let window = core.next_window;
+        core.next_window += 1;
+        core.pending.insert(window, slots);
+        Ok(window)
+    }
+
+    fn on_expert_release(
+        &mut self,
+        execution: &mut StreamingExecution<'_>,
+        request: &ExpertReleaseRequest,
+    ) -> Result<(), String> {
+        let mut core = self.core.borrow_mut();
+        let slots = core
+            .pending
+            .remove(&request.window_id)
+            .ok_or_else(|| format!("unknown window {}", request.window_id))?;
+        let observations = execution
+            .resources(Some(StreamingResourceKind::Expert))
+            .map_err(|error| error.to_string())?;
+        let mut counts = Vec::new();
+        for slot in &slots {
+            let bad = observations
+                .iter()
+                .find(|item| item.resource_id == slot.bad_id)
+                .ok_or_else(|| format!("replaced resource {} missing", slot.bad_id))?;
+            let good = observations
+                .iter()
+                .find(|item| item.resource_id == slot.good_id)
+                .ok_or_else(|| format!("replacement resource {} missing", slot.good_id))?;
+            if bad.bound || bad.consume_count != 0 {
+                return Err(format!(
+                    "replaced resource {} must remain unbound and unconsumed (bound={}, count={})",
+                    slot.bad_id, bad.bound, bad.consume_count
+                ));
+            }
+            if !good.bound
+                || good.consume_count == 0
+                || good.copied_bytes != 0
+                || good.tensor_name != slot.tensor_name
+                || good.expert != Some(slot.expert)
+            {
+                return Err(format!(
+                    "replacement resource {} observation mismatch (bound={}, count={})",
+                    slot.good_id, good.bound, good.consume_count
+                ));
+            }
+            counts.push((bad.consume_count, good.consume_count));
+            execution
+                .unbind_resource(StreamingResourceKind::Expert, slot.good_id, 1, 0)
+                .map_err(|error| error.to_string())?;
+            execution
+                .unregister_resource(StreamingResourceKind::Expert, slot.good_id, 1, 0)
+                .map_err(|error| error.to_string())?;
+            execution
+                .unregister_resource(StreamingResourceKind::Expert, slot.bad_id, 1, 0)
+                .map_err(|error| error.to_string())?;
+        }
+        core.releases.push((request.layer, counts));
+        Ok(())
+    }
+}
+
+#[test]
+fn dynamic_callback_scoped_replacement_consumes_latest_binding_and_cleans_old() {
+    let model = load_model(&dsv4_fixture());
+    let vocab = model.vocab_size().unwrap();
+    let mut baseline = Context::open(&model, &dsv4_options()).unwrap();
+    let baseline0 = decode_tokens(&mut baseline, vocab, &[1], 0);
+    let baseline1 = decode_tokens(&mut baseline, vocab, &[2], 1);
+    drop(baseline);
+
+    let mut tensors_by_layer = BTreeMap::new();
+    let mut slices = BTreeMap::new();
+    for tensor in model.expert_tensors().unwrap() {
+        if tensor.kind != ExpertTensorKind::Routed || !tensor.bindable {
+            continue;
+        }
+        let Some(layer) = tensor.layer else {
+            continue;
+        };
+        if tensors_by_layer.contains_key(&layer) {
+            continue;
+        }
+        for expert in 0..tensor.n_expert {
+            let bytes = read_tensor(
+                &model,
+                &tensor.name,
+                tensor.slice_bytes as usize,
+                u64::from(expert) * tensor.slice_bytes,
+            );
+            slices.insert((layer, expert), bytes);
+        }
+        tensors_by_layer.insert(layer, tensor.name);
+    }
+    let core = Rc::new(RefCell::new(ReplacementCore {
+        tensors_by_layer,
+        slices,
+        pending: BTreeMap::new(),
+        releases: Vec::new(),
+        next_resource: 2000,
+        next_window: 20,
+        register_calls: 0,
+        bind_calls: 0,
+    }));
+    let mut context = Context::open(&model, &dsv4_options()).unwrap();
+    context
+        .set_streaming_expert_demand_handler(Box::new(ReplacementHandler {
+            core: Rc::clone(&core),
+        }))
+        .unwrap();
+    let got0 = decode_tokens(&mut context, vocab, &[1], 0);
+    context.synchronize();
+    let got1 = decode_tokens(&mut context, vocab, &[2], 1);
+    context.synchronize();
+    assert_eq!(max_abs_diff(&baseline0, &got0), 0.0);
+    assert_eq!(max_abs_diff(&baseline1, &got1), 0.0);
+
+    let core_ref = core.borrow();
+    assert_eq!(core_ref.register_calls, 8, "2 layers x 2 tokens x bad+good");
+    assert_eq!(core_ref.bind_calls, 8);
+    assert_eq!(core_ref.releases.len(), 4, "2 layers x 2 tokens");
+    for (_, counts) in &core_ref.releases {
+        assert_eq!(counts.len(), 1);
+        for &(bad_count, good_count) in counts {
+            assert_eq!(bad_count, 0);
+            assert!(good_count > 0);
+        }
+    }
+    drop(core_ref);
+    let state = context.streaming_state().unwrap();
+    assert_eq!(state.registered_expert_resources, 0);
+    assert_eq!(state.bound_expert_resources, 0);
+    assert!(state.total_expert_consumptions >= 4);
+    assert_eq!(state.total_copy_bytes, 0);
+    assert_eq!(context.expert_lifecycle_state().unwrap().active_windows, 0);
     context.clear_streaming_expert_demand_handler().unwrap();
 }
