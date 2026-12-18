@@ -10,13 +10,16 @@
 //! a contiguous backend-owned cache. Metadata/page-table bytes are uploaded
 //! separately and counted; K/V payload copy bytes remain zero.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_void, CString};
+use std::mem::ManuallyDrop;
 use std::os::raw::c_int;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use forge_staging::gpu_driver as raw;
 
 use crate::batch::SeqId;
 use crate::dtype::DType;
@@ -24,6 +27,11 @@ use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuA
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState, GpuGgmlResourceContract, GpuGgmlSession,
     GpuGgmlSynchronization,
+};
+use crate::gpu::safety::{
+    self, GpuFailure, GpuFailureCause, GpuFailureSource, GpuOperationObservation,
+    GpuOperationSafetyState, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
+    GpuStreamingSafetyObservation,
 };
 use crate::gpu::{
     GpuBuffer, GpuDeviceId, GpuError, GpuEventState, GpuMemoryOwnership, GpuMemoryPlacement,
@@ -299,10 +307,11 @@ pub struct GpuPagedKvCopyOperation {
     observation: GpuPagedKvCopyObservation,
     k_transfer: GpuTransfer,
     v_transfer: GpuTransfer,
-    completion_fence: GpuResourceFence,
-    operation_leases: Vec<NativeStreamingOperationLease>,
-    leases: Vec<NativeStreamingLease>,
-    state: GpuPagedKvCopyState,
+    completion_fence: Option<GpuResourceFence>,
+    operation_leases: Option<Vec<NativeStreamingOperationLease>>,
+    leases: Option<Vec<NativeStreamingLease>>,
+    state: Cell<GpuPagedKvCopyState>,
+    failure: RefCell<Option<GpuFailure>>,
 }
 
 impl std::fmt::Debug for GpuPagedKvCopyOperation {
@@ -310,8 +319,11 @@ impl std::fmt::Debug for GpuPagedKvCopyOperation {
         formatter
             .debug_struct("GpuPagedKvCopyOperation")
             .field("observation", &self.observation)
-            .field("state", &self.state)
-            .field("event_id", &self.completion_fence.event_id())
+            .field("state", &self.state.get())
+            .field(
+                "event_id",
+                &self.completion_fence.as_ref().map(|fence| fence.event_id()),
+            )
             .finish()
     }
 }
@@ -322,50 +334,146 @@ impl GpuPagedKvCopyOperation {
     }
 
     pub fn completion_fence(&self) -> &GpuResourceFence {
-        &self.completion_fence
+        self.completion_fence
+            .as_ref()
+            .expect("copy completion fence is retained while handle is live")
     }
 
     pub fn state(&self) -> GpuPagedKvCopyState {
-        self.state
+        self.state.get()
     }
 
     fn release_retentions(&mut self) {
-        self.leases.clear();
-        self.operation_leases.clear();
-    }
-
-    fn mark_failed(&mut self) {
-        self.state = GpuPagedKvCopyState::Failed;
-        self.release_retentions();
+        let _ = self.operation_leases.take();
+        let _ = self.leases.take();
     }
 
     fn mark_completed(&mut self) {
-        self.state = GpuPagedKvCopyState::Completed;
+        self.state.set(GpuPagedKvCopyState::Completed);
         self.release_retentions();
     }
 
+    fn mark_failed(&self, failure: GpuFailure) {
+        self.state.set(GpuPagedKvCopyState::Failed);
+        if self.failure.borrow().is_none() {
+            *self.failure.borrow_mut() = Some(failure.clone());
+        }
+        if let Some(operation_leases) = &self.operation_leases {
+            for lease in operation_leases {
+                lease.quarantine(failure.clone());
+            }
+        }
+        let retained_operations = self
+            .operation_leases
+            .as_ref()
+            .map_or(1, |leases| leases.len().max(1) as u64);
+        let mut resources = BTreeSet::new();
+        if let Some(leases) = &self.operation_leases {
+            for lease in leases {
+                for reference in lease.resources() {
+                    resources.insert(reference.resource_id);
+                }
+            }
+        }
+        if let Some(leases) = &self.leases {
+            for lease in leases {
+                resources.insert(lease.resource_id());
+            }
+        }
+        safety::latch_process(&failure, retained_operations, resources.len() as u64);
+    }
+
+    fn mark_failed_from_error(&self, error: &GpuError) {
+        let code = unsafe { raw::fgpu_last_cuda_result() };
+        let failure = safety::failure_from_error(
+            error,
+            GpuFailureSource::StagingRuntime,
+            (code != 0).then_some(code),
+        );
+        self.mark_failed(failure);
+    }
+
+    fn affected_resources(&self) -> u32 {
+        let mut resources = BTreeSet::new();
+        if let Some(leases) = &self.operation_leases {
+            for lease in leases {
+                for reference in lease.resources() {
+                    resources.insert(reference.resource_id);
+                }
+            }
+        }
+        if let Some(leases) = &self.leases {
+            for lease in leases {
+                resources.insert(lease.resource_id());
+            }
+        }
+        resources.len().min(u32::MAX as usize) as u32
+    }
+
+    /// Bounded safety observation for this paged-KV copy operation.
+    pub fn safety(&self) -> GpuOperationObservation {
+        let operation_leases = self.operation_leases.as_ref().map_or(0, Vec::len);
+        let mut read_leases = 0u32;
+        let mut write_leases = 0u32;
+        if let Some(leases) = &self.leases {
+            for lease in leases {
+                match lease.mode() {
+                    NativeStreamingLeaseMode::SharedRead => read_leases += 1,
+                    NativeStreamingLeaseMode::ExclusiveWrite => write_leases += 1,
+                }
+            }
+        }
+        let state = match self.state.get() {
+            GpuPagedKvCopyState::Pending => GpuOperationSafetyState::InFlight,
+            GpuPagedKvCopyState::Completed => GpuOperationSafetyState::Completed,
+            GpuPagedKvCopyState::Failed => GpuOperationSafetyState::FailedRetained,
+        };
+        let failed = self.state.get() == GpuPagedKvCopyState::Failed;
+        GpuOperationObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            state,
+            failure: self.failure.borrow().clone(),
+            affected_resources: self.affected_resources(),
+            retained_operation_leases: operation_leases.min(u32::MAX as usize) as u32,
+            retained_read_leases: read_leases,
+            retained_write_leases: write_leases,
+            retained_tensors: 0,
+            retained_transfer_operations: if failed { 2 } else { 0 },
+            recovery: if failed {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+        }
+    }
+
     pub fn query(&mut self) -> Result<GpuPagedKvCopyState, GpuError> {
-        if self.state != GpuPagedKvCopyState::Pending {
-            return Ok(self.state);
+        if self.state.get() != GpuPagedKvCopyState::Pending {
+            return Ok(self.state.get());
         }
         let k_report = match self.k_transfer.query() {
             Ok(report) => report,
             Err(error) => {
-                self.mark_failed();
+                self.mark_failed_from_error(&error);
                 return Err(error);
             }
         };
         let v_report = match self.v_transfer.query() {
             Ok(report) => report,
             Err(error) => {
-                self.mark_failed();
+                self.mark_failed_from_error(&error);
                 return Err(error);
             }
         };
-        let fence_state = match self.completion_fence.query() {
+        let fence_state = match self
+            .completion_fence
+            .as_ref()
+            .expect("pending copy retains completion fence")
+            .query()
+        {
             Ok(state) => state,
             Err(error) => {
-                self.mark_failed();
+                self.mark_failed_from_error(&error);
                 return Err(error);
             }
         };
@@ -385,7 +493,12 @@ impl GpuPagedKvCopyOperation {
             }
             GpuEventState::Pending => Ok(GpuPagedKvCopyState::Pending),
             GpuEventState::NeverRecorded => {
-                self.mark_failed();
+                let failure = safety::new_failure(
+                    GpuFailureCause::EventNotRecorded,
+                    GpuFailureSource::StagingRuntime,
+                    "paged KV copy completion event was not recorded",
+                );
+                self.mark_failed(failure);
                 Err(GpuError::InvalidState(
                     "paged KV copy completion event was not recorded".to_string(),
                 ))
@@ -396,19 +509,24 @@ impl GpuPagedKvCopyOperation {
     /// Block on the copy's own completion fence (targeted wait, not a global
     /// backend/device synchronization).
     pub fn wait(&mut self) -> Result<GpuPagedKvCopyState, GpuError> {
-        if self.state != GpuPagedKvCopyState::Pending {
-            return Ok(self.state);
+        if self.state.get() != GpuPagedKvCopyState::Pending {
+            return Ok(self.state.get());
         }
-        if let Err(error) = self.completion_fence.wait() {
-            self.mark_failed();
+        let wait_result = self
+            .completion_fence
+            .as_ref()
+            .expect("pending copy retains completion fence")
+            .wait();
+        if let Err(error) = wait_result {
+            self.mark_failed_from_error(&error);
             return Err(error);
         }
         self.query()
     }
 
     pub fn wait_timeout(&mut self, timeout: Duration) -> Result<GpuPagedKvCopyState, GpuError> {
-        if self.state != GpuPagedKvCopyState::Pending {
-            return Ok(self.state);
+        if self.state.get() != GpuPagedKvCopyState::Pending {
+            return Ok(self.state.get());
         }
         let deadline = Instant::now() + timeout;
         loop {
@@ -426,24 +544,45 @@ impl GpuPagedKvCopyOperation {
     }
 
     pub fn transfer_reports(&self) -> Result<(GpuTransferReport, GpuTransferReport), GpuError> {
-        let k = self
-            .k_transfer
-            .query()?
-            .ok_or_else(|| GpuError::NotReady("K D2D copy is still pending".to_string()))?;
-        let v = self
-            .v_transfer
-            .query()?
-            .ok_or_else(|| GpuError::NotReady("V D2D copy is still pending".to_string()))?;
+        let k = match self.k_transfer.query() {
+            Ok(report) => report
+                .ok_or_else(|| GpuError::NotReady("K D2D copy is still pending".to_string()))?,
+            Err(error) => {
+                self.mark_failed_from_error(&error);
+                return Err(error);
+            }
+        };
+        let v = match self.v_transfer.query() {
+            Ok(report) => report
+                .ok_or_else(|| GpuError::NotReady("V D2D copy is still pending".to_string()))?,
+            Err(error) => {
+                self.mark_failed_from_error(&error);
+                return Err(error);
+            }
+        };
         Ok((k, v))
     }
 }
 
 impl Drop for GpuPagedKvCopyOperation {
     fn drop(&mut self) {
-        if self.state == GpuPagedKvCopyState::Pending {
+        if self.state.get() == GpuPagedKvCopyState::Pending {
             let _ = self.wait();
         }
-        self.release_retentions();
+        if self.state.get() == GpuPagedKvCopyState::Completed {
+            self.release_retentions();
+            return;
+        }
+        // Failed: never drop the fence or retained lease vectors.
+        if let Some(fence) = self.completion_fence.take() {
+            std::mem::forget(fence);
+        }
+        if let Some(leases) = self.operation_leases.take() {
+            std::mem::forget(leases);
+        }
+        if let Some(leases) = self.leases.take() {
+            std::mem::forget(leases);
+        }
     }
 }
 
@@ -1590,10 +1729,11 @@ pub(crate) fn submit_paged_kv_block_copy(
         observation,
         k_transfer,
         v_transfer,
-        completion_fence,
-        operation_leases: vec![operation_lease],
-        leases,
-        state: GpuPagedKvCopyState::Pending,
+        completion_fence: Some(completion_fence),
+        operation_leases: Some(vec![operation_lease]),
+        leases: Some(leases),
+        state: Cell::new(GpuPagedKvCopyState::Pending),
+        failure: RefCell::new(None),
     })
 }
 
@@ -1900,7 +2040,7 @@ pub struct GpuPagedKv {
     session: GpuGgmlSession,
     store: PagedKvStore,
     procs: CudaPagedKvProcs,
-    pending_tensors: Vec<Tensor>,
+    pending_tensors: ManuallyDrop<Vec<Tensor>>,
     last_metadata_transfer_bytes: u64,
 }
 
@@ -1952,7 +2092,7 @@ impl GpuPagedKv {
             session,
             store,
             procs,
-            pending_tensors: Vec::new(),
+            pending_tensors: ManuallyDrop::new(Vec::new()),
             last_metadata_transfer_bytes: 0,
         })
     }
@@ -2924,7 +3064,44 @@ impl GpuPagedKv {
         self.last_metadata_transfer_bytes
     }
 
+    /// Bounded safety observation for this paged-KV session.
+    pub fn safety_observation(&self) -> GpuStreamingSafetyObservation {
+        let mut observation = self.store.registry.safety_observation();
+        let session = self.session.safety_observation();
+        let process = safety::process_safety_observation();
+        if session.health != GpuScopeHealth::Healthy || process.restart_required {
+            observation.health = GpuScopeHealth::Quarantined;
+            observation.recovery = GpuRecoveryRequirement::ProcessRestart;
+            if observation.failure.is_none() {
+                observation.failure = session.failure.clone().or(process.failure);
+            }
+            observation.can_accept_work = false;
+            observation.can_shutdown = false;
+            observation.retained_operations = observation
+                .retained_operations
+                .saturating_add(session.quarantined_operations);
+        }
+        observation
+    }
+
+    /// Safety observation for one paged-KV resource id/generation.
+    pub fn resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        self.store
+            .registry
+            .resource_safety(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
+
     pub fn shutdown(mut self) -> Result<GpuPagedKvState, GpuError> {
+        if self.safety_observation().health != GpuScopeHealth::Healthy {
+            return Err(GpuError::Busy(
+                "paged KV session is quarantined; process restart required".to_string(),
+            ));
+        }
         self.session.ensure_session_open()?;
         let _ = self.session.synchronize();
         self.pending_tensors.clear();
@@ -2954,6 +3131,9 @@ impl GpuPagedKv {
 
 impl Drop for GpuPagedKv {
     fn drop(&mut self) {
+        if self.safety_observation().health != GpuScopeHealth::Healthy {
+            return;
+        }
         let _ = self.session.synchronize();
         self.pending_tensors.clear();
         let _ = self.store.registry.request_shutdown();

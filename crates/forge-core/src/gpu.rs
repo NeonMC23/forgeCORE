@@ -327,11 +327,6 @@ impl RuntimeInner {
                     .to_string(),
             ));
         }
-        if self.active_sessions.load(Ordering::Acquire) > 0 {
-            return Err(GpuError::Busy(
-                "runtime has live ggml sessions; drop them before shutdown".to_string(),
-            ));
-        }
         let handle = self.handle;
         // SAFETY: the write lock excludes every other use of this runtime
         // handle; native destroy checks its own non-destructive safety
@@ -1250,11 +1245,9 @@ impl GpuRuntime {
             external_streaming_guards: external_guards,
             can_accept_work: info.can_accept_work != 0
                 && health == safety::GpuScopeHealth::Healthy
-                && active_sessions == 0
                 && !process.restart_required,
             can_shutdown: info.can_shutdown != 0
                 && health == safety::GpuScopeHealth::Healthy
-                && active_sessions == 0
                 && external_guards == 0
                 && !process.restart_required,
             counters: safety::GpuFailureCounters {

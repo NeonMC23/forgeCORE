@@ -16,14 +16,22 @@
 //! through each owner's API are required until a future native patch adds an
 //! explicit import contract.
 
+use std::cell::RefCell;
 use std::ffi::{c_void, CString};
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use forge_staging::gpu_driver as raw;
+
 use crate::backend::Backend;
 use crate::device::{self, DeviceInfo, DeviceType};
 use crate::dtype::DType;
+use crate::gpu::safety::{
+    self, GpuFailure, GpuFailureCounters, GpuFailureSource, GpuGgmlSessionSafetyObservation,
+    GpuScopeHealth,
+};
 use crate::gpu::{
     GpuBackend, GpuBuffer, GpuDeviceId, GpuError, GpuEvent, GpuResourceFence, GpuRuntime,
     RuntimeInner,
@@ -245,11 +253,19 @@ pub struct GpuGgmlSynchronization {
 /// releasing it. ggml buffers/tensors retain their own backend `Rc` through
 /// [`Tensor`], so tensor lifetime is independent of the session
 /// wrapper.
+struct SessionSafety {
+    failure: Option<GpuFailure>,
+    failures: u64,
+    operations_retained: u64,
+    resources_quarantined: u64,
+}
+
 pub struct GpuGgmlSession {
     inner: Arc<RuntimeInner>,
-    backend: Backend,
+    backend: ManuallyDrop<Backend>,
     mapping: GpuGgmlDeviceMapping,
     resource_contract: GpuGgmlResourceContract,
+    safety: RefCell<SessionSafety>,
 }
 
 impl std::fmt::Debug for GpuGgmlSession {
@@ -353,6 +369,96 @@ impl GpuGgmlSession {
         self.backend.device_type()
     }
 
+    fn session_health(&self) -> (GpuScopeHealth, Option<GpuFailure>, GpuFailureCounters) {
+        let state = self.safety.borrow();
+        let quarantined = safety::process_restart_required() || state.failure.is_some();
+        let failure = state.failure.clone().or_else(|| {
+            if safety::process_restart_required() {
+                safety::process_safety_observation().failure
+            } else {
+                None
+            }
+        });
+        (
+            if quarantined {
+                GpuScopeHealth::Quarantined
+            } else {
+                GpuScopeHealth::Healthy
+            },
+            failure,
+            GpuFailureCounters {
+                failures_observed: state.failures,
+                operations_retained: state.operations_retained,
+                resources_quarantined: state.resources_quarantined,
+            },
+        )
+    }
+
+    fn record_uncertain_failure(
+        &self,
+        error: &GpuError,
+        source: GpuFailureSource,
+        retained_operations: u64,
+        resources: u64,
+    ) {
+        if safety::process_restart_required() {
+            return;
+        }
+        if !matches!(
+            error,
+            GpuError::Cuda(_) | GpuError::DeviceUnavailable(_) | GpuError::DeviceNotInitialized(_)
+        ) {
+            return;
+        }
+        let code = unsafe { raw::fgpu_last_cuda_result() };
+        let cuda_code = (code != 0).then_some(code);
+        let failure = safety::failure_from_error(error, source, cuda_code);
+        {
+            let mut state = self.safety.borrow_mut();
+            if state.failure.is_none() {
+                state.failure = Some(failure.clone());
+                state.failures = state.failures.saturating_add(1);
+                state.operations_retained = state
+                    .operations_retained
+                    .saturating_add(retained_operations);
+                state.resources_quarantined = state.resources_quarantined.saturating_add(resources);
+            }
+        }
+        safety::latch_process(&failure, retained_operations, resources);
+    }
+
+    /// Bounded safety observation for this ggml session.
+    pub fn safety_observation(&self) -> GpuGgmlSessionSafetyObservation {
+        let (health, failure, counters) = self.session_health();
+        GpuGgmlSessionSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            device: self.mapping.gpu_device,
+            health,
+            recovery: safety::recovery_for_health(health),
+            fault_epoch: failure
+                .as_ref()
+                .map(|failure| failure.fault_epoch)
+                .unwrap_or(0),
+            failure,
+            active_operations: 0,
+            quarantined_operations: counters.operations_retained.min(u32::MAX as u64) as u32,
+            can_accept_work: health == GpuScopeHealth::Healthy,
+            can_synchronize: health == GpuScopeHealth::Healthy,
+            can_drop_cleanly: health == GpuScopeHealth::Healthy,
+            counters,
+        }
+    }
+
+    fn ensure_can_submit(&self) -> Result<(), GpuError> {
+        self.ensure_runtime_open()?;
+        if self.session_health().0 != GpuScopeHealth::Healthy {
+            return Err(GpuError::DeviceUnavailable(
+                "ggml session is quarantined; process restart required".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn ensure_runtime_open(&self) -> Result<(), GpuError> {
         self.inner.ensure_open()
     }
@@ -428,7 +534,7 @@ impl GpuGgmlSession {
     /// Synchronize all queued ggml backend work and report the measured host
     /// wait. Requires the associated R12.0 runtime not to be shut down.
     pub fn synchronize(&self) -> Result<GpuGgmlSynchronization, GpuError> {
-        self.inner.ensure_open()?;
+        self.ensure_can_submit()?;
         let start = Instant::now();
         self.backend.synchronize();
         let wait_ns = start.elapsed().as_nanos() as u64;
@@ -440,7 +546,7 @@ impl GpuGgmlSession {
     /// synchronization. The event must belong to this session's runtime and
     /// mapped CUDA device.
     pub fn record_cuda_event(&self, event: &GpuEvent) -> Result<(), GpuError> {
-        self.ensure_runtime_open()?;
+        self.ensure_can_submit()?;
         let procs = resolve_cuda_event_procs(&self.mapping)?;
         if event.device() != self.mapping.gpu_device {
             return Err(GpuError::InvalidArgument(format!(
@@ -456,7 +562,10 @@ impl GpuGgmlSession {
         }
         let handle = event.native_handle()?;
         let code = unsafe { (procs.record)(self.backend.raw(), handle) };
-        map_cuda_event_status("record_cuda_event", code)?;
+        if let Err(error) = map_cuda_event_status("record_cuda_event", code) {
+            self.record_uncertain_failure(&error, GpuFailureSource::GgmlBackend, 0, 1);
+            return Err(error);
+        }
         event.mark_recorded_externally()
     }
 
@@ -464,7 +573,7 @@ impl GpuGgmlSession {
     /// Subsequent native compute is ordered after the event without a global
     /// synchronization.
     pub fn wait_for_cuda_event(&self, event: &GpuEvent) -> Result<(), GpuError> {
-        self.ensure_runtime_open()?;
+        self.ensure_can_submit()?;
         let procs = resolve_cuda_event_procs(&self.mapping)?;
         if event.device() != self.mapping.gpu_device {
             return Err(GpuError::InvalidArgument(format!(
@@ -480,13 +589,17 @@ impl GpuGgmlSession {
         }
         let handle = event.native_handle()?;
         let code = unsafe { (procs.wait)(self.backend.raw(), handle) };
-        map_cuda_event_status("wait_for_cuda_event", code)
+        if let Err(error) = map_cuda_event_status("wait_for_cuda_event", code) {
+            self.record_uncertain_failure(&error, GpuFailureSource::GgmlBackend, 0, 1);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Create an R12.0 event on the session's mapped CUDA device and record it
     /// on the ggml backend stream after all currently queued native work.
-    pub fn record_completion_fence(&self) -> Result<GpuResourceFence, GpuError> {
-        self.ensure_runtime_open()?;
+    pub(crate) fn record_completion_fence_raw(&self) -> Result<GpuResourceFence, GpuError> {
+        self.ensure_can_submit()?;
         let procs = resolve_cuda_event_procs(&self.mapping)?;
         let event = GpuEvent::create_for_inner(Arc::clone(&self.inner), self.mapping.gpu_device)?;
         let handle = event.native_handle()?;
@@ -494,6 +607,16 @@ impl GpuGgmlSession {
         map_cuda_event_status("record_completion_fence", code)?;
         event.mark_recorded_externally()?;
         Ok(GpuResourceFence::from_event(event))
+    }
+
+    pub fn record_completion_fence(&self) -> Result<GpuResourceFence, GpuError> {
+        match self.record_completion_fence_raw() {
+            Ok(fence) => Ok(fence),
+            Err(error) => {
+                self.record_uncertain_failure(&error, GpuFailureSource::GgmlBackend, 0, 1);
+                Err(error)
+            }
+        }
     }
 
     /// Make the ggml CUDA backend compute stream wait for a completion fence
@@ -507,7 +630,7 @@ impl GpuGgmlSession {
     }
 
     pub(crate) fn ensure_session_open(&self) -> Result<(), GpuError> {
-        self.ensure_runtime_open()
+        self.ensure_can_submit()
     }
 
     pub(crate) fn shares_runtime(&self, buffer: &GpuBuffer) -> bool {
@@ -517,9 +640,21 @@ impl GpuGgmlSession {
 
 impl Drop for GpuGgmlSession {
     fn drop(&mut self) {
+        if self.session_health().0 != GpuScopeHealth::Healthy {
+            // Quarantined session: never synchronize, free the backend, or
+            // decrement the runtime session/ownership guard. Leave the native
+            // backend and its retained tensors allocated until process exit.
+            return;
+        }
         // Drain queued ggml work before the backend context is freed. `Backend`
         // itself also keeps its device alive through the ggml registry.
         self.backend.synchronize();
+        // SAFETY: healthy session, single owner of this ManuallyDrop wrapper;
+        // dropped exactly once on this clean path.
+        unsafe { ManuallyDrop::drop(&mut self.backend) };
+        self.inner
+            .active_sessions
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -839,11 +974,21 @@ impl GpuRuntime {
         {
             resource_contract.explicit_cuda_event_interop = false;
         }
-        Ok(GpuGgmlSession {
+        let session = GpuGgmlSession {
             inner: Arc::clone(&self.inner),
-            backend,
+            backend: ManuallyDrop::new(backend),
             mapping,
             resource_contract,
-        })
+            safety: RefCell::new(SessionSafety {
+                failure: None,
+                failures: 0,
+                operations_retained: 0,
+                resources_quarantined: 0,
+            }),
+        };
+        self.inner
+            .active_sessions
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(session)
     }
 }

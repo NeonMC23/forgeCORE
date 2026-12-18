@@ -14,10 +14,16 @@
 //! weights, CPU fallback and other architectures are rejected explicitly.
 //! R12.3 dynamic CUDA experts and R12.4 CUDA paged KV remain future work.
 
+use std::mem::ManuallyDrop;
+
 use crate::dtype::DType;
 use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuAsyncTensor};
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
+};
+use crate::gpu::safety::{
+    self, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
+    GpuStreamingSafetyObservation,
 };
 use crate::gpu::{
     GpuBuffer, GpuDeviceId, GpuError, GpuMemoryOwnership, GpuMemoryPlacement, GpuRuntime,
@@ -182,7 +188,7 @@ fn dense_nbytes(descriptor: &GpuDenseBufferDescriptor) -> Result<u64, GpuError> 
 pub struct GpuDenseStreaming {
     session: GpuGgmlSession,
     registry: Rc<NativeStreamingRegistry>,
-    tensors: BTreeMap<(u64, u64), Tensor>,
+    tensors: ManuallyDrop<BTreeMap<(u64, u64), Tensor>>,
     create_external_buffer: CreateExternalBufferFn,
     cuda_ordinal: c_int,
 }
@@ -264,7 +270,7 @@ impl GpuDenseStreaming {
         Ok(Self {
             session,
             registry: Rc::new(NativeStreamingRegistry::new()),
-            tensors: BTreeMap::new(),
+            tensors: ManuallyDrop::new(BTreeMap::new()),
             create_external_buffer,
             cuda_ordinal,
         })
@@ -739,11 +745,47 @@ impl GpuDenseStreaming {
         self.registry.state()
     }
 
+    /// Bounded safety observation for this dense streaming session.
+    pub fn safety_observation(&self) -> GpuStreamingSafetyObservation {
+        let mut observation = self.registry.safety_observation();
+        let session = self.session.safety_observation();
+        let process = safety::process_safety_observation();
+        if session.health != GpuScopeHealth::Healthy || process.restart_required {
+            observation.health = GpuScopeHealth::Quarantined;
+            observation.recovery = GpuRecoveryRequirement::ProcessRestart;
+            if observation.failure.is_none() {
+                observation.failure = session.failure.clone().or(process.failure);
+            }
+            observation.can_accept_work = false;
+            observation.can_shutdown = false;
+            observation.retained_operations = observation
+                .retained_operations
+                .saturating_add(session.quarantined_operations);
+        }
+        observation
+    }
+
+    /// Safety observation for one dense resource id/generation.
+    pub fn resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        self.registry
+            .resource_safety(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
+
     /// Synchronize the backend, request release of every live resource, clear
     /// session tensor references and return the final registry state. External
     /// leases/tensor histories can still defer destruction; their count is
     /// visible in the returned state's `deferred_releases` / `live_resources`.
     pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+        if self.safety_observation().health != GpuScopeHealth::Healthy {
+            return Err(GpuError::Busy(
+                "dense streaming session is quarantined; process restart required".to_string(),
+            ));
+        }
         self.session.ensure_session_open()?;
         self.session.synchronize()?;
         let _ = self.registry.request_shutdown();
@@ -754,6 +796,12 @@ impl GpuDenseStreaming {
 
 impl Drop for GpuDenseStreaming {
     fn drop(&mut self) {
+        if self.safety_observation().health != GpuScopeHealth::Healthy {
+            // Leave tensors and session/registry ownership allocated until
+            // process exit. Field destructors are guarded: session/registry
+            // detect quarantine, and `tensors` is ManuallyDrop.
+            return;
+        }
         let _ = self.session.synchronize();
         let _ = self.registry.request_shutdown();
         self.tensors.clear();

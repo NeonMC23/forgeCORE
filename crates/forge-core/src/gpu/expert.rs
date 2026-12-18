@@ -7,10 +7,16 @@
 //! the externally registered pointers directly through patch 0010. No expert
 //! staging copy or CPU fallback is used on the validated path.
 
+use std::mem::ManuallyDrop;
+
 use crate::dtype::DType;
 use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuAsyncTensor};
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
+};
+use crate::gpu::safety::{
+    self, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
+    GpuStreamingSafetyObservation,
 };
 use crate::gpu::{
     GpuBuffer, GpuBufferInfo, GpuDeviceId, GpuError, GpuMemoryOwnership, GpuMemoryPlacement,
@@ -805,7 +811,7 @@ pub struct GpuExpertStreaming {
     session: GpuGgmlSession,
     store: ExpertStore,
     procs: CudaExpertProcs,
-    cached_tensors: BTreeMap<String, CachedExpertTensor>,
+    cached_tensors: ManuallyDrop<BTreeMap<String, CachedExpertTensor>>,
 }
 
 impl std::fmt::Debug for GpuExpertStreaming {
@@ -850,7 +856,7 @@ impl GpuExpertStreaming {
             session,
             store: ExpertStore::new(),
             procs,
-            cached_tensors: BTreeMap::new(),
+            cached_tensors: ManuallyDrop::new(BTreeMap::new()),
         })
     }
 
@@ -1417,7 +1423,44 @@ impl GpuExpertStreaming {
         self.store.state()
     }
 
+    /// Bounded safety observation for this expert streaming session.
+    pub fn safety_observation(&self) -> GpuStreamingSafetyObservation {
+        let mut observation = self.store.registry.safety_observation();
+        let session = self.session.safety_observation();
+        let process = safety::process_safety_observation();
+        if session.health != GpuScopeHealth::Healthy || process.restart_required {
+            observation.health = GpuScopeHealth::Quarantined;
+            observation.recovery = GpuRecoveryRequirement::ProcessRestart;
+            if observation.failure.is_none() {
+                observation.failure = session.failure.clone().or(process.failure);
+            }
+            observation.can_accept_work = false;
+            observation.can_shutdown = false;
+            observation.retained_operations = observation
+                .retained_operations
+                .saturating_add(session.quarantined_operations);
+        }
+        observation
+    }
+
+    /// Safety observation for one expert resource id/generation.
+    pub fn resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, GpuError> {
+        self.store
+            .registry
+            .resource_safety(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
+
     pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+        if self.safety_observation().health != GpuScopeHealth::Healthy {
+            return Err(GpuError::Busy(
+                "expert streaming session is quarantined; process restart required".to_string(),
+            ));
+        }
         self.session.ensure_session_open()?;
         self.session.synchronize()?;
         let _ = self.store.request_shutdown();
@@ -1428,6 +1471,9 @@ impl GpuExpertStreaming {
 
 impl Drop for GpuExpertStreaming {
     fn drop(&mut self) {
+        if self.safety_observation().health != GpuScopeHealth::Healthy {
+            return;
+        }
         let _ = self.session.synchronize();
         let _ = self.store.request_shutdown();
         self.cached_tensors.clear();

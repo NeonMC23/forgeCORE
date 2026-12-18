@@ -13,12 +13,21 @@
 //! leaves it unchanged. Validation failures before submission do not create
 //! an operation and leave resources reusable.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use forge_staging::gpu_driver as raw;
+
 use crate::gpu::backend::GpuGgmlSession;
+use crate::gpu::safety::{
+    self, GpuFailure, GpuFailureCause, GpuFailureSource, GpuOperationObservation,
+    GpuOperationSafetyState, GpuRecoveryRequirement,
+};
 use crate::gpu::{GpuDeviceId, GpuError, GpuEventState, GpuResourceFence};
-use crate::native_streaming::{NativeStreamingLease, NativeStreamingOperationLease};
+use crate::native_streaming::{
+    NativeStreamingLease, NativeStreamingLeaseMode, NativeStreamingOperationLease,
+};
 use crate::tensor::Tensor;
 
 /// Version of the R13 native asynchronous execution contract.
@@ -39,17 +48,25 @@ fn now_unix_ns() -> u64 {
         .unwrap_or(0)
 }
 
+fn failure_from_native_error(error: &GpuError) -> GpuFailure {
+    let code = unsafe { raw::fgpu_last_cuda_result() };
+    let cuda_code = (code != 0).then_some(code);
+    safety::failure_from_error(error, GpuFailureSource::GgmlBackend, cuda_code)
+}
+
 /// Handle for one submitted asynchronous native operation.
 ///
-/// The completion fence is recorded on the native backend stream after the
-/// operation is queued. Resource leases and retained tensors are released when
-/// completion is observed (or when the handle drops after waiting).
+/// The handle owns its completion fence, operation/read/write leases and
+/// retained tensors. A completed operation releases them once. A failed
+/// operation retains them in a terminal quarantine and never releases them
+/// until process exit.
 pub struct GpuAsyncOperation {
-    fence: GpuResourceFence,
-    operation_leases: Vec<NativeStreamingOperationLease>,
-    leases: Vec<NativeStreamingLease>,
-    retained: Vec<Tensor>,
+    fence: Option<GpuResourceFence>,
+    operation_leases: Option<Vec<NativeStreamingOperationLease>>,
+    leases: Option<Vec<NativeStreamingLease>>,
+    retained: Option<Vec<Tensor>>,
     state: GpuAsyncState,
+    failure: Option<GpuFailure>,
     submitted_ns: u64,
 }
 
@@ -57,13 +74,22 @@ impl fmt::Debug for GpuAsyncOperation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("GpuAsyncOperation")
-            .field("event_id", &self.fence.event_id())
-            .field("device", &self.fence.device())
+            .field(
+                "event_id",
+                &self.fence.as_ref().map(|fence| fence.event_id()),
+            )
+            .field("device", &self.fence.as_ref().map(|fence| fence.device()))
             .field("state", &self.state)
             .field("submitted_ns", &self.submitted_ns)
-            .field("operation_leases", &self.operation_leases.len())
-            .field("leases", &self.leases.len())
-            .field("retained_tensors", &self.retained.len())
+            .field(
+                "operation_leases",
+                &self.operation_leases.as_ref().map_or(0, Vec::len),
+            )
+            .field("leases", &self.leases.as_ref().map_or(0, Vec::len))
+            .field(
+                "retained_tensors",
+                &self.retained.as_ref().map_or(0, Vec::len),
+            )
             .finish()
     }
 }
@@ -76,11 +102,12 @@ impl GpuAsyncOperation {
         retained: Vec<Tensor>,
     ) -> Self {
         Self {
-            fence,
-            operation_leases,
-            leases,
-            retained,
+            fence: Some(fence),
+            operation_leases: Some(operation_leases),
+            leases: Some(leases),
+            retained: Some(retained),
             state: GpuAsyncState::Pending,
+            failure: None,
             submitted_ns: now_unix_ns(),
         }
     }
@@ -89,12 +116,14 @@ impl GpuAsyncOperation {
     /// with `GpuResourceFence::wait_on_stream` to order an R12.0 stream after
     /// this native operation.
     pub fn completion_fence(&self) -> &GpuResourceFence {
-        &self.fence
+        self.fence
+            .as_ref()
+            .expect("async completion fence is retained while handle is live")
     }
 
     /// CUDA device of the completion event.
     pub fn device(&self) -> GpuDeviceId {
-        self.fence.device()
+        self.completion_fence().device()
     }
 
     /// Wall-clock submission timestamp in nanoseconds since the Unix epoch.
@@ -107,15 +136,89 @@ impl GpuAsyncOperation {
         self.state
     }
 
-    fn release_retentions(&mut self) {
-        self.leases.clear();
-        self.operation_leases.clear();
-        self.retained.clear();
+    fn affected_resource_count(&self) -> u32 {
+        let mut ids = BTreeSet::new();
+        if let Some(leases) = &self.operation_leases {
+            for lease in leases {
+                for reference in lease.resources() {
+                    ids.insert(reference.resource_id);
+                }
+            }
+        }
+        if let Some(leases) = &self.leases {
+            for lease in leases {
+                ids.insert(lease.resource_id());
+            }
+        }
+        ids.len().min(u32::MAX as usize) as u32
     }
 
-    fn mark_failed(&mut self) {
+    /// Bounded safety observation for this operation. Read-only.
+    pub fn safety(&self) -> GpuOperationObservation {
+        let operation_leases = self.operation_leases.as_ref().map_or(0, Vec::len);
+        let mut read_leases = 0u32;
+        let mut write_leases = 0u32;
+        if let Some(leases) = &self.leases {
+            for lease in leases {
+                match lease.mode() {
+                    NativeStreamingLeaseMode::SharedRead => read_leases += 1,
+                    NativeStreamingLeaseMode::ExclusiveWrite => write_leases += 1,
+                }
+            }
+        }
+        let state = match self.state {
+            GpuAsyncState::Pending => GpuOperationSafetyState::InFlight,
+            GpuAsyncState::Completed => GpuOperationSafetyState::Completed,
+            GpuAsyncState::Failed => GpuOperationSafetyState::FailedRetained,
+        };
+        GpuOperationObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            state,
+            failure: self.failure.clone(),
+            affected_resources: self.affected_resource_count(),
+            retained_operation_leases: operation_leases.min(u32::MAX as usize) as u32,
+            retained_read_leases: read_leases,
+            retained_write_leases: write_leases,
+            retained_tensors: self
+                .retained
+                .as_ref()
+                .map_or(0, Vec::len)
+                .min(u32::MAX as usize) as u32,
+            retained_transfer_operations: 0,
+            recovery: if matches!(state, GpuOperationSafetyState::FailedRetained) {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+        }
+    }
+
+    fn release_retentions(&mut self) {
+        let _ = self.operation_leases.take();
+        let _ = self.leases.take();
+        let _ = self.retained.take();
+    }
+
+    fn mark_failed_with(&mut self, failure: GpuFailure) {
         self.state = GpuAsyncState::Failed;
-        self.release_retentions();
+        self.failure = Some(failure.clone());
+        if let Some(operation_leases) = &self.operation_leases {
+            for lease in operation_leases {
+                lease.quarantine(failure.clone());
+            }
+        }
+        let retained_operations = self
+            .operation_leases
+            .as_ref()
+            .map_or(1, |leases| leases.len().max(1) as u64);
+        let resources = self.affected_resource_count() as u64;
+        safety::latch_process(&failure, retained_operations, resources);
+        // Deliberately do not clear leases or retained tensors.
+    }
+
+    fn mark_failed_from_error(&mut self, error: &GpuError) {
+        let failure = failure_from_native_error(error);
+        self.mark_failed_with(failure);
     }
 
     fn mark_completed(&mut self) {
@@ -125,25 +228,35 @@ impl GpuAsyncOperation {
 
     /// Non-blocking completion poll. On completion, releases operation leases,
     /// read/write leases and retained tensors so deferred resource destruction
-    /// can proceed.
+    /// can proceed. On failure, retains all ownership and enters terminal
+    /// process quarantine.
     pub fn query(&mut self) -> Result<GpuAsyncState, GpuError> {
         if self.state != GpuAsyncState::Pending {
             return Ok(self.state);
         }
-        match self.fence.query() {
+        let fence = self
+            .fence
+            .as_ref()
+            .expect("pending async operation retains completion fence");
+        match fence.query() {
             Ok(GpuEventState::Complete) => {
                 self.mark_completed();
                 Ok(GpuAsyncState::Completed)
             }
             Ok(GpuEventState::Pending) => Ok(GpuAsyncState::Pending),
             Ok(GpuEventState::NeverRecorded) => {
-                self.mark_failed();
+                let failure = safety::new_failure(
+                    GpuFailureCause::EventNotRecorded,
+                    GpuFailureSource::GgmlBackend,
+                    "async completion event was not recorded",
+                );
+                self.mark_failed_with(failure);
                 Err(GpuError::InvalidState(
                     "async completion event was not recorded".to_string(),
                 ))
             }
             Err(error) => {
-                self.mark_failed();
+                self.mark_failed_from_error(&error);
                 Err(error)
             }
         }
@@ -155,13 +268,17 @@ impl GpuAsyncOperation {
         if self.state != GpuAsyncState::Pending {
             return Ok(self.state);
         }
-        match self.fence.wait() {
+        let fence = self
+            .fence
+            .as_ref()
+            .expect("pending async operation retains completion fence");
+        match fence.wait() {
             Ok(_) => {
                 self.mark_completed();
                 Ok(GpuAsyncState::Completed)
             }
             Err(error) => {
-                self.mark_failed();
+                self.mark_failed_from_error(&error);
                 Err(error)
             }
         }
@@ -175,20 +292,29 @@ impl GpuAsyncOperation {
         }
         let deadline = Instant::now() + timeout;
         loop {
-            match self.fence.query() {
+            let fence = self
+                .fence
+                .as_ref()
+                .expect("pending async operation retains completion fence");
+            match fence.query() {
                 Ok(GpuEventState::Complete) => {
                     self.mark_completed();
                     return Ok(GpuAsyncState::Completed);
                 }
                 Ok(GpuEventState::Pending) => {}
                 Ok(GpuEventState::NeverRecorded) => {
-                    self.mark_failed();
+                    let failure = safety::new_failure(
+                        GpuFailureCause::EventNotRecorded,
+                        GpuFailureSource::GgmlBackend,
+                        "async completion event was not recorded",
+                    );
+                    self.mark_failed_with(failure);
                     return Err(GpuError::InvalidState(
                         "async completion event was not recorded".to_string(),
                     ));
                 }
                 Err(error) => {
-                    self.mark_failed();
+                    self.mark_failed_from_error(&error);
                     return Err(error);
                 }
             }
@@ -220,16 +346,33 @@ impl Drop for GpuAsyncOperation {
         if self.state == GpuAsyncState::Pending {
             let _ = self.wait();
         }
-        self.release_retentions();
+        if self.state == GpuAsyncState::Completed {
+            self.release_retentions();
+            return;
+        }
+        // Failed/quarantined: never run destructors for retained leases,
+        // tensors or the completion fence. Ownership remains allocated until
+        // process exit.
+        if let Some(fence) = self.fence.take() {
+            std::mem::forget(fence);
+        }
+        if let Some(leases) = self.operation_leases.take() {
+            std::mem::forget(leases);
+        }
+        if let Some(leases) = self.leases.take() {
+            std::mem::forget(leases);
+        }
+        if let Some(retained) = self.retained.take() {
+            std::mem::forget(retained);
+        }
     }
 }
 
 /// Asynchronous native tensor result paired with its completion handle.
 ///
-/// The output tensor and all inputs/leases stay alive until the operation
-/// completes. `wait` consumes the handle and returns the output tensor;
-/// dropping an in-flight handle waits on the completion fence before dropping
-/// the output.
+/// The output tensor and all inputs/leases stay alive until completion is
+/// observed. `wait` consumes the handle and returns the output tensor only on
+/// a proven completion. A failed operation never returns its output.
 pub struct GpuAsyncTensor {
     output: Option<Tensor>,
     operation: Option<GpuAsyncOperation>,
@@ -279,6 +422,11 @@ impl GpuAsyncTensor {
         self.operation().completion_fence()
     }
 
+    /// Bounded safety observation for the underlying operation.
+    pub fn safety(&self) -> GpuOperationObservation {
+        self.operation().safety()
+    }
+
     pub fn query(&mut self) -> Result<GpuAsyncState, GpuError> {
         self.operation_mut().query()
     }
@@ -291,24 +439,56 @@ impl GpuAsyncTensor {
         self.operation_mut().cancel()
     }
 
-    /// Wait for completion and return the output tensor.
+    /// Wait for completion and return the output tensor only when completion
+    /// is proven. If the operation is failed, the output remains quarantined
+    /// and an error is returned.
     pub fn wait(mut self) -> Result<Tensor, GpuError> {
         let mut operation = self
             .operation
             .take()
             .expect("async tensor operation is present while handle is alive");
-        operation.wait()?;
-        Ok(self
-            .output
-            .take()
-            .expect("async tensor output is present while handle is alive"))
+        match operation.wait() {
+            Ok(GpuAsyncState::Completed) => {
+                let output = self
+                    .output
+                    .take()
+                    .expect("async tensor output is present while handle is alive");
+                drop(operation);
+                Ok(output)
+            }
+            Err(error) => {
+                if let Some(output) = self.output.take() {
+                    std::mem::forget(output);
+                }
+                std::mem::forget(operation);
+                Err(error)
+            }
+            Ok(_) => {
+                if let Some(output) = self.output.take() {
+                    std::mem::forget(output);
+                }
+                std::mem::forget(operation);
+                Err(GpuError::InvalidState(
+                    "async operation failed; output is quarantined".to_string(),
+                ))
+            }
+        }
     }
 }
 
 impl Drop for GpuAsyncTensor {
     fn drop(&mut self) {
-        if let Some(operation) = &mut self.operation {
-            let _ = operation.wait();
+        if let Some(mut operation) = self.operation.take() {
+            let completed = matches!(operation.wait(), Ok(GpuAsyncState::Completed));
+            if completed {
+                // Normal Drop of operation and output runs here.
+                drop(operation);
+            } else {
+                if let Some(output) = self.output.take() {
+                    std::mem::forget(output);
+                }
+                std::mem::forget(operation);
+            }
         }
     }
 }
@@ -319,11 +499,112 @@ impl Drop for GpuAsyncTensor {
 pub(crate) fn record_completion_or_drain(
     session: &GpuGgmlSession,
 ) -> Result<GpuResourceFence, GpuError> {
-    match session.record_completion_fence() {
+    match session.record_completion_fence_raw() {
         Ok(fence) => Ok(fence),
         Err(error) => {
             let _ = session.synchronize();
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::safety::{process_safety_observation, GpuScopeHealth};
+    use crate::gpu::{GpuBackend, GpuRuntime};
+    use crate::native_streaming::{
+        NativeBindingEvidence, NativeStreamingOwnership, NativeStreamingPlacement,
+        NativeStreamingRegistry, NativeStreamingReleaseState, NativeStreamingResourceDescriptor,
+        NativeStreamingResourceRef,
+    };
+    use crate::streaming::StreamingResourceKind;
+
+    #[test]
+    fn failed_async_operation_retains_resources_in_child_process() {
+        if std::env::var_os("FORGE_R15_ASYNC_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::async_exec::tests::failed_async_operation_retains_resources_in_child_process",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_ASYNC_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child async quarantine test failed: {status}"
+            );
+            return;
+        }
+
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let event = runtime.create_event(cpu).expect("event");
+        let fence = GpuResourceFence::from_event(event);
+        let registry = NativeStreamingRegistry::new();
+        let descriptor = NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::Dense,
+            resource_id: 11,
+            resource_generation: 1,
+            tensor_name: Some("blk.0.w".to_string()),
+            expert: None,
+            layer: Some(0),
+            byte_size: 64,
+            alignment: 64,
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership: NativeStreamingOwnership::RuntimeOwned,
+            immutable: false,
+            device: Some(cpu),
+        };
+        registry
+            .register(descriptor, Box::new(()), NativeBindingEvidence::default())
+            .expect("register");
+        let operation_lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(11, 1)])
+            .expect("operation lease");
+        let read_lease = registry
+            .acquire_lease(11, 1, NativeStreamingLeaseMode::SharedRead)
+            .expect("read lease");
+        let mut operation =
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], Vec::new());
+        assert_eq!(operation.state(), GpuAsyncState::Pending);
+        assert!(operation.query().is_err());
+        assert_eq!(operation.state(), GpuAsyncState::Failed);
+        let safety = operation.safety();
+        assert_eq!(safety.state, GpuOperationSafetyState::FailedRetained);
+        assert_eq!(safety.retained_operation_leases, 1);
+        assert_eq!(safety.retained_read_leases, 1);
+        assert_eq!(operation.operation_leases.as_ref().map_or(0, Vec::len), 1);
+        assert_eq!(operation.leases.as_ref().map_or(0, Vec::len), 1);
+        assert_eq!(
+            registry.safety_observation().health,
+            GpuScopeHealth::Quarantined
+        );
+        let resource = registry.observation(11, 1).expect("resource observation");
+        assert_eq!(resource.active_readers, 1);
+        assert_eq!(resource.inflight_operations, 1);
+        let (outcome, completion) = registry.release_with_completion(11, 1).expect("release");
+        assert!(outcome.deferred);
+        assert_eq!(
+            completion.query().state,
+            NativeStreamingReleaseState::ReleaseRequested
+        );
+        drop(operation);
+        // Dropping the failed operation must not decrement leases or destroy
+        // the resource.
+        assert_eq!(
+            completion.query().state,
+            NativeStreamingReleaseState::ReleaseRequested
+        );
+        assert!(process_safety_observation().restart_required);
     }
 }

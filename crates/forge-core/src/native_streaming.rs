@@ -13,10 +13,14 @@
 //! native operation tokens, or tensor/graph retentions keep the payload alive
 //! until the last reference drops. This is the deferred-destruction rule.
 
+use crate::gpu::safety::{
+    self, GpuFailure, GpuFailureCounters, GpuRecoveryRequirement, GpuResourceSafetyObservation,
+    GpuScopeHealth, GpuStreamingSafetyObservation,
+};
 use crate::gpu::{GpuDeviceId, GpuError};
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -360,6 +364,10 @@ struct SharedMetrics {
     destroyed_resources: u64,
     binding_generation: u64,
     shutdown: bool,
+    quarantine_failure: Option<GpuFailure>,
+    quarantine_failures: u64,
+    quarantine_operations_retained: u64,
+    quarantine_resources: u64,
 }
 
 pub(crate) struct ResourceCore {
@@ -367,6 +375,7 @@ pub(crate) struct ResourceCore {
     payload: RefCell<Option<Box<dyn Any>>>,
     metrics: Rc<RefCell<SharedMetrics>>,
     tracker: Rc<RefCell<ReleaseTracker>>,
+    quarantined: Cell<bool>,
 }
 
 impl fmt::Debug for ResourceCore {
@@ -425,8 +434,19 @@ impl ResourceCore {
 
 impl Drop for ResourceCore {
     fn drop(&mut self) {
+        let shared_quarantine = self.metrics.borrow().quarantine_failure.is_some();
+        if self.quarantined.get() || shared_quarantine || safety::process_restart_required() {
+            // Never drop the payload or claim Destroyed while completion is
+            // uncertain. The payload remains allocated until process exit.
+            let payload = self.payload.borrow_mut().take();
+            if let Some(payload) = payload {
+                std::mem::forget(payload);
+            }
+            return;
+        }
         // Drop the domain payload before accounting for destroyed resources.
-        self.payload.borrow_mut().take();
+        let payload = self.payload.borrow_mut().take();
+        drop(payload);
         {
             let mut tracker = self.tracker.borrow_mut();
             tracker.outstanding_operations = 0;
@@ -467,6 +487,9 @@ impl Clone for NativeStreamingRetention {
 
 impl Drop for NativeStreamingRetention {
     fn drop(&mut self) {
+        if safety::process_restart_required() {
+            return;
+        }
         let mut tracker = self.core.tracker.borrow_mut();
         tracker.outstanding_retained_references =
             tracker.outstanding_retained_references.saturating_sub(1);
@@ -482,6 +505,7 @@ struct RegistryInner {
     released: BTreeMap<(u64, u64), Rc<RefCell<ReleaseTracker>>>,
     binding_generation: u64,
     shutdown: bool,
+    quarantined_holds: Vec<Rc<ResourceCore>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -515,9 +539,124 @@ impl NativeStreamingRegistry {
                 released: BTreeMap::new(),
                 binding_generation: 0,
                 shutdown: false,
+                quarantined_holds: Vec::new(),
             }),
             metrics: Rc::new(RefCell::new(SharedMetrics::default())),
         }
+    }
+
+    fn sync_quarantine(&self) {
+        let quarantined = self.metrics.borrow().quarantine_failure.is_some()
+            || safety::process_restart_required();
+        if !quarantined {
+            return;
+        }
+        let mut inner = self.inner.borrow_mut();
+        for core in inner.resources.values() {
+            core.quarantined.set(true);
+        }
+        if inner.quarantined_holds.len() < inner.resources.len() {
+            let existing: Vec<*const ResourceCore> =
+                inner.quarantined_holds.iter().map(Rc::as_ptr).collect();
+            let missing: Vec<Rc<ResourceCore>> = inner
+                .resources
+                .values()
+                .filter(|core| !existing.contains(&Rc::as_ptr(core)))
+                .cloned()
+                .collect();
+            inner.quarantined_holds.extend(missing);
+        }
+    }
+
+    fn is_quarantined(&self) -> bool {
+        self.metrics.borrow().quarantine_failure.is_some()
+    }
+
+    fn ensure_not_quarantined(&self) -> Result<(), StreamingError> {
+        if self.is_quarantined() {
+            Err(StreamingError::Busy)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn safety_observation(&self) -> GpuStreamingSafetyObservation {
+        self.sync_quarantine();
+        let inner = self.inner.borrow();
+        let metrics = self.metrics.borrow();
+        let process_latched = safety::process_restart_required();
+        let quarantined = metrics.quarantine_failure.is_some() || process_latched;
+        let failure = metrics.quarantine_failure.clone().or_else(|| {
+            process_latched
+                .then(|| safety::process_safety_observation().failure)
+                .flatten()
+        });
+        let health = if quarantined {
+            GpuScopeHealth::Quarantined
+        } else {
+            GpuScopeHealth::Healthy
+        };
+        GpuStreamingSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            health,
+            recovery: if quarantined {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+            fault_epoch: failure
+                .as_ref()
+                .map(|failure| failure.fault_epoch)
+                .unwrap_or(0),
+            failure,
+            live_resources: inner.resources.len() as u32,
+            quarantined_resources: if quarantined {
+                metrics.quarantine_resources.min(u32::MAX as u64) as u32
+            } else {
+                0
+            },
+            retained_operations: metrics.quarantine_operations_retained.min(u32::MAX as u64) as u32,
+            can_accept_work: !quarantined && !inner.shutdown,
+            can_shutdown: !quarantined && !inner.shutdown,
+            counters: GpuFailureCounters {
+                failures_observed: metrics.quarantine_failures,
+                operations_retained: metrics.quarantine_operations_retained,
+                resources_quarantined: metrics.quarantine_resources,
+            },
+        }
+    }
+
+    pub(crate) fn resource_safety(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuResourceSafetyObservation, StreamingError> {
+        self.sync_quarantine();
+        let inner = self.inner.borrow();
+        let metrics = self.metrics.borrow();
+        let live = inner
+            .resources
+            .get(&resource_id)
+            .is_some_and(|core| core.state.borrow().descriptor.resource_generation == generation);
+        let released = inner.released.contains_key(&(resource_id, generation));
+        if !live && !released {
+            return Err(StreamingError::NotFound(format!(
+                "resource_id {resource_id}"
+            )));
+        }
+        let quarantined = metrics.quarantine_failure.is_some();
+        let failure = metrics.quarantine_failure.clone();
+        Ok(GpuResourceSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            resource_id,
+            resource_generation: generation,
+            quarantined,
+            fault_epoch: failure
+                .as_ref()
+                .map(|failure| failure.fault_epoch)
+                .unwrap_or(0),
+            failure,
+        })
     }
 
     fn validate_descriptor(
@@ -627,6 +766,7 @@ impl NativeStreamingRegistry {
             }),
             payload: RefCell::new(Some(payload)),
             metrics: Rc::clone(&self.metrics),
+            quarantined: Cell::new(false),
         });
         inner.resources.insert(resource_id, Rc::clone(&core));
         self.metrics.borrow_mut().live_resources += 1;
@@ -1121,6 +1261,7 @@ impl NativeStreamingRegistry {
         generation: u64,
         mode: NativeStreamingLeaseMode,
     ) -> Result<NativeStreamingLease, StreamingError> {
+        self.ensure_not_quarantined()?;
         let inner = self.inner.borrow();
         if inner.shutdown {
             return Err(StreamingError::Busy);
@@ -1178,6 +1319,7 @@ impl NativeStreamingRegistry {
         &self,
         resources: &[NativeStreamingResourceRef],
     ) -> Result<NativeStreamingOperationLease, StreamingError> {
+        self.ensure_not_quarantined()?;
         if resources.is_empty() {
             return Err(StreamingError::InvalidArgument(
                 "operation lease requires at least one resource".to_string(),
@@ -1314,6 +1456,7 @@ impl NativeStreamingRegistry {
         resource_id: u64,
         generation: u64,
     ) -> Result<(NativeStreamingReleaseOutcome, Rc<ResourceCore>), StreamingError> {
+        self.sync_quarantine();
         let mut inner = self.inner.borrow_mut();
         {
             let core = Self::find_locked(&inner, resource_id, generation)?;
@@ -1517,6 +1660,10 @@ impl NativeStreamingRegistry {
     }
 
     pub(crate) fn request_shutdown(&self) -> u32 {
+        if self.is_quarantined() || safety::process_restart_required() {
+            self.sync_quarantine();
+            return 0;
+        }
         let ids: Vec<(u64, u64)> = {
             let mut inner = self.inner.borrow_mut();
             if inner.shutdown {
@@ -1583,6 +1730,9 @@ impl fmt::Debug for NativeStreamingLease {
 
 impl Drop for NativeStreamingLease {
     fn drop(&mut self) {
+        if safety::process_restart_required() {
+            return;
+        }
         {
             let mut tracker = self.core.tracker.borrow_mut();
             match self.mode {
@@ -1629,6 +1779,22 @@ impl NativeStreamingOperationLease {
     pub fn resources(&self) -> &[NativeStreamingResourceRef] {
         &self.resources
     }
+
+    pub(crate) fn quarantine(&self, failure: GpuFailure) {
+        for core in &self.cores {
+            core.quarantined.set(true);
+        }
+        let mut metrics = self.metrics.borrow_mut();
+        if metrics.quarantine_failure.is_none() {
+            metrics.quarantine_failure = Some(failure);
+            metrics.quarantine_failures = metrics.quarantine_failures.saturating_add(1);
+            metrics.quarantine_resources = metrics
+                .quarantine_resources
+                .max(metrics.live_resources as u64);
+        }
+        metrics.quarantine_operations_retained =
+            metrics.quarantine_operations_retained.saturating_add(1);
+    }
 }
 
 impl fmt::Debug for NativeStreamingOperationLease {
@@ -1642,6 +1808,9 @@ impl fmt::Debug for NativeStreamingOperationLease {
 
 impl Drop for NativeStreamingOperationLease {
     fn drop(&mut self) {
+        if safety::process_restart_required() {
+            return;
+        }
         for core in &self.cores {
             let mut state = core.state.borrow_mut();
             state.inflight_operations = state.inflight_operations.saturating_sub(1);
@@ -1650,6 +1819,24 @@ impl Drop for NativeStreamingOperationLease {
         }
         let mut metrics = self.metrics.borrow_mut();
         metrics.inflight_operations = metrics.inflight_operations.saturating_sub(1);
+    }
+}
+
+impl Drop for NativeStreamingRegistry {
+    fn drop(&mut self) {
+        let quarantined = self.metrics.borrow().quarantine_failure.is_some();
+        if !quarantined {
+            return;
+        }
+        let mut inner = self.inner.borrow_mut();
+        let holds = std::mem::take(&mut inner.quarantined_holds);
+        for core in holds {
+            std::mem::forget(core);
+        }
+        let resources = std::mem::take(&mut inner.resources);
+        for (_, core) in resources {
+            std::mem::forget(core);
+        }
     }
 }
 
