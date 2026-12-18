@@ -1047,6 +1047,10 @@ impl GpuRuntime {
         })
     }
 
+    pub(crate) fn from_inner(inner: Arc<RuntimeInner>) -> Self {
+        Self { inner }
+    }
+
     /// Native runtime contract version.
     pub fn contract_version() -> u32 {
         // SAFETY: pure version query without runtime state.

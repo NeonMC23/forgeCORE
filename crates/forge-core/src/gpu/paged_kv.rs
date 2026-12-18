@@ -11,10 +11,12 @@
 //! separately and counted; K/V payload copy bytes remain zero.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_void, CString};
 use std::os::raw::c_int;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::batch::SeqId;
 use crate::dtype::DType;
@@ -24,21 +26,25 @@ use crate::gpu::backend::{
     GpuGgmlSynchronization,
 };
 use crate::gpu::{
-    GpuBuffer, GpuDeviceId, GpuError, GpuMemoryOwnership, GpuMemoryPlacement, GpuRuntime,
-    RuntimeStreamingKeepalive,
+    GpuBuffer, GpuDeviceId, GpuError, GpuEventState, GpuMemoryOwnership, GpuMemoryPlacement,
+    GpuResourceFence, GpuRuntime, GpuStream, GpuTransfer, GpuTransferDirection, GpuTransferReport,
+    GpuTransferRequest, RuntimeStreamingKeepalive,
 };
 use crate::native_streaming::{
     NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
-    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseOutcome,
-    NativeStreamingResourceDescriptor, NativeStreamingResourceRef, NativeStreamingRetention,
-    NativeStreamingState,
+    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseCompletion,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceDescriptor, NativeStreamingResourceRef,
+    NativeStreamingRetention, NativeStreamingState,
 };
 use crate::streaming::{StreamingError, StreamingResourceKind};
 use crate::tensor::Tensor;
 
 /// Version of the R12.4 CUDA external paged-KV streaming contract.
 pub const CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION: u32 = 1;
+
+/// Version of the native paged-KV D2D copy, fork and COW contract.
+pub const CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION: u32 = 1;
 
 const PROC_STORE: &str = "ggml_backend_cuda_paged_kv_store";
 const PROC_ATTN: &str = "ggml_backend_cuda_paged_kv_attn";
@@ -247,6 +253,233 @@ pub struct GpuPagedKvBlockObservation {
     pub device_pointer_verified: bool,
 }
 
+impl GpuPagedKvBlockObservation {
+    /// Block is currently mapped by more than one sequence.
+    pub fn shared(&self) -> bool {
+        self.sequence_refs > 1
+    }
+
+    /// Block is mutable and currently owned by zero or one sequence.
+    pub fn mutable_private(&self) -> bool {
+        !self.observation.immutable && self.sequence_refs <= 1
+    }
+}
+
+/// Completion state of a native D2D paged-KV block copy operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GpuPagedKvCopyState {
+    Pending,
+    Completed,
+    Failed,
+}
+
+/// Observation of one native D2D paged-KV block copy submission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuPagedKvCopyObservation {
+    pub contract_version: u32,
+    pub source_resource_id: u64,
+    pub source_resource_generation: u64,
+    pub source_block_id: u64,
+    pub source_block_generation: u64,
+    pub destination_resource_id: u64,
+    pub destination_resource_generation: u64,
+    pub destination_block_id: u64,
+    pub destination_block_generation: u64,
+    pub k_bytes: u64,
+    pub v_bytes: u64,
+    pub total_bytes: u64,
+    pub async_d2d: bool,
+    pub k_direction: GpuTransferDirection,
+    pub v_direction: GpuTransferDirection,
+    pub host_staging_bytes: u64,
+}
+
+/// Native CUDA D2D copy operation between two registered paged-KV blocks.
+pub struct GpuPagedKvCopyOperation {
+    observation: GpuPagedKvCopyObservation,
+    k_transfer: GpuTransfer,
+    v_transfer: GpuTransfer,
+    completion_fence: GpuResourceFence,
+    operation_leases: Vec<NativeStreamingOperationLease>,
+    leases: Vec<NativeStreamingLease>,
+    state: GpuPagedKvCopyState,
+}
+
+impl std::fmt::Debug for GpuPagedKvCopyOperation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GpuPagedKvCopyOperation")
+            .field("observation", &self.observation)
+            .field("state", &self.state)
+            .field("event_id", &self.completion_fence.event_id())
+            .finish()
+    }
+}
+
+impl GpuPagedKvCopyOperation {
+    pub fn observation(&self) -> &GpuPagedKvCopyObservation {
+        &self.observation
+    }
+
+    pub fn completion_fence(&self) -> &GpuResourceFence {
+        &self.completion_fence
+    }
+
+    pub fn state(&self) -> GpuPagedKvCopyState {
+        self.state
+    }
+
+    fn release_retentions(&mut self) {
+        self.leases.clear();
+        self.operation_leases.clear();
+    }
+
+    fn mark_failed(&mut self) {
+        self.state = GpuPagedKvCopyState::Failed;
+        self.release_retentions();
+    }
+
+    fn mark_completed(&mut self) {
+        self.state = GpuPagedKvCopyState::Completed;
+        self.release_retentions();
+    }
+
+    pub fn query(&mut self) -> Result<GpuPagedKvCopyState, GpuError> {
+        if self.state != GpuPagedKvCopyState::Pending {
+            return Ok(self.state);
+        }
+        let k_report = match self.k_transfer.query() {
+            Ok(report) => report,
+            Err(error) => {
+                self.mark_failed();
+                return Err(error);
+            }
+        };
+        let v_report = match self.v_transfer.query() {
+            Ok(report) => report,
+            Err(error) => {
+                self.mark_failed();
+                return Err(error);
+            }
+        };
+        let fence_state = match self.completion_fence.query() {
+            Ok(state) => state,
+            Err(error) => {
+                self.mark_failed();
+                return Err(error);
+            }
+        };
+        match fence_state {
+            GpuEventState::Complete => {
+                if let (Some(k), Some(v)) = (k_report, v_report) {
+                    if k.completed
+                        && v.completed
+                        && k.direction == GpuTransferDirection::DeviceToDevice
+                        && v.direction == GpuTransferDirection::DeviceToDevice
+                    {
+                        self.mark_completed();
+                        return Ok(GpuPagedKvCopyState::Completed);
+                    }
+                }
+                Ok(GpuPagedKvCopyState::Pending)
+            }
+            GpuEventState::Pending => Ok(GpuPagedKvCopyState::Pending),
+            GpuEventState::NeverRecorded => {
+                self.mark_failed();
+                Err(GpuError::InvalidState(
+                    "paged KV copy completion event was not recorded".to_string(),
+                ))
+            }
+        }
+    }
+
+    /// Block on the copy's own completion fence (targeted wait, not a global
+    /// backend/device synchronization).
+    pub fn wait(&mut self) -> Result<GpuPagedKvCopyState, GpuError> {
+        if self.state != GpuPagedKvCopyState::Pending {
+            return Ok(self.state);
+        }
+        if let Err(error) = self.completion_fence.wait() {
+            self.mark_failed();
+            return Err(error);
+        }
+        self.query()
+    }
+
+    pub fn wait_timeout(&mut self, timeout: Duration) -> Result<GpuPagedKvCopyState, GpuError> {
+        if self.state != GpuPagedKvCopyState::Pending {
+            return Ok(self.state);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.query() {
+                Ok(GpuPagedKvCopyState::Pending) => {}
+                other => return other,
+            }
+            if Instant::now() >= deadline {
+                return Err(GpuError::NotReady(
+                    "paged KV D2D copy wait timed out".to_string(),
+                ));
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+
+    pub fn transfer_reports(&self) -> Result<(GpuTransferReport, GpuTransferReport), GpuError> {
+        let k = self
+            .k_transfer
+            .query()?
+            .ok_or_else(|| GpuError::NotReady("K D2D copy is still pending".to_string()))?;
+        let v = self
+            .v_transfer
+            .query()?
+            .ok_or_else(|| GpuError::NotReady("V D2D copy is still pending".to_string()))?;
+        Ok((k, v))
+    }
+}
+
+impl Drop for GpuPagedKvCopyOperation {
+    fn drop(&mut self) {
+        if self.state == GpuPagedKvCopyState::Pending {
+            let _ = self.wait();
+        }
+        self.release_retentions();
+    }
+}
+
+/// Destination spare block supplied for one shared source block during COW.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuPagedKvCowDestination {
+    pub source_block_id: u64,
+    pub destination_resource_id: u64,
+    pub destination_resource_generation: u64,
+}
+
+impl GpuPagedKvCowDestination {
+    pub const fn new(
+        source_block_id: u64,
+        destination_resource_id: u64,
+        destination_resource_generation: u64,
+    ) -> Self {
+        Self {
+            source_block_id,
+            destination_resource_id,
+            destination_resource_generation,
+        }
+    }
+}
+
+/// Result of a transactional COW write-preparation operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuPagedKvCowReport {
+    pub contract_version: u32,
+    pub changed: bool,
+    pub sequence: GpuPagedKvSequenceObservation,
+    pub copied_blocks: Vec<GpuPagedKvCopyObservation>,
+    pub bytes_copied: u64,
+    pub host_staging_bytes: u64,
+}
+
 /// Observation for one sequence block table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuPagedKvSequenceObservation {
@@ -286,8 +519,8 @@ pub struct GpuPagedKvOpObservation {
 }
 
 struct PagedKvBlockPayload {
-    _k_buffer: GpuBuffer,
-    _v_buffer: GpuBuffer,
+    _k_buffer: Rc<GpuBuffer>,
+    _v_buffer: Rc<GpuBuffer>,
     _keepalive: RuntimeStreamingKeepalive,
 }
 
@@ -438,6 +671,7 @@ fn map_streaming_error(error: StreamingError) -> GpuError {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PagedKvBlockMeta {
     pub block_id: u64,
     pub block_generation: u64,
@@ -447,7 +681,11 @@ pub(crate) struct PagedKvBlockMeta {
     pub v_ptr: u64,
     pub k_bytes: u64,
     pub v_bytes: u64,
+    pub k_byte_offset: u64,
+    pub v_byte_offset: u64,
     pub immutable: bool,
+    pub k_buffer: Rc<GpuBuffer>,
+    pub v_buffer: Rc<GpuBuffer>,
 }
 
 pub(crate) struct PagedKvSequenceState {
@@ -518,13 +756,15 @@ impl PagedKvStore {
             immutable: descriptor.immutable,
             device: Some(prepared.device),
         };
+        let k_buffer_shared = Rc::new(k_buffer);
+        let v_buffer_shared = Rc::new(v_buffer);
         let core = self
             .registry
             .register(
                 resource_descriptor,
                 Box::new(PagedKvBlockPayload {
-                    _k_buffer: k_buffer,
-                    _v_buffer: v_buffer,
+                    _k_buffer: Rc::clone(&k_buffer_shared),
+                    _v_buffer: Rc::clone(&v_buffer_shared),
                     _keepalive: prepared.keepalive,
                 }),
                 evidence,
@@ -542,7 +782,11 @@ impl PagedKvStore {
                 v_ptr: prepared.v_ptr,
                 k_bytes: prepared.k_bytes,
                 v_bytes: prepared.v_bytes,
+                k_byte_offset: descriptor.k_byte_offset,
+                v_byte_offset: descriptor.v_byte_offset,
                 immutable: descriptor.immutable,
+                k_buffer: k_buffer_shared,
+                v_buffer: v_buffer_shared,
             },
         );
         self.by_resource.insert(
@@ -866,6 +1110,71 @@ impl PagedKvStore {
         Ok(outcome)
     }
 
+    pub(crate) fn release_block_with_completion(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        if let Some(outcome) = self.registry.released_outcome(resource_id, generation) {
+            let completion = self
+                .registry
+                .release_completion(resource_id, generation)
+                .map_err(map_streaming_error)?;
+            return Ok((outcome, completion));
+        }
+        let block_id = self
+            .by_resource
+            .get(&(resource_id, generation))
+            .copied()
+            .ok_or_else(|| {
+                GpuError::NotFound(format!(
+                    "paged KV resource {resource_id} generation {generation}"
+                ))
+            })?;
+        if self
+            .sequence_ref_counts()
+            .get(&block_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+        {
+            return Err(GpuError::Busy(format!(
+                "paged KV block {block_id} is referenced by an active sequence mapping; unbind the sequence first"
+            )));
+        }
+        let (outcome, completion) = self
+            .registry
+            .release_with_completion(resource_id, generation)
+            .map_err(map_streaming_error)?;
+        self.blocks.remove(&block_id);
+        self.by_resource.remove(&(resource_id, generation));
+        Ok((outcome, completion))
+    }
+
+    pub(crate) fn release_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.registry
+            .release_completion(resource_id, generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn released_outcome(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Option<NativeStreamingReleaseOutcome> {
+        self.registry.released_outcome(resource_id, generation)
+    }
+
     pub(crate) fn state(&self) -> NativeStreamingState {
         self.registry.state()
     }
@@ -901,6 +1210,462 @@ impl PagedKvStore {
     pub(crate) fn block_ids_sorted(&self) -> Vec<u64> {
         self.blocks.keys().copied().collect()
     }
+}
+
+pub(crate) struct PagedKvCowPlan {
+    pub sequence: SeqId,
+    pub expected_generation: u64,
+    pub new_generation: u64,
+    pub new_block_ids: Vec<u64>,
+    pub committed_tokens: u32,
+    pub copies: Vec<(PagedKvBlockMeta, PagedKvBlockMeta)>,
+    pub retentions: Vec<NativeStreamingRetention>,
+    pub changed: bool,
+}
+
+impl PagedKvStore {
+    pub(crate) fn validate_copy_blocks(
+        &self,
+        source_resource_id: u64,
+        source_generation: u64,
+        destination_resource_id: u64,
+        destination_generation: u64,
+    ) -> Result<(PagedKvBlockMeta, PagedKvBlockMeta), GpuError> {
+        let source = self
+            .block_by_resource(source_resource_id, source_generation)?
+            .clone();
+        let destination = self
+            .block_by_resource(destination_resource_id, destination_generation)?
+            .clone();
+        if source.block_id == destination.block_id
+            || (source.resource_id == destination.resource_id
+                && source.resource_generation == destination.resource_generation)
+        {
+            return Err(GpuError::InvalidArgument(
+                "paged KV copy source and destination must differ".to_string(),
+            ));
+        }
+        if destination.immutable {
+            return Err(GpuError::Unsupported(
+                "paged KV copy destination block is immutable".to_string(),
+            ));
+        }
+        let dest_refs = self
+            .sequence_ref_counts()
+            .get(&destination.block_id)
+            .copied()
+            .unwrap_or(0);
+        if dest_refs > 0 {
+            return Err(GpuError::Busy(format!(
+                "paged KV copy destination block {} is referenced by an active sequence mapping",
+                destination.block_id
+            )));
+        }
+        if !Arc::ptr_eq(
+            &source.k_buffer.runtime_owner(),
+            &destination.k_buffer.runtime_owner(),
+        ) || !Arc::ptr_eq(
+            &source.v_buffer.runtime_owner(),
+            &destination.v_buffer.runtime_owner(),
+        ) {
+            return Err(GpuError::InvalidArgument(
+                "paged KV copy blocks belong to different R12.0 runtimes".to_string(),
+            ));
+        }
+        if source.k_bytes != destination.k_bytes || source.v_bytes != destination.v_bytes {
+            return Err(GpuError::SizeMismatch(
+                "paged KV copy block byte sizes differ".to_string(),
+            ));
+        }
+        Ok((source, destination))
+    }
+
+    pub(crate) fn prepare_fork_sequence(
+        &self,
+        source_sequence: SeqId,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<(Vec<u64>, u32, Vec<NativeStreamingRetention>), GpuError> {
+        if source_sequence == destination_sequence {
+            return Err(GpuError::InvalidArgument(
+                "paged KV fork source and destination sequences must differ".to_string(),
+            ));
+        }
+        let source = self.sequence_state(source_sequence)?;
+        let block_ids = source.block_ids.clone();
+        let committed_tokens = source.committed_tokens;
+        let retentions = self.validate_sequence_binding(
+            destination_sequence,
+            destination_generation,
+            expected_destination_generation,
+            &block_ids,
+            committed_tokens,
+        )?;
+        Ok((block_ids, committed_tokens, retentions))
+    }
+
+    pub(crate) fn fork_sequence(
+        &mut self,
+        source_sequence: SeqId,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        let (block_ids, committed_tokens, retentions) = self.prepare_fork_sequence(
+            source_sequence,
+            destination_sequence,
+            destination_generation,
+            expected_destination_generation,
+        )?;
+        Ok(self.commit_sequence_binding(
+            destination_sequence,
+            destination_generation,
+            &block_ids,
+            committed_tokens,
+            retentions,
+        ))
+    }
+
+    pub(crate) fn plan_cow_write(
+        &self,
+        sequence: SeqId,
+        positions: &[i32],
+        destinations: &[GpuPagedKvCowDestination],
+        expected_sequence_generation: u64,
+    ) -> Result<PagedKvCowPlan, GpuError> {
+        if positions.is_empty() {
+            return Err(GpuError::InvalidArgument(
+                "COW paged KV write preparation requires at least one position".to_string(),
+            ));
+        }
+        let state = self.sequence_state(sequence)?;
+        if state.generation != expected_sequence_generation {
+            return Err(GpuError::StaleGeneration(format!(
+                "paged KV sequence {sequence} expected generation {expected_sequence_generation}, actual {}",
+                state.generation
+            )));
+        }
+        let block_ids = state.block_ids.clone();
+        let committed_tokens = state.committed_tokens;
+        let capacity = (block_ids.len() as u32).saturating_mul(self.layout.block_tokens);
+        let refs = self.sequence_ref_counts();
+        let mut needed: BTreeMap<u64, PagedKvBlockMeta> = BTreeMap::new();
+        for &pos in positions {
+            if pos < 0 || pos as u32 >= capacity {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV position {pos} is outside sequence {sequence} capacity {capacity}"
+                )));
+            }
+            let logical = pos as u32 / self.layout.block_tokens;
+            let block_id = block_ids[logical as usize];
+            let meta = self.block_by_id(block_id).ok_or_else(|| {
+                GpuError::Internal("paged KV sequence references missing block".to_string())
+            })?;
+            if meta.immutable || refs.get(&block_id).copied().unwrap_or(0) > 1 {
+                needed.entry(block_id).or_insert_with(|| meta.clone());
+            }
+        }
+        if needed.is_empty() {
+            return Ok(PagedKvCowPlan {
+                sequence,
+                expected_generation: expected_sequence_generation,
+                new_generation: state.generation,
+                new_block_ids: block_ids,
+                committed_tokens,
+                copies: Vec::new(),
+                retentions: Vec::new(),
+                changed: false,
+            });
+        }
+        let mut dest_map = BTreeMap::new();
+        for destination in destinations {
+            if dest_map
+                .insert(destination.source_block_id, *destination)
+                .is_some()
+            {
+                return Err(GpuError::InvalidArgument(format!(
+                    "duplicate COW destination for source block {}",
+                    destination.source_block_id
+                )));
+            }
+        }
+        let mut used_destination_blocks = BTreeSet::new();
+        let mut copies = Vec::with_capacity(needed.len());
+        let mut new_block_ids = block_ids.clone();
+        for (source_block_id, source_meta) in needed {
+            let destination = dest_map.get(&source_block_id).ok_or_else(|| {
+                GpuError::InvalidArgument(format!(
+                    "missing COW destination for shared/immutable source block {source_block_id}"
+                ))
+            })?;
+            let destination_meta = self
+                .block_by_resource(
+                    destination.destination_resource_id,
+                    destination.destination_resource_generation,
+                )?
+                .clone();
+            if destination_meta.block_id == source_block_id {
+                return Err(GpuError::InvalidArgument(
+                    "COW destination block equals source block".to_string(),
+                ));
+            }
+            if destination_meta.immutable {
+                return Err(GpuError::Unsupported(
+                    "COW destination block must be mutable".to_string(),
+                ));
+            }
+            if refs.get(&destination_meta.block_id).copied().unwrap_or(0) > 0
+                || block_ids.contains(&destination_meta.block_id)
+            {
+                return Err(GpuError::Busy(format!(
+                    "COW destination block {} is already mapped by a sequence",
+                    destination_meta.block_id
+                )));
+            }
+            if !used_destination_blocks.insert(destination_meta.block_id) {
+                return Err(GpuError::InvalidArgument(
+                    "COW destinations use the same destination block more than once".to_string(),
+                ));
+            }
+            if !Arc::ptr_eq(
+                &source_meta.k_buffer.runtime_owner(),
+                &destination_meta.k_buffer.runtime_owner(),
+            ) || !Arc::ptr_eq(
+                &source_meta.v_buffer.runtime_owner(),
+                &destination_meta.v_buffer.runtime_owner(),
+            ) {
+                return Err(GpuError::InvalidArgument(
+                    "COW source and destination blocks belong to different runtimes".to_string(),
+                ));
+            }
+            for entry in &mut new_block_ids {
+                if *entry == source_block_id {
+                    *entry = destination_meta.block_id;
+                }
+            }
+            copies.push((source_meta, destination_meta));
+        }
+        let new_generation = expected_sequence_generation
+            .checked_add(1)
+            .ok_or_else(|| GpuError::InvalidArgument("sequence generation overflow".to_string()))?;
+        let retentions = self.validate_sequence_binding(
+            sequence,
+            new_generation,
+            expected_sequence_generation,
+            &new_block_ids,
+            committed_tokens,
+        )?;
+        Ok(PagedKvCowPlan {
+            sequence,
+            expected_generation: expected_sequence_generation,
+            new_generation,
+            new_block_ids,
+            committed_tokens,
+            copies,
+            retentions,
+            changed: true,
+        })
+    }
+
+    pub(crate) fn shared_block_observations(
+        &self,
+    ) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError> {
+        let mut result = Vec::new();
+        for observation in self.block_observations()? {
+            if observation.sequence_refs > 1 {
+                result.push(observation);
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub(crate) fn submit_paged_kv_block_copy(
+    store: &PagedKvStore,
+    runtime: &GpuRuntime,
+    source: &PagedKvBlockMeta,
+    destination: &PagedKvBlockMeta,
+    stream: &GpuStream,
+) -> Result<GpuPagedKvCopyOperation, GpuError> {
+    let source_ref =
+        NativeStreamingResourceRef::new(source.resource_id, source.resource_generation);
+    let destination_ref =
+        NativeStreamingResourceRef::new(destination.resource_id, destination.resource_generation);
+    let operation_lease = store
+        .registry
+        .begin_operation(&[source_ref, destination_ref])
+        .map_err(map_streaming_error)?;
+    let read_lease = match store.registry.acquire_lease(
+        source.resource_id,
+        source.resource_generation,
+        NativeStreamingLeaseMode::SharedRead,
+    ) {
+        Ok(lease) => lease,
+        Err(error) => return Err(map_streaming_error(error)),
+    };
+    let write_lease = match store.registry.acquire_lease(
+        destination.resource_id,
+        destination.resource_generation,
+        NativeStreamingLeaseMode::ExclusiveWrite,
+    ) {
+        Ok(lease) => lease,
+        Err(_) => {
+            drop(read_lease);
+            return Err(GpuError::Busy(
+                "paged KV COW destination is immutable or has conflicting leases".to_string(),
+            ));
+        }
+    };
+    let leases = vec![read_lease, write_lease];
+
+    let k_request = GpuTransferRequest::between(
+        &source.k_buffer,
+        source.k_byte_offset,
+        &destination.k_buffer,
+        destination.k_byte_offset,
+        source.k_bytes,
+    );
+    let k_transfer = runtime.submit_transfer(stream, k_request)?;
+    if k_transfer.direction() != GpuTransferDirection::DeviceToDevice
+        || !k_transfer.initial_report().asynchronous
+        || k_transfer.initial_report().pinned_host
+    {
+        let _ = k_transfer.wait();
+        return Err(GpuError::Unsupported(
+            "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
+        ));
+    }
+    let v_request = GpuTransferRequest::between(
+        &source.v_buffer,
+        source.v_byte_offset,
+        &destination.v_buffer,
+        destination.v_byte_offset,
+        source.v_bytes,
+    );
+    let v_transfer = match runtime.submit_transfer(stream, v_request) {
+        Ok(transfer) => transfer,
+        Err(error) => {
+            let _ = k_transfer.wait();
+            return Err(error);
+        }
+    };
+    if v_transfer.direction() != GpuTransferDirection::DeviceToDevice
+        || !v_transfer.initial_report().asynchronous
+        || v_transfer.initial_report().pinned_host
+    {
+        let _ = k_transfer.wait();
+        let _ = v_transfer.wait();
+        return Err(GpuError::Unsupported(
+            "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
+        ));
+    }
+    let completion_fence = match stream.record_fence() {
+        Ok(fence) => fence,
+        Err(error) => {
+            let _ = k_transfer.wait();
+            let _ = v_transfer.wait();
+            return Err(error);
+        }
+    };
+    let observation = GpuPagedKvCopyObservation {
+        contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+        source_resource_id: source.resource_id,
+        source_resource_generation: source.resource_generation,
+        source_block_id: source.block_id,
+        source_block_generation: source.block_generation,
+        destination_resource_id: destination.resource_id,
+        destination_resource_generation: destination.resource_generation,
+        destination_block_id: destination.block_id,
+        destination_block_generation: destination.block_generation,
+        k_bytes: source.k_bytes,
+        v_bytes: source.v_bytes,
+        total_bytes: source.k_bytes + source.v_bytes,
+        async_d2d: true,
+        k_direction: GpuTransferDirection::DeviceToDevice,
+        v_direction: GpuTransferDirection::DeviceToDevice,
+        host_staging_bytes: 0,
+    };
+    Ok(GpuPagedKvCopyOperation {
+        observation,
+        k_transfer,
+        v_transfer,
+        completion_fence,
+        operation_leases: vec![operation_lease],
+        leases,
+        state: GpuPagedKvCopyState::Pending,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_cow_write_transaction<F>(
+    store: &mut PagedKvStore,
+    runtime: &GpuRuntime,
+    stream: &GpuStream,
+    sequence: SeqId,
+    positions: &[i32],
+    destinations: &[GpuPagedKvCowDestination],
+    expected_sequence_generation: u64,
+    native_commit: F,
+) -> Result<GpuPagedKvCowReport, GpuError>
+where
+    F: FnOnce(&[u64], u64, u64) -> Result<(), GpuError>,
+{
+    let plan = store.plan_cow_write(
+        sequence,
+        positions,
+        destinations,
+        expected_sequence_generation,
+    )?;
+    if !plan.changed {
+        let observation = store.sequence_observation(sequence)?;
+        return Ok(GpuPagedKvCowReport {
+            contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+            changed: false,
+            sequence: observation,
+            copied_blocks: Vec::new(),
+            bytes_copied: 0,
+            host_staging_bytes: 0,
+        });
+    }
+    let mut copied_blocks = Vec::with_capacity(plan.copies.len());
+    let mut bytes_copied = 0u64;
+    for (source, destination) in &plan.copies {
+        let mut operation =
+            submit_paged_kv_block_copy(store, runtime, source, destination, stream)?;
+        match operation.wait() {
+            Ok(GpuPagedKvCopyState::Completed) => {
+                bytes_copied = bytes_copied.saturating_add(operation.observation().total_bytes);
+                copied_blocks.push(operation.observation().clone());
+            }
+            Ok(other) => {
+                return Err(GpuError::InvalidState(format!(
+                    "paged KV COW copy ended in unexpected state {other:?}"
+                )))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    native_commit(
+        &plan.new_block_ids,
+        plan.new_generation,
+        plan.expected_generation,
+    )?;
+    let observation = store.commit_sequence_binding(
+        plan.sequence,
+        plan.new_generation,
+        &plan.new_block_ids,
+        plan.committed_tokens,
+        plan.retentions,
+    );
+    Ok(GpuPagedKvCowReport {
+        contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+        changed: true,
+        sequence: observation,
+        copied_blocks,
+        bytes_copied,
+        host_staging_bytes: 0,
+    })
 }
 
 #[allow(dead_code)]
@@ -1286,6 +2051,82 @@ impl GpuPagedKv {
         self.store.unbind_sequence(sequence, expected_generation)
     }
 
+    /// Fork one sequence's complete block table and committed token count to
+    /// a new/updated destination sequence atomically. Shared blocks remain
+    /// registered once; each sequence owns independent metadata and
+    /// independent retentions. Failure leaves source and destination unchanged.
+    pub fn fork_sequence(
+        &mut self,
+        source_sequence: SeqId,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store.fork_sequence(
+            source_sequence,
+            destination_sequence,
+            destination_generation,
+            expected_destination_generation,
+        )
+    }
+
+    /// Submit a native CUDA D2D copy between two registered paged-KV blocks.
+    /// Both K and V use asynchronous `cuMemcpyDtoDAsync` through R12.0 on the
+    /// supplied CUDA stream; no host staging occurs. Destination must be
+    /// mutable and currently unmapped.
+    pub fn copy_block(
+        &mut self,
+        source_resource_id: u64,
+        source_resource_generation: u64,
+        destination_resource_id: u64,
+        destination_resource_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCopyOperation, GpuError> {
+        self.session.ensure_session_open()?;
+        let (source, destination) = self.store.validate_copy_blocks(
+            source_resource_id,
+            source_resource_generation,
+            destination_resource_id,
+            destination_resource_generation,
+        )?;
+        let runtime = self.session.runtime();
+        submit_paged_kv_block_copy(&self.store, &runtime, &source, &destination, stream)
+    }
+
+    /// Transactional COW-aware write preparation for `positions`: every
+    /// touched shared or immutable block is copied via native D2D to a
+    /// supplied spare block, the copies are awaited with targeted event waits,
+    /// and the sequence block table is atomically republished with a new
+    /// generation. Failures preserve the original mapping and never publish a
+    /// destination.
+    pub fn cow_prepare_write(
+        &mut self,
+        sequence: SeqId,
+        positions: &[i32],
+        destinations: &[GpuPagedKvCowDestination],
+        expected_sequence_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCowReport, GpuError> {
+        self.session.ensure_session_open()?;
+        let runtime = self.session.runtime();
+        prepare_cow_write_transaction(
+            &mut self.store,
+            &runtime,
+            stream,
+            sequence,
+            positions,
+            destinations,
+            expected_sequence_generation,
+            |_, _, _| Ok(()),
+        )
+    }
+
+    /// Observations of blocks currently shared by more than one sequence.
+    pub fn shared_blocks(&self) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError> {
+        self.store.shared_block_observations()
+    }
+
     pub fn sequence(&self, sequence: SeqId) -> Result<GpuPagedKvSequenceObservation, GpuError> {
         self.store.sequence_observation(sequence)
     }
@@ -1356,6 +2197,34 @@ impl GpuPagedKv {
     ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
         self.session.ensure_session_open()?;
         self.store.release_block(resource_id, generation)
+    }
+
+    /// Request block release and retain an exact-generation completion handle.
+    pub fn release_block_with_completion(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        self.session.ensure_session_open()?;
+        self.store
+            .release_block_with_completion(resource_id, generation)
+    }
+
+    /// Obtain the completion handle for an active or released exact block
+    /// `(resource_id, resource_generation)`.
+    pub fn release_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store.release_completion(resource_id, generation)
     }
 
     fn validate_append_blocks(

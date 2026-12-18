@@ -10,13 +10,15 @@
 use super::Context;
 use crate::batch::SeqId;
 use crate::gpu::paged_kv::{
-    prepare_paged_kv_block, resolve_cuda_paged_kv_procs, GpuPagedKvBlockDescriptor,
-    GpuPagedKvBlockObservation, GpuPagedKvLayout, GpuPagedKvSequenceObservation, GpuPagedKvState,
-    PagedKvStore,
+    prepare_cow_write_transaction, prepare_paged_kv_block, resolve_cuda_paged_kv_procs,
+    submit_paged_kv_block_copy, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
+    GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
+    GpuPagedKvSequenceObservation, GpuPagedKvState, PagedKvStore,
 };
-use crate::gpu::{GpuBuffer, GpuDeviceId, GpuError, GpuRuntime, RuntimeInner};
+use crate::gpu::{GpuBuffer, GpuDeviceId, GpuError, GpuRuntime, GpuStream, RuntimeInner};
 use crate::native_streaming::{
-    NativeBindingEvidence, NativeStreamingReleaseOutcome, NativeStreamingResourceRef,
+    NativeBindingEvidence, NativeStreamingReleaseCompletion, NativeStreamingReleaseOutcome,
+    NativeStreamingResourceRef,
 };
 use crate::paged_kv::{PagedKvError, PagedKvFormat, PagedKvLayout};
 use crate::streaming::{StreamingError, StreamingResourceKind};
@@ -272,6 +274,173 @@ impl ContextGpuPagedKv {
         self.store.release_block(resource_id, generation)
     }
 
+    fn release_block_with_completion(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        if self
+            .store
+            .released_outcome(resource_id, generation)
+            .is_some()
+        {
+            return self
+                .store
+                .release_block_with_completion(resource_id, generation);
+        }
+        let observation = self.store.block_observation(resource_id, generation)?;
+        if observation.sequence_refs > 0 {
+            return Err(GpuError::Busy(format!(
+                "paged KV block {} is referenced by an active sequence mapping; unbind the sequence first",
+                observation.block_id
+            )));
+        }
+        let meta = self.store.block_by_resource(resource_id, generation)?;
+        let block_id = meta.block_id;
+        let block_generation = meta.block_generation;
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_unregister_block(raw_ctx, block_id, block_generation)
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(map_paged_status("unregister_block", status));
+        }
+        self.store
+            .release_block_with_completion(resource_id, generation)
+    }
+
+    fn release_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        self.store.release_completion(resource_id, generation)
+    }
+
+    fn runtime_handle(&self) -> Result<GpuRuntime, GpuError> {
+        let owner = self.runtime_owner.as_ref().ok_or_else(|| {
+            GpuError::InvalidState("paged KV has no registered block runtime".to_string())
+        })?;
+        Ok(GpuRuntime::from_inner(Arc::clone(owner)))
+    }
+
+    fn copy_block(
+        &self,
+        source_resource_id: u64,
+        source_resource_generation: u64,
+        destination_resource_id: u64,
+        destination_resource_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCopyOperation, GpuError> {
+        let (source, destination) = self.store.validate_copy_blocks(
+            source_resource_id,
+            source_resource_generation,
+            destination_resource_id,
+            destination_resource_generation,
+        )?;
+        let runtime = self.runtime_handle()?;
+        submit_paged_kv_block_copy(&self.store, &runtime, &source, &destination, stream)
+    }
+
+    fn fork_sequence(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        source_sequence: SeqId,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        let seq_id = i32::try_from(destination_sequence)
+            .map_err(|_| GpuError::InvalidArgument("paged KV sequence exceeds i32".to_string()))?;
+        let (block_ids, committed_tokens, retentions) = self.store.prepare_fork_sequence(
+            source_sequence,
+            destination_sequence,
+            destination_generation,
+            expected_destination_generation,
+        )?;
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_set_sequence(
+                raw_ctx,
+                seq_id,
+                block_ids.as_ptr(),
+                block_ids.len(),
+                committed_tokens,
+                destination_generation,
+                expected_destination_generation,
+            )
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(map_paged_status("fork_sequence", status));
+        }
+        Ok(self.store.commit_sequence_binding(
+            destination_sequence,
+            destination_generation,
+            &block_ids,
+            committed_tokens,
+            retentions,
+        ))
+    }
+
+    fn cow_prepare_write(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        sequence: SeqId,
+        positions: &[i32],
+        destinations: &[GpuPagedKvCowDestination],
+        expected_sequence_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCowReport, GpuError> {
+        if raw_ctx.is_null() {
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        let runtime = self.runtime_handle()?;
+        let seq_id = i32::try_from(sequence)
+            .map_err(|_| GpuError::InvalidArgument("paged KV sequence exceeds i32".to_string()))?;
+        let committed_tokens = self.store.sequence_state(sequence)?.committed_tokens;
+        prepare_cow_write_transaction(
+            &mut self.store,
+            &runtime,
+            stream,
+            sequence,
+            positions,
+            destinations,
+            expected_sequence_generation,
+            |new_block_ids, new_generation, old_generation| {
+                let status = unsafe {
+                    forge_sys::llama_context_paged_kv_set_sequence(
+                        raw_ctx,
+                        seq_id,
+                        new_block_ids.as_ptr(),
+                        new_block_ids.len(),
+                        committed_tokens,
+                        new_generation,
+                        old_generation,
+                    )
+                };
+                if status != forge_sys::paged_kv_status::OK {
+                    return Err(map_paged_status("cow_set_sequence", status));
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn shared_blocks(&self) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError> {
+        self.store.shared_block_observations()
+    }
+
     fn sync_from_native(&self, raw_ctx: *mut forge_sys::llama_context) -> Result<(), GpuError> {
         if raw_ctx.is_null() {
             return Err(GpuError::InvalidArgument("null llama context".to_string()));
@@ -501,6 +670,101 @@ impl Context {
         let raw = self.raw;
         let state = self.gpu_paged_kv_state_mut()?;
         state.release_block(raw, resource_id, generation)
+    }
+
+    /// Request release with an exact-generation completion handle.
+    pub fn gpu_paged_kv_release_block_with_completion(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        GpuError,
+    > {
+        let raw = self.raw;
+        let state = self.gpu_paged_kv_state_mut()?;
+        state.release_block_with_completion(raw, resource_id, generation)
+    }
+
+    /// Obtain a model-level paged-KV block release completion handle.
+    pub fn gpu_paged_kv_release_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
+        let state = self.gpu_paged_kv_state_ref()?;
+        state.release_completion(resource_id, generation)
+    }
+
+    /// Atomically fork a model-level sequence's block table and committed
+    /// token count to a destination sequence, sharing block retentions and
+    /// preserving generations.
+    pub fn gpu_paged_kv_fork_sequence(
+        &mut self,
+        source_sequence: SeqId,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        let raw = self.raw;
+        let state = self.gpu_paged_kv_state_mut()?;
+        state.fork_sequence(
+            raw,
+            source_sequence,
+            destination_sequence,
+            destination_generation,
+            expected_destination_generation,
+        )
+    }
+
+    /// Submit a native CUDA D2D copy between two model-level registered
+    /// paged-KV blocks (zero host staging).
+    pub fn gpu_paged_kv_copy_block(
+        &mut self,
+        source_resource_id: u64,
+        source_resource_generation: u64,
+        destination_resource_id: u64,
+        destination_resource_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCopyOperation, GpuError> {
+        let state = self.gpu_paged_kv_state_mut()?;
+        state.copy_block(
+            source_resource_id,
+            source_resource_generation,
+            destination_resource_id,
+            destination_resource_generation,
+            stream,
+        )
+    }
+
+    /// Transactional COW-aware write preparation for model-level paged KV.
+    pub fn gpu_paged_kv_cow_prepare_write(
+        &mut self,
+        sequence: SeqId,
+        positions: &[i32],
+        destinations: &[GpuPagedKvCowDestination],
+        expected_sequence_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCowReport, GpuError> {
+        let raw = self.raw;
+        let state = self.gpu_paged_kv_state_mut()?;
+        state.cow_prepare_write(
+            raw,
+            sequence,
+            positions,
+            destinations,
+            expected_sequence_generation,
+            stream,
+        )
+    }
+
+    /// Observations of model-level blocks shared by multiple sequences.
+    pub fn gpu_paged_kv_shared_blocks(&self) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError> {
+        let state = self.gpu_paged_kv_state_ref()?;
+        state.shared_blocks()
     }
 
     /// Query one block observation, synchronizing native counters first.

@@ -502,6 +502,10 @@ impl GpuGgmlSession {
         self.wait_for_cuda_event(fence.event())
     }
 
+    pub(crate) fn runtime(&self) -> GpuRuntime {
+        GpuRuntime::from_inner(Arc::clone(&self.inner))
+    }
+
     pub(crate) fn ensure_session_open(&self) -> Result<(), GpuError> {
         self.ensure_runtime_open()
     }
