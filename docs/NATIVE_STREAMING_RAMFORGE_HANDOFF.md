@@ -272,21 +272,36 @@ whose routed expert tensors are already on the CUDA backend):
    `expert_data` slots atomically. `gpu_expert_bound_ids`,
    `gpu_expert_resource_observation`, `gpu_expert_resources` and
    `gpu_expert_state` read the shared observations/native counters;
-   `gpu_expert_unbind_group` and `gpu_expert_release_buffer` retire resources
-   (release requires unbound). `Context::Drop` unbinds/unregisters/shuts down
-   best-effort.
+   `gpu_expert_unbind_group` and `gpu_expert_release_buffer*` retire resources
+   (release requires unbound). `gpu_expert_release_buffer*` synchronizes native
+   consumption counters into shared observations before native unregister, so
+   release without a prior observation query does not lose consumption
+   evidence. `Context::Drop` unbinds/unregisters/shuts down best-effort.
 4. Run normal `Context::decode`/`logits` on the streaming context. Native ggml
    CUDA `MUL_MAT_ID` consumes bound external pointers directly and increments
    native counters only for selected experts. Observed on the committed
-   `tiny-qwen2moe` fixture: 6 routed tensors / 24 external experts, 15 consumed
-   resources / 15 native consumptions, GPU parity `0`, CPU parity
-   `0.000015847385`; overwriting the external allocations in place changes
-   logits by `0.04974506` and raises consumptions to 30, proving no hidden
-   model-weight fallback/copy.
+   `tiny-qwen2moe` fixture with all 24 external F32 experts bound: 6 routed
+   tensors / 24 external experts, 15 consumed resources / 15 native
+   consumptions, GPU parity `0`, CPU parity `0.000015847385`; overwriting the
+   external allocations in place changes logits by `0.04974506` and raises
+   consumptions to 30, proving bound external resources are consumed rather than
+   cached/copied. **Per-slot fallback:** a model-level partial group (unbound
+   or omitted expert slots, e.g. after bounded replacement) is not an error;
+   native `MUL_MAT_ID` uses model-owned tensor storage for selected experts whose
+   slot is not externally bound, even when other experts of the same tensor are
+   externally bound. Per-resource consumption counters prove consumption of the
+   bound resources, not complete external coverage. To guarantee full external
+   coverage for a tensor, bind all `n_expert` experts of that tensor (the
+   validated model-level proof binds all 24 experts of the 6 routed tensors).
+   The standalone `GpuExpertStreaming::mul_mat_id_selected*` path is stricter:
+   it rejects any selected expert that is not bound with `InvalidState` before
+   native execution.
 5. Bounded replacement (`gpu_expert_bind_group` with a subset) clears omitted
    native slots so excluded resources can be unbound/released. Do not mutate an
    external allocation while a native operation is in flight; the validated
-   model/standalone paths are eager/synchronous.
+   model/standalone paths are eager/synchronous and mutations require a
+   quiescent model/context boundary (no callback-scoped CUDA demand binding is
+   provided by R12.3).
 
 **Shared immutable 128-byte-aligned storage across sessions:** RAMforge
 may create two independent read-only R12.0 views of one owner allocation and
@@ -870,16 +885,18 @@ GPU streaming API ready:
    real ggml CUDA `MUL_MAT`, zero hidden copy, parity validated, replacement/
    generation/leases/deferred release/observations validated on real GPU
    (R12.2 satisfies this for F32 contiguous external matrices).
-2. **Dynamic CUDA experts:** real CUDA `MUL_MAT_ID` consumes dynamically bound
+2. **Dynamic CUDA experts:** real CUDA `MUL_MAT_ID` consumes externally bound
    external expert slices; per-expert identity/layer/generation, shared immutable
-   resources, selected-expert demand windows, in-flight leases, deferred release,
-   consumption counters, cancellation/rollback and numerical parity validated
-   on real GPU. **R12.3 satisfies this for immutable F32 routed experts on the
+   resources, in-flight leases, deferred release, consumption counters and
+   numerical parity validated on real GPU. **R12.3 satisfies this at a
+   quiescent model/context boundary for immutable F32 routed experts on the
    RTX 3050** (standalone direct/multi-expert tests/proof/benchmark and
-   model-level real tiny-qwen2moe proof; 3/3 real tests). Quantized external
-   expert hardware parity, mutable expert resources and asynchronous
-   completion/cancellation are explicitly not claimed yet; add evidence before
-   using them.
+   model-level real tiny-qwen2moe proof; 4/4 real tests including the
+   release-counter-sync regression). Callback-scoped demand-time CUDA
+   upload/binding during active decode, cancellation of in-flight CUDA expert
+   work, quantized/F16/BF16 CUDA expert hardware parity and mutable expert
+   resources are explicitly not provided/claimed by R12.3; callback-scoped CUDA
+   demand execution requires a separate proposed forgeCORE contract.
 3. **CUDA paged KV:** external device KV blocks and sequence block tables
    consumed by native CUDA attention (not an internal contiguous cache);
    ownership, prefix sharing/COW, truncation/replacement, read/write leases,
@@ -939,3 +956,41 @@ See `docs/R15_NATIVE_OPERATION_SAFETY.md`,
 `docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`,
 `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
 `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`.
+
+
+## 8. NIGHT-DYNAMIC-EXPERT-2026-12-19 expert streaming clarifications
+
+Post-R12.3 contract audit clarifications for RAMforge integration (no contract
+version change, no new native patch; native pin remains 12 patches / 29 files):
+
+- **R11.8 callback contract is CPU-only and synchronous on the decode thread.**
+  `StreamingExpertHandler::on_expert_demand` receives actual post-top-k
+  `selected_experts`, sorted/deduplicated `unique_experts`, layer, token count,
+  `n_expert_used` and execution generation after `ffn_moe_topk` and before
+  routed `MUL_MAT_ID`; `on_expert_release` receives `Completed`/`Cancelled`
+  after the routed output/abort. Handler reentrancy is rejected; callback
+  mutations require the sole active/in-flight context; demand errors/panics
+  roll back window resources and abort decode; release errors/panics still
+  trigger trampoline cleanup.
+- **Per-slot fallback applies to R11.8 and model-level R12.3.** Bound external
+  resources consumed by native `MUL_MAT_ID` increment their own
+  `consume_count` and report `copied_bytes = 0`; unbound selected expert slots
+  use model-owned storage per expert/tensor, even if other slots are bound.
+  For full external coverage, bind every selected `(routed tensor,
+  unique_expert)` pair for the layer/tensor (all `n_expert` experts per tensor
+  for model-level static coverage). There is no dedicated fallback counter;
+  `consume_count > 0` proves bound-resource consumption, not full coverage.
+- **R12.3 model-level consumption counters survive release.** The
+  `gpu_expert_release_buffer*` paths synchronize native consumption counters
+  into shared observations before native unregister, so callers that release
+  before querying observations still see complete consumption metrics.
+- **No callback-scoped CUDA demand-time execution in R12.3.** Model-level
+  CUDA external expert registration/binding is allowed only at a quiescent
+  model/context boundary; during active decode, binding/release/mutation is
+  rejected as busy. Upload/binding based on per-decode expert demand and
+  safe in-flight upload/rollback require a separate proposed contract; R12.3
+  must not be presented as satisfying callback-scoped CUDA dynamic loading.
+- **Validated scope remains F32 tiny-qwen2moe / standalone F32 slices on the
+  RTX 3050.** Quantized, F16/BF16 CUDA expert execution parity and arbitrary
+  model/architecture coverage are not established; metadata validation is not
+  hardware validation. Manual validation remains `NOT TESTED`.

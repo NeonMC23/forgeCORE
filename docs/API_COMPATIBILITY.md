@@ -245,7 +245,14 @@ lockstep.
   dtypes accepted; F32 hardware-validated). Mutable/foreign/unsupported
   layouts, CPU fallback, quantized CUDA parity, CUDA paged KV (later added in
   R12.4), async expert cancellation and full arbitrary-model inference were
-  unsupported at R12.3 time. See
+  unsupported at R12.3 time. Post-R12.3 clarification (2026-12-18, no contract
+  version/API expansion): standalone `mul_mat_id_selected*` rejects unbound
+  selected experts before native execution, while model-level `Context::decode`
+  with a partial external group falls back per expert/tensor slot to
+  model-owned storage (bound resources still increment native consumption
+  counters); `gpu_expert_release_buffer*` synchronizes native consumption
+  counters before native unregister. Callback-scoped CUDA demand-time upload/
+  binding is not provided by R12.3. See
   [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 - **CUDA paged KV and native attention (R12.4 / advanced):** root
@@ -467,10 +474,15 @@ R12.2 adds shared `native_streaming` unit coverage and opt-in real CUDA dense
 tests for `GpuDenseBufferDescriptor`, `GpuDenseStreaming` and the shared
 `NativeStreaming*` types on top of the preserved R11/R12.x surfaces. R12.3
 adds CPU `mul_mat_id`/CPU-refusal contract tests and opt-in real CUDA expert
-tests (`cuda_expert_streaming_real`, 3 tests) for `GpuExpertStreaming`,
+tests (`cuda_expert_streaming_real`, 4 tests) for `GpuExpertStreaming`,
 `GpuExpertBufferDescriptor`, `Context::gpu_expert_*` and the shared
 `NativeStreaming*` types; the default CPU suite remains green and real CUDA
-execution is ignored/opt-in as documented in `VERIFICATION.md`. R12.4 adds
+execution is ignored/opt-in as documented in `VERIFICATION.md`. The
+NIGHT-DYNAMIC-EXPERT-2026-12-19 audit adds two `streaming_execution` cases
+(12 total) for per-slot model-storage fallback on partial expert binding and
+callback-scoped binding replacement, plus the fourth R12.3 CUDA test covering
+native consumption-counter synchronization before model-level release; no
+public contract version or C ABI changed. R12.4 adds
 CPU-safe `gpu_paged_kv_cpu_contract` tests (layout validation and CPU/unpaged
 refusal) and opt-in real CUDA paged-KV tests (`cuda_paged_kv_real`, 5 tests)
 for `GpuPagedKv`, `GpuPagedKvLayout`, `Context::gpu_paged_kv_*` and the shared

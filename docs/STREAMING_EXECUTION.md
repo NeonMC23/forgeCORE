@@ -387,6 +387,20 @@ Existing R11.4 behavior and tests are unchanged.
 - Observations identify backend placement as `ExternalHost` and retain tensor
   name/expert/layer identity plus resource and binding generations. They report
   actual native consumption, never registration alone.
+- **Coverage limit (per-slot fallback):** `consume_count > 0` proves that the
+  bound external resource was used by native `MUL_MAT_ID`; it does not prove
+  that every selected expert of the layer came from external storage. Native CPU
+  `MUL_MAT_ID` uses model-owned storage for any selected expert/tensor slot that
+  is not bound, even when other slots in the same layer/tensor are externally
+  bound. A handler that requires complete external coverage must verify/bind
+  all selected `(tensor_name, unique_expert)` pairs for the layer before
+  returning from `on_expert_demand`. Partial binding can be used intentionally
+  for hybrid external/model-storage placement. Contract version 1 has no
+  separate model-storage fallback counter; callback failures/panics abort and
+  roll back window resources, while omitted bindings simply fall back per
+  slot. Model-level CUDA expert groups behave analogously; standalone
+  `GpuExpertStreaming::mul_mat_id_selected*` rejects unbound selected experts
+  before native execution.
 
 ## 5. Validation evidence
 

@@ -5,6 +5,31 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — NIGHT-DYNAMIC-EXPERT expert streaming clarifications (2026-12-18)
+
+### Fixed
+
+- Model-level CUDA expert release (`Context::gpu_expert_release_buffer` and
+  `Context::gpu_expert_release_buffer_with_completion`) now synchronizes native
+  consumption counters into shared observations before native unregister, so
+  releasing without a prior observation/state query does not lose consumption
+  evidence. No public contract version, Rust API/struct layout, native patch
+  or dependency pin changed.
+
+### Documentation and tests
+
+- Clarified the R11.8 CPU callback contract and per-slot fallback rule:
+  unbound selected expert slots use model-owned storage even when other slots
+  are externally bound, while bound resource `consume_count` proves
+  consumption only of those bound resources; standalone R12.3
+  `mul_mat_id_selected*` rejects unbound selected experts before native
+  execution. Added focused `streaming_execution` tests for partial-binding
+  fallback and callback-scoped binding replacement, and an RTX 3050
+  `cuda_expert_streaming_real` release-counter-sync regression (suite 4/4).
+- Documented that R12.3 does not provide callback-scoped CUDA demand-time
+  upload/binding; that capability is tracked as a separate proposed contract.
+  Evidence: `docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/`.
+
 ## Unreleased — R15 native operation safety and R15.1 corrections (2026-12-18)
 
 Implementation commits (in dependency order on public base `c35f08b`):

@@ -77,6 +77,7 @@ record instead.
 | [`docs/evidence/R14_PAGED_KV_OWNERSHIP/`](evidence/R14_PAGED_KV_OWNERSHIP/) | R14 twelve-patch preserved baseline, real deferred-release completion and paged-KV D2D copy/fork/COW proof logs, CPU contract/unit tests, regression logs and capability matrix |
 | [`docs/evidence/R15_NATIVE_OPERATION_SAFETY/`](evidence/R15_NATIVE_OPERATION_SAFETY/) | Historical R15 validation snapshot (pre-R15.1 corrections; preserved; top-level count clarified in README) |
 | [`docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`](evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/) | R15.1 correction logs: CPU workspace summaries, strict Clippy, named child regressions, RTX 3050 timestamp and normal-path suites |
+| [`docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/`](evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/) | NIGHT-DYNAMIC-EXPERT campaign audit/fix evidence: R11.8 partial-binding fallback and callback-scoped replacement tests, R12.3 model-level release counter-sync regression, focused CPU and RTX 3050 logs |
 | [`docs/handoff/`](handoff/README.md) | Imported historical RAMforge V3.0.2 handoff package |
 | [`docs/archive/forge-core-legacy/`](archive/forge-core-legacy/README.md) | Archived pre-pivot source/tests (not compiled) |
 

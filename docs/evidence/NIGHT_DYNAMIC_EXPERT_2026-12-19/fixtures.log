@@ -1,0 +1,9 @@
+# Command: sh scripts/check-fixtures.sh
+==> structural fixture generator byte check
+structural fixtures verified: 28 files match generator bytes
+==> model fixture SHA-256 manifest check
+tiny-llama.gguf: OK
+tiny-tok.gguf: OK
+tiny-bpe.gguf: OK
+tiny-dsv4.gguf: OK
+tiny-qwen2moe.gguf: OK

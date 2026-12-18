@@ -828,3 +828,65 @@ dependency-pin update is claimed. Evidence:
 evidence) and `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` (historical R15
 evidence). See `docs/R15_NATIVE_OPERATION_SAFETY.md` and
 `docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`.
+
+
+## NIGHT-DYNAMIC-EXPERT-2026-12-19 expert-streaming contract verification
+
+Scope: R11.8/R12.3 contract audit, per-slot fallback and callback replacement
+tests, and the R12.3 model-level release consumption-counter sync fix. No
+native patch or pin change; the series remains **12 patches / 29 files** on
+`v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`.
+
+Commands (Rust/Cargo 1.100.1; `FORGE_LLAMA_DIR` at the pinned native checkout;
+CPU `FORGE_LLAMA_BUILD_DIR=build`; CUDA `build-cuda`):
+
+```sh
+sh scripts/check-docs.sh
+sh scripts/check-fixtures.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test -p forge-core --test streaming_execution --locked
+cargo test -p forge-core --test r11_9_cpu_completion --locked
+cargo test -p forge-core --test r11_9_native_cancel --locked
+cargo test -p forge-core --test native_streaming_cpu_contract --locked
+cargo test -p forge-core --test public_api_contract --locked
+cargo test -p forge-core --test cuda_expert_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_async_real --locked -- --ignored --nocapture --test-threads=1
+```
+
+Results:
+
+- Documentation links **344 relative links in 62 files, 0 missing**; fixtures
+  **28 structural + 5 model fixtures OK**; rustfmt and strict Clippy exit 0.
+- CPU workspace: **533 passed, 0 failed, 69 ignored** across 59 top-level
+  test-binary summaries (9 child-process result lines excluded from the
+  top-level total).
+- Focused CPU suites: `streaming_execution` **12/12** (includes
+  `dynamic_expert_partial_tensor_binding_falls_back_per_slot` and
+  `dynamic_callback_scoped_replacement_consumes_latest_binding_and_cleans_old`),
+  `r11_9_cpu_completion` 14/14, `r11_9_native_cancel` 1/1,
+  `native_streaming_cpu_contract` 2/2, `public_api_contract` 6/6.
+- RTX 3050 Laptop GPU (driver 620.85.02, 3790 MiB visible): normal-path
+  `cuda_expert_streaming_real` **4/4** (includes new
+  `native_cuda_model_external_experts_release_syncs_native_consumption_counts`,
+  exercising `gpu_expert_release_buffer` and
+  `gpu_expert_release_buffer_with_completion` without a prior observation
+  query; baseline F32 tiny-qwen2moe proof remains `consumed_resources=15`,
+  `native_consumptions=15`, GPU parity `0`, CPU parity `0.000015847385`,
+  corrupted consumptions `30`, corrupted logit diff `0.04974506`);
+  `cuda_async_real` **3/3**.
+- Contract clarifications: unbound selected expert slots fall back per
+  expert/tensor to model-owned storage on R11.8 CPU and model-level R12.3 CUDA
+  while bound resources report native `consume_count` and `copied_bytes = 0`;
+  standalone R12.3 `mul_mat_id_selected*` rejects unbound selected experts;
+  model-level release now preserves native consumption counts; callback-scoped
+  CUDA demand-time upload/binding remains unsupported and is tracked as a
+  separate proposed contract.
+
+Limitations: no hardware fault-injection/reset/device-loss or same-process
+recovery validation; no quantized/F16/BF16 CUDA expert execution parity;
+mutable expert resources unsupported; callback-scoped CUDA demand-time
+execution not implemented; no model was downloaded; manual validation remains
+`NOT TESTED`. Evidence and sanitized logs:
+`docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/`.

@@ -36,6 +36,15 @@ simultaneously.
    `Busy` without changing bindings. Raw cancellation after demand returns
    `Cancelled`, retires resources, and leaves the context retryable
    (`r11_9_native_cancel`).
+5. **Per-slot fallback:** if a selected routed expert/tensor slot is not bound
+   externally at native `MUL_MAT_ID` consumption time, the CPU kernel reads
+   model-owned storage for that slot even when other slots of the layer/tensor
+   are externally bound. A bound resource's `consume_count > 0` proves that the
+   external slice was consumed; it does not prove full external coverage of the
+   layer. For full coverage, the handler must bind every selected
+   `(routed tensor, unique_expert)` pair before returning from
+   `on_expert_demand`. Partial binding can be intentional for hybrid
+   placement.
 
 ## Supported and unsupported placement
 

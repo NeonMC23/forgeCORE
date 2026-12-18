@@ -1,0 +1,90 @@
+=== streaming_execution ===
+# Command: cargo test -p forge-core --test streaming_execution --locked
+   Compiling forge-sys v0.1.0 (<repo>/crates/forge-sys)
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.13s
+     Running tests/streaming_execution.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/4e65e807ea0e0e00/out/streaming_execution-4e65e807ea0e0e00)
+
+running 12 tests
+test streaming_host_buffer_alignment_clone_and_validation ... ok
+test streaming_dense_validation_rejects_bad_names_layouts_and_kinds ... ok
+test streaming_dense_binding_survives_context_drop_with_model_owned_buffer ... ok
+test dense_external_buffer_is_consumed_by_native_mul_mat_and_safely_replaced ... ok
+test combined_external_paged_kv_and_dense_weight_execution_observes_both_resources ... ok
+test dynamic_expert_partial_tensor_binding_falls_back_per_slot ... ok
+test combined_expert_and_dense_streaming_on_moe_fixture ... ok
+test streaming_weight_lifecycle_generation_and_busy_guards ... ok
+test dynamic_callback_scoped_replacement_consumes_latest_binding_and_cleans_old ... ok
+test streaming_release_auto_cleanup_retires_unhandled_resources ... ok
+test streaming_demand_failure_after_binding_and_panic_roll_back ... ok
+test dynamic_expert_streaming_binds_and_natively_consumes_external_buffers ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+=== r11_9_cpu_completion ===
+# Command: cargo test -p forge-core --test r11_9_cpu_completion --locked
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running tests/r11_9_cpu_completion.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/d3b096498c9b227f/out/r11_9_cpu_completion-d3b096498c9b227f)
+
+running 14 tests
+test matrix_05_dense_and_kv ... ok
+test lifecycle_auto_cleanup_after_release_failure ... ok
+test lifecycle_callback_failure_release_failure_cleanup_and_retry ... ok
+test matrix_03_paged_kv_only ... ok
+test matrix_02_experts_only ... ok
+test lifecycle_shared_model_resources_and_multicontext_busy ... ok
+test matrix_04_dense_and_experts ... ok
+test matrix_01_dense_only ... ok
+test lifecycle_resource_identifier_reuse_and_stale_handles ... ok
+test lifecycle_atomic_dense_replacement_and_failed_replacement ... ok
+test lifecycle_context_shutdown_inflight_and_paged_state ... ok
+test matrix_06_experts_and_kv ... ok
+test matrix_07_dense_experts_and_kv_all_three ... ok
+test lifecycle_repeated_all_three_sessions_no_leaks ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+=== r11_9_native_cancel ===
+# Command: cargo test -p forge-core --test r11_9_native_cancel --locked
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running tests/r11_9_native_cancel.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/cb7fc73e1d94e0a5/out/r11_9_native_cancel-cb7fc73e1d94e0a5)
+
+running 1 test
+test native_streaming_cancellation_retires_resources_and_retries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== native_streaming_cpu_contract ===
+# Command: cargo test -p forge-core --test native_streaming_cpu_contract --locked
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/native_streaming_cpu_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/5a6213f3a942d4f3/out/native_streaming_cpu_contract-5a6213f3a942d4f3)
+
+running 2 tests
+test cpu_mul_mat_id_matches_reference_and_checks_layout ... ok
+test expert_streaming_refuses_cpu_device_without_fallback ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+
+=== public_api_contract ===
+# Command: cargo test -p forge-core --test public_api_contract --locked
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running tests/public_api_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/43f7f7c22f37620b/out/public_api_contract-43f7f7c22f37620b)
+
+running 6 tests
+test expert_boundary_public_surface_is_constructible ... ok
+test error_domains_and_contract_versions_are_stable ... ok
+test streaming_execution_public_surface_is_versioned_and_validating ... ok
+test paged_kv_public_surface_is_truthful_and_validating ... ok
+test workspace_versions_msrv_and_metadata_are_consistent ... ok
+test model_context_batch_and_buffer_contracts_work_from_root_exports ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

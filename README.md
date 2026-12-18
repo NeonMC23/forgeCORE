@@ -502,6 +502,18 @@ zero staging copy bytes, zero-leak cleanup (no speedup claim). Clean ten-patch
 CUDA artifact `libggml-cuda.so.0.25.1` SHA-256
 `6fa91d5b6bacda5ea2d5de5e7cc65f3daa2679715cfff72aa3c9c23d943c221c`.
 
+Post-R12.3 clarification (NIGHT-DYNAMIC-EXPERT 2026-12-18, no contract/API
+version change): model-level `gpu_expert_release_buffer*` synchronizes native
+consumption counters into shared observations before native unregister
+(validated by the added `cuda_expert_streaming_real` regression, now 4/4 on
+RTX 3050); unbound selected expert slots fall back per expert/tensor to
+model-owned storage on R11.8 CPU and model-level R12.3 CUDA (standalone R12.3
+rejects unbound selected experts before native execution). R12.3 does not
+provide callback-scoped CUDA demand-time upload/binding; see
+[`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+section 8 and evidence under
+`docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/`.
+
 At R12.3 time CUDA paged KV/attention (R12.4) remained unsupported/not started
 (R12.4 later adds it; see below); quantized external expert hardware execution,
 mutable experts, async expert completion/cancellation, full arbitrary-model

@@ -137,7 +137,16 @@ R11.8/R11.9 contracts are unchanged. Follow
   repacked layouts return `UnsupportedLayout`.
 - Expert external resources require a CPU MoE model with bindable routed
   `*_exps` tensors; callback-scoped binding is authorized only when the
-  calling context is the sole active and sole in-flight context.
+  calling context is the sole active and sole in-flight context. Per-slot
+  fallback applies: bound resources are consumed externally and counted, while
+  an unbound selected expert/tensor slot reads model-owned storage; per-resource
+  `consume_count` does not by itself prove complete external coverage of a
+  layer. Standalone `GpuExpertStreaming::mul_mat_id_selected*` rejects unbound
+  selected experts before native execution; model-level CUDA
+  `Context::decode` with a partial `gpu_expert_bind_group` falls back to
+  model-owned tensor storage for unbound sentinel slots (binding all
+  `n_expert` experts of a tensor guarantees external coverage for that
+  tensor).
 - Paged KV retains the R11.7 requirements extended by R11.9 to standard
   non-MLA `llama`/`qwen2`/`qwen2moe` attention, homogeneous geometry,
   F32/F16/BF16 host blocks, equal safe-API K/V format; see
@@ -188,12 +197,20 @@ R11.8/R11.9 contracts are unchanged. Follow
    `execution.bind_expert_resource(...)` for each actual selected expert/tensor
    slice, then return an opaque nonzero window id. Do not borrow `Context`
    inside the callback; use the supplied `StreamingExecution` handle.
-3. Native `MUL_MAT_ID` consumes bound external pointers and increments each
-   resource's native `consume_count`. Returned observations prove identity,
-   generation, placement and zero native copy bytes. If binding is skipped
-   natively, the model falls back to model storage only when no binding was
-   installed; failures abort decode cleanly rather than substituting stale
-   data.
+3. Native `MUL_MAT_ID` consumes each bound external pointer directly and
+   increments that resource's native `consume_count`. Returned observations
+   prove identity, generation, placement, zero native copy bytes and that the
+   bound resource was consumed. **Per-slot fallback:** a selected routed expert
+   whose `(tensor, expert)` slot is not externally bound at consumption time is
+   read from model-owned storage, even if other slots for the same layer/tensor
+   are externally bound. This is per-expert/tensor fallback, not an error; there
+   is no fallback counter in contract version 1. Callback errors/panics abort
+   decode cleanly and roll back window resources, but a handler that simply
+   omits a selected expert/tensor binding allows model-storage execution for
+   that slot. For full external coverage, the handler must verify/bind every
+   selected `(routed tensor, unique_expert)` pair for the layer (e.g. via its
+   own tracking or `execution.resources(Some(Expert))`) before returning from
+   `on_expert_demand`.
 4. In `on_expert_release(execution, request)` (outcome `Completed` or
    `Cancelled`) inspect `execution.resources(Some(StreamingResourceKind::Expert))`
    for consume counts, then explicitly unbind/unregister the window's
