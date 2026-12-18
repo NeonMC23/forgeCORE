@@ -271,6 +271,87 @@ impl RuntimeInner {
         self.with_handle(|_| (raw::FGPU_OK, ()))
     }
 
+    fn native_quarantine_snapshot(&self) -> Option<(u64, safety::GpuFailure, u64, u64)> {
+        let guard = self
+            .alive
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*guard {
+            return None;
+        }
+        let handle = self.handle;
+        let mut info = raw::FgpuRuntimeSafetyInfo::default();
+        // SAFETY: out pointer is valid writable memory; this read-only query
+        // never submits GPU work and is safe after quarantine.
+        let code = unsafe { raw::fgpu_runtime_safety_get(handle, &mut info) };
+        drop(guard);
+        if code != raw::FGPU_OK {
+            return None;
+        }
+        let failure = safety::failure_from_raw(&info.failure);
+        let quarantined = info.health == raw::FGPU_SCOPE_QUARANTINED
+            || failure.is_some()
+            || info.fault_epoch != 0;
+        if !quarantined {
+            return None;
+        }
+        let failure = failure.unwrap_or_else(|| {
+            safety::new_failure(
+                safety::GpuFailureCause::Unknown,
+                safety::GpuFailureSource::StagingRuntime,
+                "native staging runtime is quarantined",
+            )
+        });
+        let epoch = info.fault_epoch.max(failure.fault_epoch);
+        Some((
+            epoch,
+            failure,
+            info.operations_retained,
+            info.resources_quarantined,
+        ))
+    }
+
+    fn native_quarantine_epoch(&self) -> u64 {
+        self.native_quarantine_snapshot()
+            .map(|(epoch, _, _, _)| epoch)
+            .unwrap_or(0)
+    }
+
+    /// Latch the process safety state if the native runtime became quarantined
+    /// during a call that started from a healthy (or previously observed)
+    /// native state. This covers poll-driven quarantine where the native
+    /// wrapper itself can still return a successful status.
+    fn latch_observed_native_quarantine(&self, previous_epoch: u64) -> bool {
+        if safety::process_restart_required() {
+            return false;
+        }
+        let Some((epoch, failure, operations, resources)) = self.native_quarantine_snapshot()
+        else {
+            return false;
+        };
+        if epoch != 0 && epoch <= previous_epoch {
+            return false;
+        }
+        safety::latch_process(&failure, operations, resources)
+    }
+
+    fn note_quarantine_transition(&self, previous_epoch: u64) -> bool {
+        self.latch_observed_native_quarantine(previous_epoch)
+    }
+
+    fn note_uncertain_result<T>(
+        &self,
+        result: Result<T, GpuError>,
+        source: safety::GpuFailureSource,
+        retained_operations: u64,
+        resources: u64,
+    ) -> Result<T, GpuError> {
+        if let Err(error) = &result {
+            self.note_uncertain_error(error, source, retained_operations, resources);
+        }
+        result
+    }
+
     fn is_uncertain_error(error: &GpuError) -> bool {
         match error {
             GpuError::Cuda(_)
@@ -301,6 +382,14 @@ impl RuntimeInner {
         if safety::process_restart_required() {
             return false;
         }
+        if let Some((_, failure, operations, native_resources)) = self.native_quarantine_snapshot()
+        {
+            return safety::latch_process(
+                &failure,
+                operations.max(retained_operations),
+                native_resources.max(resources),
+            );
+        }
         let code = unsafe { raw::fgpu_last_cuda_result() };
         let cuda_code = (code != 0).then_some(code);
         let failure = safety::failure_from_error(error, source, cuda_code);
@@ -308,6 +397,7 @@ impl RuntimeInner {
     }
 
     fn shutdown(&self) -> Result<(), GpuError> {
+        let previous_epoch = self.native_quarantine_epoch();
         let mut alive = self
             .alive
             .write()
@@ -332,12 +422,15 @@ impl RuntimeInner {
         // handle; native destroy checks its own non-destructive safety
         // preconditions before freeing anything.
         let code = unsafe { raw::fgpu_runtime_destroy(handle) };
-        if code == raw::FGPU_OK || code == raw::FGPU_NOT_FOUND {
+        let result = if code == raw::FGPU_OK || code == raw::FGPU_NOT_FOUND {
             *alive = false;
             Ok(())
         } else {
             Err(error_from_code(code))
-        }
+        };
+        drop(alive);
+        self.note_quarantine_transition(previous_epoch);
+        self.note_uncertain_result(result, safety::GpuFailureSource::StagingRuntime, 0, 0)
     }
 }
 
@@ -1791,7 +1884,8 @@ impl GpuRuntime {
                 "transfer buffer has been released".to_string(),
             ));
         }
-        let (operation_id, completed, report) = self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle(|handle| {
             let mut operation_id = 0u64;
             let mut completed = 0u32;
             let mut report = raw::FgpuTransferReport::default();
@@ -1814,7 +1908,20 @@ impl GpuRuntime {
                 )
             };
             (code, (operation_id, completed, report))
-        })?;
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        let (operation_id, completed, report) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    1,
+                    2,
+                );
+                return Err(error);
+            }
+        };
         let report = GpuTransferReport::from_raw(report)?;
         let _ = completed;
         Ok(GpuTransfer {
@@ -2431,6 +2538,7 @@ impl GpuStream {
     /// Synchronize the stream, completing queued operations in order.
     pub fn synchronize(&self) -> Result<GpuSyncReport, GpuError> {
         self.ensure_active()?;
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle(|handle| {
             let mut completed = 0u64;
             let mut wait_ns = 0u64;
@@ -2440,6 +2548,7 @@ impl GpuStream {
             };
             (code, (completed, wait_ns))
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         let (completed_operations, wait_ns) = match result {
             Ok(value) => value,
             Err(error) => {
@@ -2461,13 +2570,27 @@ impl GpuStream {
     /// Create an event on this stream's device and record it on this stream.
     pub fn record_event(&self) -> Result<GpuEvent, GpuError> {
         self.ensure_active()?;
-        let event_id = self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let event_id_result = self.inner.with_handle(|handle| {
             let mut event_id = 0u64;
             // SAFETY: out pointer is valid.
             let code =
                 unsafe { raw::fgpu_event_create(handle, self.device.index(), &mut event_id) };
             (code, event_id)
-        })?;
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        let event_id = match event_id_result {
+            Ok(event_id) => event_id,
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                return Err(error);
+            }
+        };
         let event = GpuEvent {
             inner: Arc::clone(&self.inner),
             id: event_id,
@@ -2499,11 +2622,13 @@ impl GpuStream {
                 "default stream cannot be released explicitly".to_string(),
             ));
         }
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle(|handle| {
             // SAFETY: native release safely synchronizes pending stream work.
             let code = unsafe { raw::fgpu_stream_release(handle, self.id) };
             (code, ())
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         match result {
             Ok(()) => {
                 self.active = false;
@@ -2513,7 +2638,15 @@ impl GpuStream {
                 self.active = false;
                 Err(GpuError::Shutdown)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                Err(error)
+            }
         }
     }
 }
@@ -2522,11 +2655,21 @@ impl Drop for GpuStream {
     fn drop(&mut self) {
         if self.active && !self.is_default {
             self.active = false;
-            let _ = self.inner.with_handle(|handle| {
+            let previous_epoch = self.inner.native_quarantine_epoch();
+            let result = self.inner.with_handle(|handle| {
                 // SAFETY: native release drains pending work before destroying.
                 let code = unsafe { raw::fgpu_stream_release(handle, self.id) };
                 (code, ())
             });
+            self.inner.note_quarantine_transition(previous_epoch);
+            if let Err(error) = result {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+            }
         } else {
             self.active = false;
         }
@@ -2557,12 +2700,21 @@ impl GpuEvent {
         inner: Arc<RuntimeInner>,
         device: GpuDeviceId,
     ) -> Result<Self, GpuError> {
-        let event_id = inner.with_handle(|handle| {
+        let previous_epoch = inner.native_quarantine_epoch();
+        let event_id_result = inner.with_handle(|handle| {
             let mut event_id = 0u64;
             // SAFETY: out pointer is valid.
             let code = unsafe { raw::fgpu_event_create(handle, device.index(), &mut event_id) };
             (code, event_id)
-        })?;
+        });
+        inner.note_quarantine_transition(previous_epoch);
+        let event_id = match event_id_result {
+            Ok(event_id) => event_id,
+            Err(error) => {
+                inner.note_uncertain_error(&error, safety::GpuFailureSource::StagingRuntime, 0, 1);
+                return Err(error);
+            }
+        };
         Ok(Self {
             inner,
             id: event_id,
@@ -2590,11 +2742,15 @@ impl GpuEvent {
     /// stream or llama context stream) after the native record proc succeeded.
     pub(crate) fn mark_recorded_externally(&self) -> Result<(), GpuError> {
         self.ensure_active()?;
-        self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle(|handle| {
             // SAFETY: native validates event state and CUDA handle presence.
             let code = unsafe { raw::fgpu_event_mark_externally_recorded(handle, self.id) };
             (code, ())
-        })
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        self.inner
+            .note_uncertain_result(result, safety::GpuFailureSource::StagingRuntime, 0, 1)
     }
 
     /// Runtime-minted event identifier.
@@ -2626,11 +2782,15 @@ impl GpuEvent {
             ));
         }
         stream.ensure_active()?;
-        self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle(|handle| {
             // SAFETY: native validates device matching and stream liveness.
             let code = unsafe { raw::fgpu_event_record(handle, self.id, stream.id) };
             (code, ())
-        })
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        self.inner
+            .note_uncertain_result(result, safety::GpuFailureSource::StagingRuntime, 0, 1)
     }
 
     /// Make `stream` wait for this event to complete.
@@ -2642,22 +2802,40 @@ impl GpuEvent {
             ));
         }
         stream.ensure_active()?;
-        self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle(|handle| {
             // SAFETY: native validates recorded state and device matching.
             let code = unsafe { raw::fgpu_event_stream_wait(handle, self.id, stream.id) };
             (code, ())
-        })
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        self.inner
+            .note_uncertain_result(result, safety::GpuFailureSource::StagingRuntime, 0, 1)
     }
 
     /// Poll event completion without blocking.
     pub fn query(&self) -> Result<GpuEventState, GpuError> {
         self.ensure_active()?;
-        let (code, state) = self.inner.with_handle_raw(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle_raw(|handle| {
             let mut state = 0u32;
             // SAFETY: out pointer is valid.
             let code = unsafe { raw::fgpu_event_query(handle, self.id, &mut state) };
             (code, state)
-        })?;
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        let (code, state) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                return Err(error);
+            }
+        };
         if code != raw::FGPU_OK {
             let error = error_from_code(code);
             self.inner
@@ -2670,12 +2848,14 @@ impl GpuEvent {
     /// Block until this event completes. Returns time waited in nanoseconds.
     pub fn synchronize(&self) -> Result<u64, GpuError> {
         self.ensure_active()?;
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle(|handle| {
             let mut wait_ns = 0u64;
             // SAFETY: out pointer is valid.
             let code = unsafe { raw::fgpu_event_synchronize(handle, self.id, &mut wait_ns) };
             (code, wait_ns)
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         match result {
             Ok(wait_ns) => Ok(wait_ns),
             Err(error) => {
@@ -2721,23 +2901,41 @@ impl GpuEvent {
             ));
         }
         end.ensure_active()?;
-        self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle(|handle| {
             let mut ms = 0.0f64;
             // SAFETY: out pointer is valid; native validates completion.
             let code = unsafe { raw::fgpu_event_elapsed_ms(handle, self.id, end.id, &mut ms) };
             (code, ms)
-        })
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        self.inner
+            .note_uncertain_result(result, safety::GpuFailureSource::StagingRuntime, 0, 2)
     }
 
     /// Runtime event snapshot.
     pub fn info(&self) -> Result<GpuEventInfo, GpuError> {
         self.ensure_active()?;
-        let info = self.inner.with_handle(|handle| {
+        let previous_epoch = self.inner.native_quarantine_epoch();
+        let result = self.inner.with_handle(|handle| {
             let mut info = raw::FgpuEventInfo::default();
             // SAFETY: info is valid writable memory.
             let code = unsafe { raw::fgpu_event_get_info(handle, self.id, &mut info) };
             (code, info)
-        })?;
+        });
+        self.inner.note_quarantine_transition(previous_epoch);
+        let info = match result {
+            Ok(info) => info,
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                return Err(error);
+            }
+        };
         Ok(GpuEventInfo::from_raw(info))
     }
 
@@ -2745,11 +2943,13 @@ impl GpuEvent {
     /// needed by the native layer.
     pub fn destroy(&mut self) -> Result<(), GpuError> {
         self.ensure_active()?;
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle(|handle| {
             // SAFETY: native destroy handles recorded state safely.
             let code = unsafe { raw::fgpu_event_destroy(handle, self.id) };
             (code, ())
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         match result {
             Ok(()) => {
                 self.active = false;
@@ -2759,7 +2959,15 @@ impl GpuEvent {
                 self.active = false;
                 Err(GpuError::Shutdown)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                Err(error)
+            }
         }
     }
 }
@@ -2768,11 +2976,21 @@ impl Drop for GpuEvent {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
-            let _ = self.inner.with_handle(|handle| {
+            let previous_epoch = self.inner.native_quarantine_epoch();
+            let result = self.inner.with_handle(|handle| {
                 // SAFETY: native event destroy synchronizes if needed.
                 let code = unsafe { raw::fgpu_event_destroy(handle, self.id) };
                 (code, ())
             });
+            self.inner.note_quarantine_transition(previous_epoch);
+            if let Err(error) = result {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+            }
         }
     }
 }
@@ -2911,12 +3129,14 @@ impl GpuTransfer {
 
     /// Non-blocking query. Returns `None` while the transfer is still pending.
     pub fn query(&self) -> Result<Option<GpuTransferReport>, GpuError> {
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle_raw(|handle| {
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: report is valid writable memory.
             let code = unsafe { raw::fgpu_transfer_query(handle, self.operation_id, &mut report) };
             (code, report)
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         let (code, report) = match result {
             Ok(value) => value,
             Err(error) => {
@@ -2944,6 +3164,7 @@ impl GpuTransfer {
 
     /// Block until the transfer completes and return its report.
     pub fn wait(&self) -> Result<GpuTransferReport, GpuError> {
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle(|handle| {
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: report is valid writable memory; native waits for the
@@ -2951,6 +3172,7 @@ impl GpuTransfer {
             let code = unsafe { raw::fgpu_transfer_wait(handle, self.operation_id, &mut report) };
             (code, report)
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         match result {
             Ok(report) => GpuTransferReport::from_raw(report),
             Err(error) => {
@@ -2984,12 +3206,14 @@ impl GpuTransfer {
     /// and leaves the operation unchanged; completed operations return their
     /// report.
     pub fn cancel(&self) -> Result<GpuTransferReport, GpuError> {
+        let previous_epoch = self.inner.native_quarantine_epoch();
         let result = self.inner.with_handle(|handle| {
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: report is valid writable memory.
             let code = unsafe { raw::fgpu_transfer_cancel(handle, self.operation_id, &mut report) };
             (code, report)
         });
+        self.inner.note_quarantine_transition(previous_epoch);
         match result {
             Ok(report) => GpuTransferReport::from_raw(report),
             Err(error) => {

@@ -588,4 +588,183 @@ mod tests {
         drop(runtime);
         assert!(!process_restart_required());
     }
+
+    #[test]
+    fn event_destroy_native_failure_latches_process_in_child() {
+        if std::env::var_os("FORGE_R15_EVENT_DESTROY_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::safety::tests::event_destroy_native_failure_latches_process_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_EVENT_DESTROY_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child event-destroy latch test failed: {status}"
+            );
+            return;
+        }
+        use super::super::{GpuBackend, GpuRuntime};
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let mut event = runtime.create_event(cpu).expect("event");
+        let code =
+            unsafe { raw::fgpu_test_force_device_quarantine(runtime.inner.handle, cpu.index()) };
+        assert_eq!(code, raw::FGPU_OK);
+        assert!(!process_restart_required());
+        let error = event
+            .destroy()
+            .expect_err("quarantined event destruction must fail");
+        assert!(
+            matches!(error, GpuError::DeviceUnavailable(_)),
+            "unexpected error: {error:?}"
+        );
+        let process = process_safety_observation();
+        assert!(process.restart_required);
+        assert!(process.failure.is_some());
+        assert_eq!(
+            process.failure.as_ref().map(|f| f.fault_epoch),
+            Some(
+                runtime
+                    .safety_observation()
+                    .expect("runtime safety")
+                    .fault_epoch
+            )
+        );
+        assert_eq!(process.counters.failures_observed, 1);
+    }
+
+    #[test]
+    fn poll_quarantine_transition_latches_process_in_child() {
+        if std::env::var_os("FORGE_R15_POLL_LATCH_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::safety::tests::poll_quarantine_transition_latches_process_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_POLL_LATCH_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(status.success(), "child poll-latch test failed: {status}");
+            return;
+        }
+        use super::super::{GpuBackend, GpuRuntime};
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let code =
+            unsafe { raw::fgpu_test_force_device_quarantine(runtime.inner.handle, cpu.index()) };
+        assert_eq!(code, raw::FGPU_OK);
+        assert!(!process_restart_required());
+        // A wrapper that observed a healthy runtime before its native call and
+        // finds it quarantined afterwards must latch the process even when the
+        // native call itself returns success (poll-driven quarantine).
+        assert!(runtime.inner.latch_observed_native_quarantine(0));
+        assert!(process_restart_required());
+        assert_eq!(process_safety_observation().counters.failures_observed, 1);
+    }
+
+    #[test]
+    #[ignore = "requires CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+    fn cuda_failed_operation_timestamp_is_wall_clock_not_submit_time_in_child() {
+        if std::env::var_os("FORGE_R15_CUDA_OP_TIMESTAMP_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::safety::tests::cuda_failed_operation_timestamp_is_wall_clock_not_submit_time_in_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_CUDA_OP_TIMESTAMP_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child CUDA timestamp test failed: {status}"
+            );
+            return;
+        }
+        use super::super::{
+            GpuBackend, GpuMemoryAccess, GpuMemoryPlacement, GpuRuntime, GpuStreamKind,
+            GpuTransferEndpoint, GpuTransferRequest,
+        };
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cuda = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cuda)
+            .expect("CUDA device")
+            .id;
+        let cuda = runtime.initialize_device(cuda).expect("initialize CUDA").id;
+        let source = runtime
+            .allocate(
+                cuda,
+                GpuMemoryPlacement::DeviceLocal,
+                64,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("source allocation");
+        let destination = runtime
+            .allocate(
+                cuda,
+                GpuMemoryPlacement::DeviceLocal,
+                64,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("destination allocation");
+        let stream = runtime
+            .create_stream(cuda, GpuStreamKind::Transfer)
+            .expect("transfer stream");
+        let transfer = runtime
+            .submit_transfer(
+                &stream,
+                GpuTransferRequest::new(
+                    GpuTransferEndpoint::buffer(&source, 0),
+                    GpuTransferEndpoint::buffer(&destination, 0),
+                    64,
+                ),
+            )
+            .expect("async D2D transfer");
+        let submit_ns = transfer.initial_report().submit_ns;
+        let code =
+            unsafe { raw::fgpu_test_force_device_quarantine(runtime.inner.handle, cuda.index()) };
+        assert_eq!(code, raw::FGPU_OK);
+        let error = transfer
+            .query()
+            .expect_err("quarantined operation query must fail");
+        assert!(matches!(error, GpuError::Cuda(_)), "{error:?}");
+        // The failed operation's diagnostic must not carry a stale raw CUDA
+        // error code when the failure cause is not a CUDA driver error.
+        assert_eq!(unsafe { raw::fgpu_last_cuda_result() }, 0);
+        let observation = transfer.safety().expect("operation safety");
+        assert_eq!(observation.state, GpuOperationSafetyState::FailedRetained);
+        let failure = observation.failure.expect("failure record");
+        assert_ne!(failure.observed_at_ns, submit_ns);
+        assert!(
+            failure.observed_at_ns > 1_000_000_000_000_000_000,
+            "operation failure timestamp must be wall-clock Unix nanoseconds"
+        );
+        assert!(process_safety_observation().restart_required);
+    }
 }

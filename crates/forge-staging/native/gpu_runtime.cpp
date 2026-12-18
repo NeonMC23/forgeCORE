@@ -245,6 +245,12 @@ std::string bounded_safety_message(const std::string & text) {
     return text.substr(0, end);
 }
 
+uint64_t wall_time_ns() {
+    return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
 SafetyFailure make_safety_failure(int32_t cause, int32_t source, int32_t status,
         const std::string & message) {
     SafetyFailure failure;
@@ -252,9 +258,7 @@ SafetyFailure make_safety_failure(int32_t cause, int32_t source, int32_t status,
     failure.source = source;
     failure.status = status;
     failure.fault_epoch = next_safety_epoch();
-    failure.observed_ns = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count());
+    failure.observed_ns = wall_time_ns();
     failure.message = bounded_safety_message(message);
     return failure;
 }
@@ -448,6 +452,7 @@ struct Operation {
     std::string failure_message;
     int32_t failure_cause = FGPU_FAILURE_UNKNOWN;
     int32_t failure_source = FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+    uint64_t failure_observed_ns = 0;
     uint64_t fault_epoch = 0;
     bool quarantined = false;
 };
@@ -1110,6 +1115,9 @@ void mark_operation_quarantined_locked(Runtime & runtime, Operation & op,
     op.failure_message = bounded;
     op.failure_cause = cause;
     op.failure_source = source;
+    if (op.failure_observed_ns == 0) {
+        op.failure_observed_ns = wall_time_ns();
+    }
     if (!op.quarantined) {
         op.quarantined = true;
         op.fault_epoch = runtime.fault_epoch != 0 ? runtime.fault_epoch : next_safety_epoch();
@@ -1143,6 +1151,20 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
         return false;
     }
     if (op.quarantined || device_is_quarantined(runtime, op.device_index)) {
+        if (!op.quarantined) {
+            const Device & dev = runtime.devices[op.device_index];
+            const SafetyFailure & failure = dev.safety_failure.recorded()
+                    ? dev.safety_failure : runtime.safety_failure;
+            int32_t cause = failure.recorded() ? failure.cause : FGPU_FAILURE_DEVICE_UNAVAILABLE;
+            int32_t source = failure.recorded() ? failure.source
+                    : FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+            int32_t status = failure.recorded() ? failure.status : FGPU_DEVICE_UNAVAILABLE;
+            std::string message = failure.recorded() ? failure.message
+                    : "operation device is quarantined; process restart required";
+            mark_operation_quarantined_locked(runtime, op, cause, source, status, message);
+            runtime.stats.transfer_failed++;
+            return true;
+        }
         return false;
     }
     ContextGuard guard(runtime, op.device_index);
@@ -1222,7 +1244,17 @@ int32_t query_operation_locked(Runtime & runtime, Operation & op, fgpu_transfer_
         if (wait) {
             ContextGuard guard(runtime, op.device_index);
             if (!guard.ok) {
-                return fail(FGPU_DEVICE_UNAVAILABLE, "operation device context is not available");
+                std::string message = "operation device context is not available";
+                record_runtime_quarantine_locked(runtime, op.device_index,
+                        FGPU_FAILURE_CONTEXT_UNAVAILABLE,
+                        FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                        FGPU_DEVICE_UNAVAILABLE, message);
+                mark_operation_quarantined_locked(runtime, op,
+                        FGPU_FAILURE_CONTEXT_UNAVAILABLE,
+                        FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                        FGPU_DEVICE_UNAVAILABLE, message);
+                runtime.stats.transfer_failed++;
+                return fail(FGPU_DEVICE_UNAVAILABLE, message);
             }
             if (!op.asynchronous) {
                 return fail(FGPU_INVALID_STATE, "synchronous operation is not pending");
@@ -1259,6 +1291,8 @@ int32_t query_operation_locked(Runtime & runtime, Operation & op, fgpu_transfer_
     }
     if (op.state == 2) {
         g_last_error = op.failure_message;
+        g_last_cuda_result = op.failure_cause == FGPU_FAILURE_CUDA_DRIVER
+                ? op.failure_code : 0;
         fill_transfer_report(op, out);
         return op.failure_code != 0 ? FGPU_CUDA_ERROR : FGPU_INTERNAL;
     }
@@ -3162,14 +3196,31 @@ int32_t fgpu_event_destroy(uint64_t runtime_handle, uint64_t event_id) {
         event.event != nullptr) {
         ContextGuard guard(*runtime, event.device_index);
         if (!guard.ok) {
-            return fail(FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
+            std::string message = "event device context is not available";
+            record_runtime_quarantine_locked(*runtime, event.device_index,
+                    FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                    FGPU_DEVICE_UNAVAILABLE, message);
+            return fail(FGPU_DEVICE_UNAVAILABLE, message);
         }
         CudaApi & api = cuda_api();
         if (event.recorded && !event.completed) {
-            api.event_synchronize(event.event);
+            CUresult sync_rc = api.event_synchronize(event.event);
+            if (sync_rc != CUDA_SUCCESS) {
+                std::string message = "cuEventSynchronize failed during event destroy: " +
+                        cuda_error_text(sync_rc);
+                record_runtime_quarantine_locked(*runtime, event.device_index,
+                        FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                        static_cast<int32_t>(sync_rc), message);
+                return cuda_fail(sync_rc, "cuEventSynchronize");
+            }
+            event.completed = true;
         }
         CUresult rc = api.event_destroy(event.event);
         if (rc != CUDA_SUCCESS) {
+            std::string message = "cuEventDestroy failed: " + cuda_error_text(rc);
+            record_runtime_quarantine_locked(*runtime, event.device_index,
+                    FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                    static_cast<int32_t>(rc), message);
             return cuda_fail(rc, "cuEventDestroy");
         }
     }
@@ -3532,6 +3583,7 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
                 op.failure_cause = status == FGPU_DEVICE_UNAVAILABLE || status == FGPU_DEVICE_NOT_INITIALIZED
                         ? FGPU_FAILURE_CONTEXT_UNAVAILABLE : FGPU_FAILURE_CUDA_DRIVER;
                 op.failure_source = FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+                op.failure_observed_ns = wall_time_ns();
                 op.quarantined = true;
                 op.fault_epoch = runtime->fault_epoch;
                 uint64_t operation_id = op.id;
@@ -3574,6 +3626,7 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         op.failure_message = message;
         op.failure_cause = FGPU_FAILURE_CONTEXT_UNAVAILABLE;
         op.failure_source = FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+        op.failure_observed_ns = wall_time_ns();
         op.quarantined = true;
         op.fault_epoch = runtime->fault_epoch;
         uint64_t operation_id = op.id;
@@ -3627,6 +3680,7 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         op.failure_message = bounded_safety_message(message);
         op.failure_cause = FGPU_FAILURE_CUDA_DRIVER;
         op.failure_source = FGPU_FAILURE_CUDA_DRIVER;
+        op.failure_observed_ns = wall_time_ns();
         op.quarantined = true;
         op.fault_epoch = runtime->fault_epoch;
         op.start_event = start_event;
@@ -3709,7 +3763,9 @@ int32_t fgpu_transfer_cancel(uint64_t runtime_handle, uint64_t operation_id,
     }
     if (op.state == 2) {
         g_last_error = op.failure_message;
-        return FGPU_CUDA_ERROR;
+        g_last_cuda_result = op.failure_cause == FGPU_FAILURE_CUDA_DRIVER
+                ? op.failure_code : 0;
+        return op.failure_code != 0 ? FGPU_CUDA_ERROR : FGPU_INTERNAL;
     }
     return FGPU_OK;
 }
@@ -4131,7 +4187,8 @@ int32_t fgpu_operation_safety_get(uint64_t runtime_handle, uint64_t operation_id
         failure.source = op.failure_source;
         failure.status = op.failure_code;
         failure.fault_epoch = op.fault_epoch;
-        failure.observed_ns = op.submit_ns;
+        failure.observed_ns = op.failure_observed_ns != 0
+                ? op.failure_observed_ns : wall_time_ns();
         failure.message = op.failure_message;
         copy_failure_info(failure, &out->failure);
     } else {

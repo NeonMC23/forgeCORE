@@ -494,15 +494,21 @@ impl Drop for GpuAsyncTensor {
 }
 
 /// Record a completion fence on the native backend stream after an async
-/// operation was queued. If event interop fails, synchronize the backend so
-/// already-queued work is drained before the caller drops its tensors/leases.
+/// operation was queued.
+///
+/// If the fence cannot be established, completion is uncertain: record the
+/// post-submission failure and latch process quarantine. Callers must retain
+/// their queued output tensors and leases until process exit instead of
+/// dropping them. The admission-gated public `synchronize` path is deliberately
+/// not used here as a fallback because invoking a native backend drain after a
+/// quarantine is forbidden by the safety contract.
 pub(crate) fn record_completion_or_drain(
     session: &GpuGgmlSession,
 ) -> Result<GpuResourceFence, GpuError> {
     match session.record_completion_fence_raw() {
         Ok(fence) => Ok(fence),
         Err(error) => {
-            let _ = session.synchronize();
+            session.note_post_submission_error(&error);
             Err(error)
         }
     }
@@ -606,5 +612,55 @@ mod tests {
             NativeStreamingReleaseState::ReleaseRequested
         );
         assert!(process_safety_observation().restart_required);
+    }
+
+    #[test]
+    fn completion_fence_failure_latches_and_quarantines_session_in_child() {
+        if std::env::var_os("FORGE_R15_COMPLETION_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::async_exec::tests::completion_fence_failure_latches_and_quarantines_session_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_R15_COMPLETION_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child completion-failure test failed: {status}"
+            );
+            return;
+        }
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let session = runtime.open_ggml_backend(cpu).expect("CPU ggml session");
+        assert_eq!(session.safety_observation().health, GpuScopeHealth::Healthy);
+        let error = record_completion_or_drain(&session)
+            .expect_err("CPU session has no CUDA event interop procs");
+        assert!(
+            error.to_string().contains("not a CUDA ggml device")
+                || error.to_string().contains("CUDA"),
+            "{error}"
+        );
+        let safety = session.safety_observation();
+        assert_eq!(safety.health, GpuScopeHealth::Quarantined);
+        assert!(!safety.can_accept_work);
+        assert!(safety.failure.is_some());
+        assert_eq!(
+            safety.failure.as_ref().map(|failure| failure.source),
+            Some(crate::gpu::safety::GpuFailureSource::GgmlBackend)
+        );
+        let process = process_safety_observation();
+        assert!(process.restart_required);
+        assert_eq!(process.counters.failures_observed, 1);
+        assert_eq!(process.counters.operations_retained, 1);
     }
 }

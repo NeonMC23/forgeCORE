@@ -394,6 +394,21 @@ impl GpuGgmlSession {
         )
     }
 
+    fn record_failure(&self, failure: GpuFailure, retained_operations: u64, resources: u64) {
+        {
+            let mut state = self.safety.borrow_mut();
+            if state.failure.is_none() {
+                state.failure = Some(failure.clone());
+                state.failures = state.failures.saturating_add(1);
+                state.operations_retained = state
+                    .operations_retained
+                    .saturating_add(retained_operations);
+                state.resources_quarantined = state.resources_quarantined.saturating_add(resources);
+            }
+        }
+        safety::latch_process(&failure, retained_operations, resources);
+    }
+
     fn record_uncertain_failure(
         &self,
         error: &GpuError,
@@ -413,18 +428,21 @@ impl GpuGgmlSession {
         let code = unsafe { raw::fgpu_last_cuda_result() };
         let cuda_code = (code != 0).then_some(code);
         let failure = safety::failure_from_error(error, source, cuda_code);
-        {
-            let mut state = self.safety.borrow_mut();
-            if state.failure.is_none() {
-                state.failure = Some(failure.clone());
-                state.failures = state.failures.saturating_add(1);
-                state.operations_retained = state
-                    .operations_retained
-                    .saturating_add(retained_operations);
-                state.resources_quarantined = state.resources_quarantined.saturating_add(resources);
-            }
+        self.record_failure(failure, retained_operations, resources);
+    }
+
+    /// A native operation was already submitted to the backend stream. Any
+    /// failure to establish its completion fence leaves completion uncertain
+    /// even if the error category would be an ordinary validation error before
+    /// submission, so record it and enter the terminal quarantine.
+    pub(crate) fn note_post_submission_error(&self, error: &GpuError) {
+        if safety::process_restart_required() {
+            return;
         }
-        safety::latch_process(&failure, retained_operations, resources);
+        let code = unsafe { raw::fgpu_last_cuda_result() };
+        let cuda_code = (code != 0).then_some(code);
+        let failure = safety::failure_from_error(error, GpuFailureSource::GgmlBackend, cuda_code);
+        self.record_failure(failure, 1, 1);
     }
 
     /// Bounded safety observation for this ggml session.
