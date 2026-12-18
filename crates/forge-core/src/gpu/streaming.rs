@@ -632,8 +632,12 @@ impl GpuDenseStreaming {
         let fence = match record_completion_or_drain(&self.session) {
             Ok(fence) => fence,
             Err(error) => {
-                drop(read_lease);
-                drop(operation_lease);
+                // Native kernel work is already queued and completion could
+                // not be fenced. Retain output/leases until process exit; the
+                // helper above recorded and latched the safety failure.
+                std::mem::forget(output);
+                std::mem::forget(read_lease);
+                std::mem::forget(operation_lease);
                 return Err(error);
             }
         };
@@ -641,10 +645,21 @@ impl GpuDenseStreaming {
             self.registry
                 .record_consumption(resource_id, resource_generation, true, false)
         {
-            let _ = fence.wait();
-            drop(read_lease);
-            drop(operation_lease);
-            return Err(map_streaming_error(error));
+            let record_error = map_streaming_error(error);
+            return match fence.wait() {
+                Ok(_) => {
+                    drop(read_lease);
+                    drop(operation_lease);
+                    Err(record_error)
+                }
+                Err(wait_error) => {
+                    std::mem::forget(fence);
+                    std::mem::forget(output);
+                    std::mem::forget(read_lease);
+                    std::mem::forget(operation_lease);
+                    Err(wait_error)
+                }
+            };
         }
         let retained = vec![activation.clone_handle(), output.clone_handle()];
         let operation =

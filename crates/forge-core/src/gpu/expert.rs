@@ -1333,14 +1333,40 @@ impl GpuExpertStreaming {
             Ok(output) => output,
             Err(error) => return Err(GpuError::Internal(error.to_string())),
         };
-        let fence = record_completion_or_drain(&self.session)?;
+        let fence = match record_completion_or_drain(&self.session) {
+            Ok(fence) => fence,
+            Err(error) => {
+                // Kernel work is queued; retain every local owner on an
+                // unproven completion instead of freeing it while in flight.
+                std::mem::forget(operation_lease);
+                std::mem::forget(read_leases);
+                std::mem::forget(ids_tensor);
+                std::mem::forget(output);
+                return Err(error);
+            }
+        };
         for reference in &selected_refs {
             if let Err(error) = self
                 .store
                 .record_consumption(reference.resource_id, reference.resource_generation)
             {
-                let _ = fence.wait();
-                return Err(error);
+                return match fence.wait() {
+                    Ok(_) => {
+                        drop(operation_lease);
+                        drop(read_leases);
+                        drop(ids_tensor);
+                        drop(output);
+                        Err(error)
+                    }
+                    Err(wait_error) => {
+                        std::mem::forget(fence);
+                        std::mem::forget(operation_lease);
+                        std::mem::forget(read_leases);
+                        std::mem::forget(ids_tensor);
+                        std::mem::forget(output);
+                        Err(wait_error)
+                    }
+                };
             }
         }
         let retained = vec![

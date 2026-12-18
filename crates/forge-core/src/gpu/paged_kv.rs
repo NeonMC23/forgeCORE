@@ -568,6 +568,17 @@ impl Drop for GpuPagedKvCopyOperation {
     fn drop(&mut self) {
         if self.state.get() == GpuPagedKvCopyState::Pending {
             let _ = self.wait();
+            if self.state.get() == GpuPagedKvCopyState::Pending {
+                // Drop cannot leave ownership in a silently pending state:
+                // completion was not proven, so enter terminal failed
+                // retention and latch process quarantine.
+                let failure = safety::new_failure(
+                    GpuFailureCause::Unknown,
+                    GpuFailureSource::StagingRuntime,
+                    "paged KV copy dropped before completion could be proven",
+                );
+                self.mark_failed(failure);
+            }
         }
         if self.state.get() == GpuPagedKvCopyState::Completed {
             self.release_retentions();
@@ -2797,7 +2808,21 @@ impl GpuPagedKv {
                 "native CUDA paged KV store rejected the operation".to_string(),
             ));
         }
-        let fence = record_completion_or_drain(&self.session)?;
+        let fence = match record_completion_or_drain(&self.session) {
+            Ok(fence) => fence,
+            Err(error) => {
+                // Native store work is queued; retain leases/tensors until
+                // process exit because completion could not be fenced.
+                std::mem::forget(operation_lease);
+                std::mem::forget(write_leases);
+                std::mem::forget(positions_tensor);
+                std::mem::forget(seq_tensor);
+                std::mem::forget(out);
+                std::mem::forget(k.clone_handle());
+                std::mem::forget(v.clone_handle());
+                return Err(error);
+            }
+        };
         self.store.metadata_transfer_bytes.set(
             self.store
                 .metadata_transfer_bytes
@@ -2818,8 +2843,28 @@ impl GpuPagedKv {
                     .registry
                     .record_io(block.resource_id, block.resource_generation, 0, 1)
             {
-                let _ = fence.wait();
-                return Err(map_streaming_error(error));
+                let record_error = map_streaming_error(error);
+                return match fence.wait() {
+                    Ok(_) => {
+                        drop(operation_lease);
+                        drop(write_leases);
+                        drop(positions_tensor);
+                        drop(seq_tensor);
+                        drop(out);
+                        Err(record_error)
+                    }
+                    Err(wait_error) => {
+                        std::mem::forget(fence);
+                        std::mem::forget(operation_lease);
+                        std::mem::forget(write_leases);
+                        std::mem::forget(positions_tensor);
+                        std::mem::forget(seq_tensor);
+                        std::mem::forget(out);
+                        std::mem::forget(k.clone_handle());
+                        std::mem::forget(v.clone_handle());
+                        Err(wait_error)
+                    }
+                };
             }
         }
         let retained = vec![
@@ -2979,7 +3024,20 @@ impl GpuPagedKv {
                 "native CUDA paged KV attention rejected the operation".to_string(),
             ));
         }
-        let fence = record_completion_or_drain(&self.session)?;
+        let fence = match record_completion_or_drain(&self.session) {
+            Ok(fence) => fence,
+            Err(error) => {
+                // Native attention work is queued; retain leases/tensors until
+                // process exit because completion could not be fenced.
+                std::mem::forget(operation_lease);
+                std::mem::forget(read_leases);
+                std::mem::forget(positions_tensor);
+                std::mem::forget(seq_tensor);
+                std::mem::forget(out);
+                std::mem::forget(q.clone_handle());
+                return Err(error);
+            }
+        };
         self.store.metadata_transfer_bytes.set(
             self.store
                 .metadata_transfer_bytes
@@ -3010,8 +3068,27 @@ impl GpuPagedKv {
                     self.store.layout.n_head as u64,
                     0,
                 ) {
-                    let _ = fence.wait();
-                    return Err(map_streaming_error(error));
+                    let record_error = map_streaming_error(error);
+                    return match fence.wait() {
+                        Ok(_) => {
+                            drop(operation_lease);
+                            drop(read_leases);
+                            drop(positions_tensor);
+                            drop(seq_tensor);
+                            drop(out);
+                            Err(record_error)
+                        }
+                        Err(wait_error) => {
+                            std::mem::forget(fence);
+                            std::mem::forget(operation_lease);
+                            std::mem::forget(read_leases);
+                            std::mem::forget(positions_tensor);
+                            std::mem::forget(seq_tensor);
+                            std::mem::forget(out);
+                            std::mem::forget(q.clone_handle());
+                            Err(wait_error)
+                        }
+                    };
                 }
             }
         }
