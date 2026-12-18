@@ -5,6 +5,69 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R14 ownership extension: deferred-release completion and paged-KV copy/fork/COW (2026-12-18)
+
+### Added
+
+- `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1`: exact
+  `(resource_id, resource_generation)` deferred-release completion tracker,
+  observations and state (`Active -> ReleaseRequested -> Destroyed`), with
+  ABA/stale-generation protection and repeatable `*_with_completion` release
+  APIs on `GpuDenseStreaming`, `GpuExpertStreaming`, `GpuPagedKv` and
+  model-level `Context`.
+- `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`: `GpuPagedKvCopyOperation`
+  paged-KV D2D copy through R12.0 asynchronous transfers and R13 completion
+  fences; atomic `fork_sequence` sharing exact block retentions; transactional
+  `cow_prepare_write` with validation, rollback and atomic remapping; shared
+  block observations; model-level `Context` counterparts.
+
+### Validation
+
+- Committed RTX 3050 evidence under
+  `docs/evidence/R14_PAGED_KV_OWNERSHIP/`: `cuda_deferred_release_real` 2/2,
+  `cuda_paged_kv_ownership_real` 3/3; workspace CPU/CUDA **518 passed, 0 failed,
+  67 ignored**; CPU contract tests 6/6 across contract binaries; preserved
+  R12.4/R13/R12.3/R12.2/R12.1/R12.0 regressions. Documentation reconciliation
+  did not rerun these tests.
+
+### Non-claims
+
+- No new native patch (series remains 12 patches / 29 files); no overlapped
+  scheduler, in-flight CUDA cancellation, CUDA fault injection/device-loss
+  recovery, quantized KV/MLA placement, host-staged D2D fallback or speedup
+  claim.
+
+## Unreleased — R13 CUDA native asynchronous execution foundation (2026-12-18)
+
+### Added
+
+- Additive native patch `0012-cuda-async-event-interop.patch` (series **12
+  patches / 29 changed files**, upstream pin unchanged): ggml CUDA backend and
+  single-CUDA-backend llama context event record/wait procs; streams/events
+  remain independent (not shared or adopted).
+- `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`: `GpuHostStageReport` and
+  `GpuRuntime::stage_host_from_file`; `wait_timeout` on events/fences/
+  transfers; `GpuGgmlSession` and `Context` event/fence methods;
+  `GpuAsyncOperation`/`GpuAsyncTensor` retaining fences, operation/read/write
+  leases and tensors until completion; async dense/expert/paged-KV operation
+  variants.
+
+### Validation
+
+- Committed RTX 3050 evidence under
+  `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`: `cuda_async_real` 3/3,
+  `cuda_async_cpu_contract` 3/3, workspace CPU/CUDA **514 passed, 0 failed,
+  62 ignored**, zero payload copies/leaks in the logged proof and preserved
+  R12.x regressions. One measured benchmark run makes no speedup claim.
+  Documentation reconciliation did not rerun these tests.
+
+### Non-claims
+
+- No shared stream/event adoption, in-flight CUDA cancellation,
+  multi-CUDA-backend context interop, quantized async expert/paged-KV parity,
+  overlapped scheduler, tier transitions or arbitrary-model GPU async
+  inference.
+
 ## Unreleased — R12.4 CUDA paged KV and native attention (2026-12-17)
 
 ### Added

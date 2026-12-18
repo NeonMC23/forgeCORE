@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections through 2026-12-18; R14 ownership extension latest)<br>
+**As of:** 2026-12-18 (public capability baseline through R14 ownership extension; public documentation reconciled 2026-12-18)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,49 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## Public documentation reconciliation status (2026-12-18)
+
+This status record distinguishes public implementation, public documentation,
+validated public contracts and local-only development. Cross-repository
+operational history and coordination status live in the
+[Forge Engineering Hub](https://github.com/users/NeonMC23/projects/6), not in
+this repository-specific document.
+
+- **Public implementation state:** public `main` code/contract baseline is
+  `52dd15a949915c27042aa3f603487ee4bf8dffba`, containing R13 (native async
+  event/fence interop, async execution handles and variants, host-file staging)
+  and R14 ownership extension (deferred-release completion, paged-KV D2D copy,
+  fork and transactional COW), built on R12.4 and earlier milestones. The
+  public native pin remains `v0.5.0`
+  `7fe450e19305b828c199d602c23a8337aaa1f03b` with the unchanged **12-patch /
+  29-file** series; R14 added no native patch.
+- **Publicly documented state:** `README.md`, `docs/README.md`,
+  `CHANGELOG.md` and this document are reconciled to the public R13/R14
+  baseline. Authoritative detailed records are
+  [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md),
+  [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
+  [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md),
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+  and `docs/evidence/R13_CUDA_ASYNC_EXECUTION/` /
+  `docs/evidence/R14_PAGED_KV_OWNERSHIP/`. Documentation commits after the
+  `52dd15a` code baseline do not change implementation or public API.
+- **Latest validated public contract:** R14 ownership extension contracts
+  `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
+  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` (alongside R13
+  `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`). Evidence consists of committed
+  normal-path RTX 3050 logs plus CPU/contract/unit logs and preserved
+  regressions (R14 workspace CPU/CUDA **518 passed, 0 failed, 67 ignored**;
+  R13 **514 passed, 0 failed, 62 ignored**). This documentation reconciliation
+  inspected source exports and committed evidence but did not rerun tests or
+  perform new hardware validation.
+- **Local-only development beyond public main:** R15 native-operation-safety
+  commits exist only on a local unpushed forgeCORE development line beyond
+  public main. They are not on public `main`, not part of a published API or
+  compatible contract, and not claimed here as a validated public capability;
+  this is separate from the not-started roadmap "R15" unified multi-tier
+  resource item. Publication/validation requires a separate authorized
+  forgeCORE mission after any required fixes.
 
 ## R14 ownership extension — deferred-release completion and paged-KV copy/fork/COW (2026-12-18)
 

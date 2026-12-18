@@ -26,6 +26,27 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
+## Current public state (observed 2026-12-18)
+
+The latest public implementation and contract baseline is R14 at commit
+`52dd15a949915c27042aa3f603487ee4bf8dffba` (following R13 at the same public
+line). Public `main` also carries subsequent documentation/coordination
+updates. R13 adds explicit R12.0↔ggml CUDA event/fence interop, async dense/
+expert/paged-KV handles, targeted completion waits and host-file staging; R14
+adds exact deferred-release completion, paged-KV D2D copy, sequence fork and
+transactional COW preparation. Authoritative records:
+[`docs/R13_CUDA_ASYNC_EXECUTION.md`](docs/R13_CUDA_ASYNC_EXECUTION.md),
+[`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
+[`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md), and evidence under
+`docs/evidence/R13_CUDA_ASYNC_EXECUTION/` and
+`docs/evidence/R14_PAGED_KV_OWNERSHIP/`.
+
+Validation counts below are committed historical evidence for their stated
+milestones; this documentation reconciliation does not rerun tests or add new
+hardware validation. R15 native-operation-safety work exists only on local
+development commits beyond public `main`; it is **not** part of the public API
+or validated public contract and is not claimed here as public capability.
+
 ## Quickstart
 
 ```sh
@@ -531,6 +552,62 @@ arbitrary-model GPU inference are not claimed. See
 and the capability matrix under
 `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`.
 
+## CUDA native asynchronous execution foundation (R13, COMPLETE for scope)
+
+R13 adds additive native patch `0012-cuda-async-event-interop.patch` (series
+**12 ordered patches / 29 changed files**, upstream pin unchanged
+`7fe450e19305b828c199d602c23a8337aaa1f03b`). It adds explicit
+single-CUDA-backend event record/wait procs for ggml CUDA and llama contexts
+(streams and events remain independent, not shared/adopted) and public
+`GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`: `GpuHostStageReport` and
+`GpuRuntime::stage_host_from_file`; `wait_timeout` on events/fences/transfers;
+`GpuGgmlSession::{record_cuda_event, wait_for_cuda_event,
+record_completion_fence, wait_for_fence}`; `Context::{cuda_record_event,
+cuda_wait_for_event, cuda_record_completion_fence, cuda_wait_for_fence}`;
+`GpuAsyncOperation` / `GpuAsyncTensor` retaining fences, operation/read/write
+leases and tensors until completion; and async dense/expert/paged-KV variants
+(`matmul_bound_async`, `mul_mat_id_selected_async`, `store_layer_async`,
+`attn_layer_async`). Waits are targeted rather than global device
+synchronization; in-flight CUDA cancellation remains
+`CancellationUnsupported`.
+
+Committed RTX 3050 evidence (`docs/evidence/R13_CUDA_ASYNC_EXECUTION/`):
+`cuda_async_real` 3/3, `cuda_async_cpu_contract` 3/3, workspace CPU/CUDA
+**514 passed, 0 failed, 62 ignored**, zero payload copies and zero leaks in the
+logged proof. The benchmark is one measured run and makes no speedup claim.
+Non-claims include shared stream/event adoption, in-flight cancellation,
+multi-CUDA-backend contexts, quantized async expert/paged-KV parity,
+overlapped scheduling, tier transitions and arbitrary-model GPU async
+inference. See
+[`docs/R13_CUDA_ASYNC_EXECUTION.md`](docs/R13_CUDA_ASYNC_EXECUTION.md).
+
+## Deferred-release completion and paged-KV copy/fork/COW (R14 extension, COMPLETE for scope)
+
+R14 ownership extension builds additively on R12.4/R13 with no new native
+llama.cpp patch (series remains **12 patches / 29 changed files**; upstream pin
+unchanged). It adds `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1`
+(`NativeStreamingReleaseCompletion` / observations / state tracking exact
+`(resource_id, generation)` transitions `Active -> ReleaseRequested ->
+Destroyed`, with ABA/stale-generation protection and repeatable
+`*_with_completion` release methods across dense/expert/paged-KV standalone and
+model-level APIs) and `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`
+(`GpuPagedKvCopyOperation` over R12.0 async D2D transfers and R13 completion
+fences, atomic `fork_sequence`, transactional `cow_prepare_write`, shared-block
+observations and model-level Context counterparts). Host staging bytes remain
+zero for these D2D copies.
+
+Committed RTX 3050 evidence (`docs/evidence/R14_PAGED_KV_OWNERSHIP/`):
+`cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3,
+workspace CPU/CUDA **518 passed, 0 failed, 67 ignored**, with preserved
+R12.4/R13/R12.3/R12.2/R12.1/R12.0 regressions and zero-leak lifecycle checks.
+No overlapped scheduler, CUDA fault injection, in-flight cancellation,
+quantized KV/MLA placement or speedup claim is made; D2D copy/fork/COW operate
+on registered paged-KV blocks under the documented generation and rollback
+rules. See
+[`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
+and section 2.6 of
+[`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
 ## Controlled residency validation
 
 `forge_core::residency_experiment` provides an isolated Linux validation
@@ -601,9 +678,16 @@ and invalidation assumptions.
   `GpuPagedKv` APIs, GQA/causal prefill-decode-append, multi-sequence/COW/
   lifecycle, tiny-qwen2moe and real Qwen2.5-1.5B validation, benchmark,
   capability matrix and RAMforge handoff.
+- [`docs/R13_CUDA_ASYNC_EXECUTION.md`](docs/R13_CUDA_ASYNC_EXECUTION.md) — R13
+  native patch 0012 event interop, async operation/tensor handles, targeted
+  fences/waits, host-file staging, validation/evidence and explicit limits.
+- [`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
+  — R14 ownership extension: deferred-release completion, paged-KV D2D
+  copy/fork/COW, validation/evidence and non-claims.
 - [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
-  — RAMforge handoff: exact usable public types/methods, ownership/lifetime
-  rules, recommended integration sequence and acceptance criteria.
+  — RAMforge handoff: R13/R14 native streaming capabilities, exact public
+  types/methods, ownership/lifetime rules, integration sequence and acceptance
+  criteria.
 - [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
   modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
   callback resources) and lifecycle.
@@ -618,7 +702,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Verified 2026-12-17 (FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention):**
+**Documented public baseline (observed 2026-12-18; latest public implementation/contract baseline R14 at `52dd15a949915c27042aa3f603487ee4bf8dffba`; validation counts are committed historical evidence, not rerun by documentation reconciliation):** the public progression covers FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention + R13 CUDA native asynchronous execution foundation + R14 ownership extension (deferred-release completion and paged-KV copy/fork/COW). R15 native-operation-safety work is local-only and not a public milestone.
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -640,6 +724,28 @@ and invalidation assumptions.
   DeepSeek dense+dynamic-experts validation, lifecycle/cancellation hardening;
   real all-three blocked only by absence of a local standard-attention MoE
   model / MLA paged limitation).
+- Implemented and native-GPU-validated (R13):
+  explicit R12.0↔ggml CUDA event record/wait procs and llama single-CUDA-backend
+  event interop (patch 0012, no shared streams/events), host-file staging,
+  targeted event/fence/transfer `wait_timeout`, `GpuAsyncOperation` /
+  `GpuAsyncTensor` with retained leases/tensors, async dense/expert/paged-KV
+  variants, and model-level Context completion fences. Committed RTX 3050
+  evidence: `cuda_async_real` 3/3, `cuda_async_cpu_contract` 3/3, workspace
+  CPU/CUDA **514 passed, 0 failed, 62 ignored**, zero payload copies/leaks in
+  the logged proof; benchmark is one measured run with no speedup claim.
+  Evidence: `docs/evidence/R13_CUDA_ASYNC_EXECUTION/` and
+  `docs/R13_CUDA_ASYNC_EXECUTION.md`.
+- Implemented and native-GPU-validated (R14 ownership extension):
+  exact `(resource_id, generation)` deferred-release completion
+  (`NativeStreamingReleaseCompletion`), native paged-KV D2D copy through R12.0
+  async transfers and R13 fences (`GpuPagedKvCopyOperation`), atomic
+  `fork_sequence`, transactional `cow_prepare_write`, shared-block observations
+  and model-level Context counterparts, with no new native patch. Committed
+  RTX 3050 evidence: `cuda_deferred_release_real` 2/2,
+  `cuda_paged_kv_ownership_real` 3/3, workspace CPU/CUDA **518 passed, 0 failed,
+  67 ignored**, preserved R12.x/R13 regressions and zero-leak lifecycle checks.
+  Evidence: `docs/evidence/R14_PAGED_KV_OWNERSHIP/` and
+  `docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`.
 - Implemented and native-GPU-validated (R12.1 + R12.1.1):
   `forge_core::gpu::backend` explicit R12.0↔ggml device identity mapping via
   PCI bus id, resource ownership/interoperability contract (no external device
@@ -731,36 +837,19 @@ and invalidation assumptions.
   pinned headers and enforces generated compile-time layout/constant
   assertions. Host expert FFI/callback exception and allocation paths are
   hardened.
-- Local verification baseline at this revision: `cargo fmt --all -- --check`,
-  strict `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc
-  --workspace --no-deps --locked`, native pin/patch verification and
-  `sh scripts/verify.sh` all pass. Current CPU test result:
-  **511 passed, 0 failed, 59 ignored**; ignored tests are explicit
-  hardware/opt-in/manual categories documented in `docs/VERIFICATION.md`.
-  R12.0 also ran 7 opt-in real CUDA driver tests and the real benchmark
-  (evidence linked above). R12.1 ran the MSRV 1.88 check successfully with the
-  isolated `/var/tmp/forge-toolchain/rustup` toolchain
-  (`RUSTUP_TOOLCHAIN=1.88.0 cargo check --workspace --locked --all-targets`),
-  and the default suite includes 3 new CPU-safe backend-integration tests.
-  R12.1.1 passed a clean CUDA-enabled build default suite (then 501/0/49), real
-  R12.0 driver tests 7/7, staging ignored tests 9/9, the native ggml CUDA proof
-  test and example (`executed_on_gpu=true`, `max_abs_diff=2.4e-7`), and
-  benchmark evidence with zero-leak cleanup. R12.2 passed both the CUDA-enabled
-  and CPU full suites at **506 passed, 0 failed, 51 ignored** on the isolated
-  nine-patch tree, real R12.2 dense tests 2/2, R12.1 proof 1/1, R12.0 driver
-  7/7, staging ignored 9/9, strict Clippy/fmt/rustdoc/docs/fixtures/MSRV 1.88
-  and native 9-patch replay. R12.3 passed both CUDA-enabled and CPU full
-  suites at **509 passed, 0 failed, 54 ignored** on the isolated ten-patch
-  tree, real R12.3 expert tests 3/3, R12.1 proof 1/1, R12.2 dense 2/2, R12.0
-  driver 7/7, staging ignored 9/9, strict Clippy/fmt/rustdoc/docs/fixtures/
-  MSRV 1.88, native 10-patch replay, clean CUDA artifact/load, standalone
-  proof and benchmark. R12.4 passed both CUDA-enabled and CPU full suites at
-  **511 passed, 0 failed, 59 ignored** on the isolated eleven-patch tree, real
-  R12.4 paged-KV tests 5/5, R12.4 CPU contract tests 2/2, R12.3 expert 3/3,
-  R12.2 dense 2/2, R12.1 proof 1/1, R12.0 driver 7/7, staging ignored 9/9,
-  strict Clippy/fmt/rustdoc/docs/fixtures/MSRV 1.88, native 11-patch replay,
-  clean CUDA artifact/load (SHA above), standalone proof and benchmark.
+- Committed historical verification baselines (not rerun by this documentation
+  reconciliation): R12.4 workspace CPU/CUDA **511 passed, 0 failed, 59 ignored**
+  (real `cuda_paged_kv_real` 5/5, CPU contract 2/2); R13 workspace CPU/CUDA
+  **514 passed, 0 failed, 62 ignored** (`cuda_async_real` 3/3,
+  `cuda_async_cpu_contract` 3/3); R14 workspace CPU/CUDA **518 passed, 0 failed,
+  67 ignored** (`cuda_deferred_release_real` 2/2,
+  `cuda_paged_kv_ownership_real` 3/3, CPU contract tests 6/6 across the two
+  contract binaries). Each milestone also recorded strict
+  Clippy/fmt/rustdoc/docs/fixtures, MSRV 1.88, native pin/patch replay, clean
+  CUDA artifact/load and preserved earlier regressions as detailed under
+  `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`,
+  `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`,
+  `docs/evidence/R14_PAGED_KV_OWNERSHIP/` and `docs/VERIFICATION.md`.
 - Deterministic fixtures execute real validation by default: five committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
   R11.9 `tiny-qwen2moe.gguf`) and 28
@@ -772,19 +861,15 @@ and invalidation assumptions.
   in `.github/workflows/ci.yml` (optional CUDA workflow in `cuda.yml`) and now
   include an MSRV job. Hosted CPU CI (docs/fixtures, CPU native build/lint/tests,
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
-- Remaining deferred work is recorded honestly in the roadmap: R12.0/R12.1.1
-  add the provider-neutral GPU/device execution foundation and validated ggml
-  CUDA backend compute path, and R12.2 adds external CUDA dense-weight
-  streaming with the shared resource substrate, and R12.3 adds validated
-  CUDA dynamic-expert streaming (standalone + tiny-qwen2moe model-level), and
-  R12.4 adds validated CUDA paged KV/native attention (standalone + model
-  prefill/decode/append, tiny-qwen2moe and real Qwen2.5-1.5B), but
-  there is still no full arbitrary-model GPU streaming/inference, no async
-  model-completion/overlap
-  scheduler/cancellation, and no real-model all-three validation
-  (only local real MoE uses MLA rejected by validated paged-KV scope;
-  deterministic `tiny-qwen2moe.gguf` covers all three and real dense+paged
-  Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are validated
-  separately), no model-level backend-neutral staging abstraction yet (FC-5;
-  R12.0 provides device/runtime primitives), no async/multi-backend model
-  scheduler (FC-7+), and no release tag/published crates.
+- Remaining deferred work is recorded honestly in the roadmap: R13 adds the
+  explicit CUDA event/fence interop, async operation handles and targeted waits,
+  and R14 adds deferred-release completion plus paged-KV D2D copy/fork/COW, but
+  there is still no overlapped scheduler, in-flight CUDA cancellation, shared
+  stream/event adoption, full arbitrary-model GPU streaming/inference, quantized
+  async expert/paged-KV parity, backend-neutral model-level tier manager, and
+  no release tag/published crates. CUDA fault injection, device-loss/reset and
+  hardware-validated recovery claims remain outside the recorded evidence.
+  Deterministic `tiny-qwen2moe.gguf` covers all three streaming classes and real
+  dense+paged Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are
+  validated separately; real-model all-three remains limited by the MLA/scope
+  constraints in the milestone documents.
