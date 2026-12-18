@@ -1,0 +1,1239 @@
+diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
+index 8760fa0..41b6511 100644
+--- a/ggml/include/ggml-cuda.h
++++ b/ggml/include/ggml-cuda.h
+@@ -45,6 +45,71 @@
+ GGML_BACKEND_API void * ggml_backend_cuda_buffer_get_expert_ptr(
+         ggml_backend_buffer_t buffer, size_t index);
+ 
++// R12.4 external paged KV attention descriptor (host arrays are copied to
++// device metadata by the CUDA backend before kernel launch; K/V payloads stay
++// in the registered external blocks). `n_seq` indexes sequence tables; active
++// positions are explicit so holes/partial pages match native cells.
++struct ggml_cuda_paged_kv_desc {
++    uint32_t n_layer;
++    uint32_t layer;
++    uint32_t block_tokens;
++    uint32_t n_head;
++    uint32_t n_head_kv;
++    uint32_t head_dim_k;
++    uint32_t head_dim_v;
++    uint32_t type_k;
++    uint32_t type_v;
++    uint64_t row_bytes_k;
++    uint64_t row_bytes_v;
++    uint64_t layer_stride_k;
++    uint64_t layer_stride_v;
++    uint32_t n_blocks;
++    uint32_t n_seq;
++    uint32_t n_seq_blocks;
++    uint32_t n_seq_positions;
++    const uint64_t * block_k_ptrs;
++    const uint64_t * block_v_ptrs;
++    const uint32_t * seq_block_offsets;
++    const uint32_t * seq_block_table;
++    const uint32_t * seq_pos_offsets;
++    const int32_t  * seq_positions;
++    float scale;
++    float max_bias;
++    float logit_softcap;
++    uint32_t causal;
++    uint32_t reserved;
++};
++
++typedef uint64_t (*ggml_cuda_paged_kv_store_fn)(
++        void * cuda_ctx, struct ggml_tensor * dst, const struct ggml_cuda_paged_kv_desc * desc);
++typedef uint64_t (*ggml_cuda_paged_kv_attn_fn)(
++        void * cuda_ctx, struct ggml_tensor * dst, const struct ggml_cuda_paged_kv_desc * desc);
++
++GGML_BACKEND_API uint64_t ggml_cuda_paged_kv_store(
++        void * cuda_ctx, struct ggml_tensor * dst, const struct ggml_cuda_paged_kv_desc * desc);
++GGML_BACKEND_API uint64_t ggml_cuda_paged_kv_attn(
++        void * cuda_ctx, struct ggml_tensor * dst, const struct ggml_cuda_paged_kv_desc * desc);
++
++// Standalone backend-handle variants used by forgeCORE's safe GpuPagedKv API.
++// They take the same tensors and descriptor but resolve the CUDA context from
++// the ggml backend handle; exported through the CUDA registry proc table as
++// "ggml_backend_cuda_paged_kv_store" and "ggml_backend_cuda_paged_kv_attn".
++GGML_BACKEND_API uint64_t ggml_backend_cuda_paged_kv_store(
++        ggml_backend_t backend,
++        const struct ggml_tensor * k_cur,
++        const struct ggml_tensor * v_cur,
++        const struct ggml_tensor * positions,
++        const struct ggml_tensor * seq_ids,
++        struct ggml_tensor * out,
++        const struct ggml_cuda_paged_kv_desc * desc);
++GGML_BACKEND_API uint64_t ggml_backend_cuda_paged_kv_attn(
++        ggml_backend_t backend,
++        const struct ggml_tensor * q,
++        const struct ggml_tensor * positions,
++        const struct ggml_tensor * seq_ids,
++        struct ggml_tensor * out,
++        const struct ggml_cuda_paged_kv_desc * desc);
++
+ // conduct allreduce operation between devices
+ GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
+ 
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 7a68e83..960083f 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -2795,6 +2795,11 @@
+ 
+     typedef void (*ggml_custom_op_t)(struct ggml_tensor * dst , int ith, int nth, void * userdata);
+ 
++    // Optional backend-native CUDA custom callback. It runs on the host thread
++    // inside the CUDA backend graph evaluator and may enqueue work on the
++    // active CUDA stream. `cuda_ctx` is an opaque ggml_backend_cuda_context *.
++    typedef void (*ggml_custom_cuda_op_t)(struct ggml_tensor * dst, void * cuda_ctx, int ith, int nth, void * userdata);
++
+     GGML_API struct ggml_tensor * ggml_custom_4d(
+             struct ggml_context * ctx,
+             enum ggml_type        type,
+@@ -2808,6 +2813,22 @@
+             int                   n_tasks,
+             void                * userdata);
+ 
++    // Custom op with an explicit CUDA callback. `fun` may be NULL to make the
++    // op CUDA-only; the CPU backend refuses a NULL CPU callback.
++    GGML_API struct ggml_tensor * ggml_custom_4d_cuda(
++            struct ggml_context * ctx,
++            enum ggml_type        type,
++            int64_t               ne0,
++            int64_t               ne1,
++            int64_t               ne2,
++            int64_t               ne3,
++            struct ggml_tensor ** args,
++            int                   n_args,
++            ggml_custom_op_t      fun,
++            ggml_custom_cuda_op_t cuda_fun,
++            int                   n_tasks,
++            void                * userdata);
++
+     GGML_API struct ggml_tensor * ggml_custom_inplace(
+             struct ggml_context * ctx,
+             struct ggml_tensor  * a,
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
+index 0ed23e1..9c05cc8 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -497,6 +497,11 @@
+             return ggml_is_contiguous(op->src[0]);
+         case GGML_OP_SSM_SCAN:
+             return ggml_get_op_params_i32(op, 0) == 1 || op->src[3]->ne[0] == 1;
++        case GGML_OP_CUSTOM: {
++            struct ggml_custom_op_params p;
++            memcpy(&p, op->op_params, sizeof(p));
++            return p.fun != NULL && p.cuda_fun == NULL;
++        }
+         default:
+             return true;
+     }
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index ba00a0a..160fe4e 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -11688,7 +11688,9 @@
+     struct ggml_custom_op_params p;
+     memcpy(&p, dst->op_params, sizeof(p));
+ 
+-    p.fun(dst, params->ith, params->nth, p.userdata);
++    if (p.fun != nullptr) {
++        p.fun(dst, params->ith, params->nth, p.userdata);
++    }
+ }
+ 
+ // ggml_compute_forward_cross_entropy_loss
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index 2e78ae4..301a3b3 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -1464,6 +1464,10 @@
+ 
+     int curr_stream_no = 0;
+ 
++    // R12.4 paged KV metadata scratch (device-local; grown on demand)
++    void *   paged_kv_meta_dev   = nullptr;
++    size_t   paged_kv_meta_bytes = 0;
++
+ #ifdef USE_CUDA_GRAPH
+     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
+     // when the computation is split across CPU/GPU (e.g., with --n-cpu-moe)
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index b750e50..8a05910 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -70,6 +70,7 @@
+ #include "ggml-cuda/fill.cuh"
+ #include "ggml-cuda/lightning-indexer.cuh"
+ #include "ggml.h"
++#include <cstring>
+ 
+ #include <algorithm>
+ #include <array>
+@@ -705,6 +706,11 @@
+     if (copy_event != nullptr) {
+         CUDA_CHECK(cudaEventDestroy(copy_event));
+     }
++    if (paged_kv_meta_dev != nullptr) {
++        CUDA_CHECK(cudaFree(paged_kv_meta_dev));
++        paged_kv_meta_dev = nullptr;
++        paged_kv_meta_bytes = 0;
++    }
+     for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
+         for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
+             if (streams[i][j] != nullptr) {
+@@ -1921,7 +1927,6 @@
+ 
+ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+     GGML_TENSOR_BINARY_OP_LOCALS
+-
+     const int32_t hint = ggml_get_op_params_i32(dst, 1);
+     if (hint == GGML_HINT_SRC0_IS_HADAMARD && ggml_cuda_op_fwht(ctx, src1, dst)) {
+         return;
+@@ -2189,6 +2194,369 @@
+         nb1, nb2, nb3, stream);
+ }
+ 
++
++// R12.4 external paged KV CUDA attention/store. K/V payloads live in caller
++// owned device allocations referenced by block_k_ptrs/block_v_ptrs; only the
++// small page/sequence metadata is uploaded per op.
++struct ggml_cuda_paged_kv_meta_dev {
++    uint32_t n_layer;
++    uint32_t layer;
++    uint32_t block_tokens;
++    uint32_t n_head;
++    uint32_t n_head_kv;
++    uint32_t head_dim_k;
++    uint32_t head_dim_v;
++    uint32_t type_k;
++    uint32_t type_v;
++    uint64_t row_bytes_k;
++    uint64_t row_bytes_v;
++    uint64_t layer_stride_k;
++    uint64_t layer_stride_v;
++    uint32_t n_blocks;
++    uint32_t n_seq;
++    uint32_t n_seq_blocks;
++    uint32_t n_seq_positions;
++    uint64_t off_block_k;
++    uint64_t off_block_v;
++    uint64_t off_seq_block_offsets;
++    uint64_t off_seq_block_table;
++    uint64_t off_seq_pos_offsets;
++    uint64_t off_seq_positions;
++    float scale;
++    float max_bias;
++    float logit_softcap;
++    uint32_t causal;
++    uint32_t reserved;
++};
++
++
++static __device__ __forceinline__ size_t ggml_cuda_paged_dev_type_size(uint32_t type) {
++    switch (type) {
++        case GGML_TYPE_F32:  return 4;
++        case GGML_TYPE_F16:  return 2;
++        case GGML_TYPE_BF16: return 2;
++        default: return 0;
++    }
++}
++
++static __device__ __forceinline__ float ggml_cuda_paged_load_elem(const char * base, uint64_t off, uint32_t type) {
++    const char * ptr = base + off;
++    switch (type) {
++        case GGML_TYPE_F32:  return *reinterpret_cast<const float *>(ptr);
++        case GGML_TYPE_F16:  return __half2float(*reinterpret_cast<const __half *>(ptr));
++        case GGML_TYPE_BF16: return __bfloat162float(*reinterpret_cast<const __nv_bfloat16 *>(ptr));
++        default: return 0.0f;
++    }
++}
++
++static __device__ __forceinline__ float ggml_cuda_paged_round_to_type(float value, uint32_t type) {
++    switch (type) {
++        case GGML_TYPE_F16:  return __half2float(__float2half(value));
++        case GGML_TYPE_BF16: return __bfloat162float(__float2bfloat16(value));
++        default: return value;
++    }
++}
++
++static __device__ __forceinline__ void ggml_cuda_paged_store_elem(char * base, uint64_t off, uint32_t type, float value) {
++    char * ptr = base + off;
++    switch (type) {
++        case GGML_TYPE_F32:  *reinterpret_cast<float *>(ptr) = value; break;
++        case GGML_TYPE_F16:  *reinterpret_cast<__half *>(ptr) = __float2half(value); break;
++        case GGML_TYPE_BF16: *reinterpret_cast<__nv_bfloat16 *>(ptr) = __float2bfloat16(value); break;
++        default: break;
++    }
++}
++
++static __global__ void ggml_cuda_paged_kv_store_kernel(
++        const ggml_cuda_paged_kv_meta_dev * meta,
++        const char * k_data, const char * v_data,
++        uint64_t k_nb0, uint64_t k_nb1, uint64_t k_nb2,
++        uint64_t v_nb0, uint64_t v_nb1, uint64_t v_nb2,
++        uint32_t k_type, uint32_t v_type,
++        const int32_t * positions, const int32_t * seq_ids,
++        int64_t n_tokens, float * out) {
++    const char * meta_bytes = reinterpret_cast<const char *>(meta);
++    const uint64_t * block_k_ptrs = reinterpret_cast<const uint64_t *>(meta_bytes + meta->off_block_k);
++    const uint64_t * block_v_ptrs = reinterpret_cast<const uint64_t *>(meta_bytes + meta->off_block_v);
++    const uint32_t * seq_block_offsets = reinterpret_cast<const uint32_t *>(meta_bytes + meta->off_seq_block_offsets);
++    const uint32_t * seq_block_table = reinterpret_cast<const uint32_t *>(meta_bytes + meta->off_seq_block_table);
++    const int64_t per_token = (int64_t) meta->n_head_kv * ((int64_t) meta->head_dim_k + (int64_t) meta->head_dim_v);
++    const int64_t total = n_tokens * per_token;
++    const int64_t k_elems = (int64_t) meta->n_head_kv * meta->head_dim_k;
++    for (int64_t idx = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; idx < total; idx += (int64_t) gridDim.x * blockDim.x) {
++        const int64_t t = idx / per_token;
++        const int64_t rem = idx % per_token;
++        const int32_t seq_id = seq_ids[t];
++        const int32_t pos = positions[t];
++        if (seq_id < 0 || (uint32_t) seq_id >= meta->n_seq || pos < 0) {
++            continue;
++        }
++        const uint32_t seq_off = seq_block_offsets[seq_id];
++        const uint32_t seq_end = seq_block_offsets[seq_id + 1];
++        const uint64_t logical = (uint64_t) pos / meta->block_tokens;
++        if ((uint64_t) seq_off + logical >= seq_end) {
++            continue;
++        }
++        const uint32_t block_idx = seq_block_table[seq_off + logical];
++        if (block_idx >= meta->n_blocks) {
++            continue;
++        }
++        const uint32_t slot = (uint32_t) ((uint64_t) pos % meta->block_tokens);
++        const uint64_t k_base = block_k_ptrs[block_idx] + (uint64_t) meta->layer * meta->layer_stride_k + (uint64_t) slot * meta->row_bytes_k;
++        const uint64_t v_base = block_v_ptrs[block_idx] + (uint64_t) meta->layer * meta->layer_stride_v + (uint64_t) slot * meta->row_bytes_v;
++        if (rem < k_elems) {
++            const uint32_t h = (uint32_t) (rem / meta->head_dim_k);
++            const uint32_t d = (uint32_t) (rem % meta->head_dim_k);
++            const float value = ggml_cuda_paged_load_elem(k_data, (uint64_t) d * k_nb0 + (uint64_t) h * k_nb1 + (uint64_t) t * k_nb2, k_type);
++            ggml_cuda_paged_store_elem(reinterpret_cast<char *>(static_cast<uintptr_t>(k_base)),
++                    ((uint64_t) h * meta->head_dim_k + d) * ggml_cuda_paged_dev_type_size(meta->type_k), meta->type_k, value);
++        } else {
++            const int64_t vrem = rem - k_elems;
++            const uint32_t h = (uint32_t) (vrem / meta->head_dim_v);
++            const uint32_t d = (uint32_t) (vrem % meta->head_dim_v);
++            const float value = ggml_cuda_paged_load_elem(v_data, (uint64_t) d * v_nb0 + (uint64_t) h * v_nb1 + (uint64_t) t * v_nb2, v_type);
++            ggml_cuda_paged_store_elem(reinterpret_cast<char *>(static_cast<uintptr_t>(v_base)),
++                    ((uint64_t) h * meta->head_dim_v + d) * ggml_cuda_paged_dev_type_size(meta->type_v), meta->type_v, value);
++        }
++    }
++    if (blockIdx.x == 0 && threadIdx.x == 0 && out != nullptr) {
++        out[0] = 0.0f;
++    }
++}
++
++static __global__ void ggml_cuda_paged_kv_attn_kernel(
++        const ggml_cuda_paged_kv_meta_dev * meta,
++        const char * q_data, uint64_t q_nb0, uint64_t q_nb1, uint64_t q_nb2, uint32_t q_type,
++        const int32_t * positions, const int32_t * seq_ids,
++        int64_t n_tokens, float * out_data, uint64_t out_nb1) {
++    const char * meta_bytes = reinterpret_cast<const char *>(meta);
++    const uint64_t * block_k_ptrs = reinterpret_cast<const uint64_t *>(meta_bytes + meta->off_block_k);
++    const uint64_t * block_v_ptrs = reinterpret_cast<const uint64_t *>(meta_bytes + meta->off_block_v);
++    const uint32_t * seq_block_offsets = reinterpret_cast<const uint32_t *>(meta_bytes + meta->off_seq_block_offsets);
++    const uint32_t * seq_block_table = reinterpret_cast<const uint32_t *>(meta_bytes + meta->off_seq_block_table);
++    const uint32_t * seq_pos_offsets = reinterpret_cast<const uint32_t *>(meta_bytes + meta->off_seq_pos_offsets);
++    const int32_t * seq_positions = reinterpret_cast<const int32_t *>(meta_bytes + meta->off_seq_positions);
++    const int64_t row = blockIdx.x;
++    const int64_t t = row / meta->n_head;
++    const uint32_t h = (uint32_t) (row % meta->n_head);
++    if (t >= n_tokens) {
++        return;
++    }
++    const uint32_t gqa = meta->n_head / meta->n_head_kv;
++    const uint32_t h_kv = h / gqa;
++    const int32_t seq_id = seq_ids[t];
++    const int32_t pos = positions[t];
++    if (seq_id < 0 || (uint32_t) seq_id >= meta->n_seq || pos < 0) {
++        return;
++    }
++    const uint32_t pos_off = seq_pos_offsets[seq_id];
++    const uint32_t pos_end = seq_pos_offsets[seq_id + 1];
++    const uint32_t seq_off = seq_block_offsets[seq_id];
++    const uint32_t seq_end = seq_block_offsets[seq_id + 1];
++    const size_t k_elem = ggml_cuda_paged_dev_type_size(meta->type_k);
++    const size_t v_elem = ggml_cuda_paged_dev_type_size(meta->type_v);
++    float acc[256];
++    if (meta->head_dim_v > 256 || meta->head_dim_k == 0) {
++        return;
++    }
++    for (uint32_t d = 0; d < meta->head_dim_v; ++d) {
++        acc[d] = 0.0f;
++    }
++    float max_score = -INFINITY;
++    float sum = 0.0f;
++    for (uint32_t i = pos_off; i < pos_end; ++i) {
++        const int32_t pk = seq_positions[i];
++        if (pk < 0 || (meta->causal && pk > pos)) {
++            continue;
++        }
++        const uint64_t logical = (uint64_t) pk / meta->block_tokens;
++        if ((uint64_t) seq_off + logical >= seq_end) {
++            continue;
++        }
++        const uint32_t block_idx = seq_block_table[seq_off + logical];
++        if (block_idx >= meta->n_blocks) {
++            continue;
++        }
++        const uint32_t slot = (uint32_t) ((uint64_t) pk % meta->block_tokens);
++        const uint64_t k_base = block_k_ptrs[block_idx] + (uint64_t) meta->layer * meta->layer_stride_k + (uint64_t) slot * meta->row_bytes_k;
++        const uint64_t v_base = block_v_ptrs[block_idx] + (uint64_t) meta->layer * meta->layer_stride_v + (uint64_t) slot * meta->row_bytes_v;
++        const char * k_head = reinterpret_cast<const char *>(static_cast<uintptr_t>(k_base)) + (uint64_t) h_kv * meta->head_dim_k * k_elem;
++        const char * v_head = reinterpret_cast<const char *>(static_cast<uintptr_t>(v_base)) + (uint64_t) h_kv * meta->head_dim_v * v_elem;
++        float dot = 0.0f;
++        for (uint32_t d = 0; d < meta->head_dim_k; ++d) {
++            const float qv = ggml_cuda_paged_round_to_type(
++                    ggml_cuda_paged_load_elem(q_data, (uint64_t) d * q_nb0 + (uint64_t) h * q_nb1 + (uint64_t) t * q_nb2, q_type),
++                    meta->type_k);
++            const float kv = ggml_cuda_paged_load_elem(k_head, (uint64_t) d * k_elem, meta->type_k);
++            dot += qv * kv;
++        }
++        float score = dot * meta->scale;
++        if (meta->logit_softcap != 0.0f) {
++            score = meta->logit_softcap * tanhf(score);
++        }
++        const float new_max = fmaxf(max_score, score);
++        const float alpha = max_score == -INFINITY ? 0.0f : expf(max_score - new_max);
++        const float beta = expf(score - new_max);
++        for (uint32_t d = 0; d < meta->head_dim_v; ++d) {
++            const float vv = ggml_cuda_paged_load_elem(v_head, (uint64_t) d * v_elem, meta->type_v);
++            acc[d] = acc[d] * alpha + beta * vv;
++        }
++        sum = sum * alpha + beta;
++        max_score = new_max;
++    }
++    const float inv_sum = sum > 0.0f ? 1.0f / sum : 0.0f;
++    float * out = reinterpret_cast<float *>(reinterpret_cast<char *>(out_data) + (uint64_t) t * out_nb1) + (uint64_t) h * meta->head_dim_v;
++    for (uint32_t d = 0; d < meta->head_dim_v; ++d) {
++        out[d] = acc[d] * inv_sum;
++    }
++}
++
++static bool ggml_cuda_paged_kv_tensor_type_supported(ggml_type type) {
++    return type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16;
++}
++
++static void ggml_cuda_paged_kv_validate_tensor(const ggml_tensor * tensor, const char * what) {
++    if (tensor == nullptr || tensor->data == nullptr || !ggml_cuda_paged_kv_tensor_type_supported(tensor->type)) {
++        GGML_ABORT("R12.4 paged KV %s tensor is missing or has an unsupported type", what);
++    }
++}
++
++static uint64_t ggml_cuda_paged_kv_upload_meta(ggml_backend_cuda_context & ctx,
++        const ggml_cuda_paged_kv_desc * desc,
++        const ggml_tensor * k_cur, const ggml_tensor * v_cur,
++        const ggml_tensor * q, const ggml_tensor * positions, const ggml_tensor * seq_ids,
++        const ggml_tensor * out, bool is_store, void ** out_dev) {
++    GGML_ASSERT(desc != nullptr);
++    GGML_ASSERT(desc->n_layer > 0 && desc->layer < desc->n_layer);
++    GGML_ASSERT(desc->block_tokens > 0 && desc->n_head > 0 && desc->n_head_kv > 0 && desc->n_head % desc->n_head_kv == 0);
++    GGML_ASSERT(desc->head_dim_k > 0 && desc->head_dim_v > 0 && desc->head_dim_k <= 256 && desc->head_dim_v <= 256);
++    GGML_ASSERT(ggml_cuda_paged_kv_tensor_type_supported((ggml_type) desc->type_k));
++    GGML_ASSERT(ggml_cuda_paged_kv_tensor_type_supported((ggml_type) desc->type_v));
++    GGML_ASSERT(desc->n_blocks > 0 && desc->n_seq > 0);
++    GGML_ASSERT(desc->block_k_ptrs != nullptr && desc->block_v_ptrs != nullptr);
++    GGML_ASSERT(desc->seq_block_offsets != nullptr && desc->seq_pos_offsets != nullptr);
++    GGML_ASSERT(desc->n_seq_blocks == 0 || desc->seq_block_table != nullptr);
++    GGML_ASSERT(desc->n_seq_positions == 0 || desc->seq_positions != nullptr);
++    GGML_ASSERT(positions != nullptr && seq_ids != nullptr && out != nullptr);
++    GGML_ASSERT(positions->type == GGML_TYPE_I32 && seq_ids->type == GGML_TYPE_I32);
++    GGML_ASSERT(positions->data != nullptr && seq_ids->data != nullptr);
++    const int64_t n_tokens = positions->ne[0];
++    GGML_ASSERT(n_tokens > 0 && seq_ids->ne[0] == n_tokens && positions->ne[1] == 1 && seq_ids->ne[1] == 1);
++    GGML_ASSERT(positions->nb[0] == sizeof(int32_t) && seq_ids->nb[0] == sizeof(int32_t));
++    if (is_store) {
++        ggml_cuda_paged_kv_validate_tensor(k_cur, "K");
++        ggml_cuda_paged_kv_validate_tensor(v_cur, "V");
++        GGML_ASSERT(k_cur->ne[0] == desc->head_dim_k && k_cur->ne[1] == desc->n_head_kv && k_cur->ne[2] == n_tokens);
++        GGML_ASSERT(v_cur->ne[0] == desc->head_dim_v && v_cur->ne[1] == desc->n_head_kv && v_cur->ne[2] == n_tokens);
++    } else {
++        ggml_cuda_paged_kv_validate_tensor(q, "Q");
++        GGML_ASSERT(q->ne[0] == desc->head_dim_k && q->ne[1] == desc->n_head && q->ne[2] == n_tokens);
++        GGML_ASSERT(out->type == GGML_TYPE_F32 && out->data != nullptr);
++        GGML_ASSERT(out->ne[0] == desc->n_head * desc->head_dim_v && out->ne[1] == n_tokens);
++    }
++
++    const size_t header_size = sizeof(ggml_cuda_paged_kv_meta_dev);
++    std::vector<uint8_t> host(header_size, 0);
++    auto append_bytes = [&](const void * src, size_t bytes) -> uint64_t {
++        if (bytes == 0) {
++            return 0;
++        }
++        while ((host.size() % 8) != 0) {
++            host.push_back(0);
++        }
++        const uint64_t off = static_cast<uint64_t>(host.size());
++        host.resize(host.size() + bytes);
++        std::memcpy(host.data() + off, src, bytes);
++        return off;
++    };
++    const uint64_t off_bk = append_bytes(desc->block_k_ptrs, (size_t) desc->n_blocks * sizeof(uint64_t));
++    const uint64_t off_bv = append_bytes(desc->block_v_ptrs, (size_t) desc->n_blocks * sizeof(uint64_t));
++    const uint64_t off_sbo = append_bytes(desc->seq_block_offsets, ((size_t) desc->n_seq + 1) * sizeof(uint32_t));
++    const uint64_t off_sbt = append_bytes(desc->seq_block_table, (size_t) desc->n_seq_blocks * sizeof(uint32_t));
++    const uint64_t off_spo = append_bytes(desc->seq_pos_offsets, ((size_t) desc->n_seq + 1) * sizeof(uint32_t));
++    const uint64_t off_sps = append_bytes(desc->seq_positions, (size_t) desc->n_seq_positions * sizeof(int32_t));
++    auto * hdr = reinterpret_cast<ggml_cuda_paged_kv_meta_dev *>(host.data());
++    hdr->n_layer = desc->n_layer;
++    hdr->layer = desc->layer;
++    hdr->block_tokens = desc->block_tokens;
++    hdr->n_head = desc->n_head;
++    hdr->n_head_kv = desc->n_head_kv;
++    hdr->head_dim_k = desc->head_dim_k;
++    hdr->head_dim_v = desc->head_dim_v;
++    hdr->type_k = desc->type_k;
++    hdr->type_v = desc->type_v;
++    hdr->row_bytes_k = desc->row_bytes_k;
++    hdr->row_bytes_v = desc->row_bytes_v;
++    hdr->layer_stride_k = desc->layer_stride_k;
++    hdr->layer_stride_v = desc->layer_stride_v;
++    hdr->n_blocks = desc->n_blocks;
++    hdr->n_seq = desc->n_seq;
++    hdr->n_seq_blocks = desc->n_seq_blocks;
++    hdr->n_seq_positions = desc->n_seq_positions;
++    hdr->off_block_k = off_bk;
++    hdr->off_block_v = off_bv;
++    hdr->off_seq_block_offsets = off_sbo;
++    hdr->off_seq_block_table = off_sbt;
++    hdr->off_seq_pos_offsets = off_spo;
++    hdr->off_seq_positions = off_sps;
++    hdr->scale = desc->scale;
++    hdr->max_bias = desc->max_bias;
++    hdr->logit_softcap = desc->logit_softcap;
++    hdr->causal = desc->causal;
++    // Each op gets a distinct stream-ordered metadata allocation so an
++    // in-flight kernel for one layer is never overwritten by the next layer's
++    // metadata upload.
++    void * dev = nullptr;
++    CUDA_CHECK(cudaMalloc(&dev, host.size()));
++    CUDA_CHECK(cudaMemcpy(dev, host.data(), host.size(), cudaMemcpyHostToDevice));
++    *out_dev = dev;
++    return static_cast<uint64_t>(host.size());
++}
++
++static uint64_t ggml_cuda_paged_kv_store_impl(ggml_backend_cuda_context & ctx,
++        const ggml_tensor * k_cur, const ggml_tensor * v_cur,
++        const ggml_tensor * positions, const ggml_tensor * seq_ids,
++        ggml_tensor * out, const ggml_cuda_paged_kv_desc * desc) {
++    ggml_cuda_set_device(ctx.device);
++    void * meta_dev = nullptr;
++    const uint64_t bytes = ggml_cuda_paged_kv_upload_meta(ctx, desc, k_cur, v_cur, nullptr, positions, seq_ids, out, true, &meta_dev);
++    const int64_t n_tokens = positions->ne[0];
++    const int64_t total = n_tokens * (int64_t) desc->n_head_kv * ((int64_t) desc->head_dim_k + (int64_t) desc->head_dim_v);
++    const dim3 block(256);
++    const dim3 grid((unsigned int) std::min<int64_t>((total + 255) / 256, 65535));
++    ggml_cuda_paged_kv_store_kernel<<<grid, block, 0, ctx.stream()>>>(
++            static_cast<const ggml_cuda_paged_kv_meta_dev *>(meta_dev),
++            static_cast<const char *>(k_cur->data), static_cast<const char *>(v_cur->data),
++            k_cur->nb[0], k_cur->nb[1], k_cur->nb[2],
++            v_cur->nb[0], v_cur->nb[1], v_cur->nb[2],
++            static_cast<uint32_t>(k_cur->type), static_cast<uint32_t>(v_cur->type),
++            static_cast<const int32_t *>(positions->data), static_cast<const int32_t *>(seq_ids->data),
++            n_tokens, static_cast<float *>(out->data));
++    CUDA_CHECK(cudaGetLastError());
++    CUDA_CHECK(cudaFree(meta_dev));
++    return bytes;
++}
++
++static uint64_t ggml_cuda_paged_kv_attn_impl(ggml_backend_cuda_context & ctx,
++        const ggml_tensor * q, const ggml_tensor * positions, const ggml_tensor * seq_ids,
++        ggml_tensor * out, const ggml_cuda_paged_kv_desc * desc) {
++    ggml_cuda_set_device(ctx.device);
++    GGML_ASSERT(desc->max_bias == 0.0f);
++    void * meta_dev = nullptr;
++    const uint64_t bytes = ggml_cuda_paged_kv_upload_meta(ctx, desc, nullptr, nullptr, q, positions, seq_ids, out, false, &meta_dev);
++    const int64_t n_tokens = positions->ne[0];
++    const dim3 block(1);
++    const dim3 grid(static_cast<unsigned int>(n_tokens * desc->n_head));
++    ggml_cuda_paged_kv_attn_kernel<<<grid, block, 0, ctx.stream()>>>(
++            static_cast<const ggml_cuda_paged_kv_meta_dev *>(meta_dev),
++            static_cast<const char *>(q->data), q->nb[0], q->nb[1], q->nb[2], static_cast<uint32_t>(q->type),
++            static_cast<const int32_t *>(positions->data), static_cast<const int32_t *>(seq_ids->data),
++            n_tokens, static_cast<float *>(out->data), out->nb[1]);
++    CUDA_CHECK(cudaGetLastError());
++    CUDA_CHECK(cudaFree(meta_dev));
++    return bytes;
++}
++
+ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst) {
+     switch (dst->op) {
+         case GGML_OP_ARGMAX:
+@@ -2492,6 +2860,15 @@
+         case GGML_OP_FLASH_ATTN_EXT:
+             ggml_cuda_flash_attn_ext(ctx, dst);
+             break;
++        case GGML_OP_CUSTOM: {
++            struct ggml_custom_op_params params;
++            memcpy(&params, dst->op_params, sizeof(params));
++            if (params.cuda_fun == nullptr) {
++                return false;
++            }
++            params.cuda_fun(dst, &ctx, 0, 1, params.userdata);
++            return true;
++        }
+         case GGML_OP_CROSS_ENTROPY_LOSS:
+             ggml_cuda_cross_entropy_loss(ctx, dst);
+             break;
+@@ -2704,6 +3081,18 @@
+ #endif
+             }
+         }
++        if (node->op == GGML_OP_CUSTOM) {
++            struct ggml_custom_op_params params;
++            memcpy(&params, node->op_params, sizeof(params));
++            if (params.cuda_fun != nullptr) {
++                // R12.4 paged KV custom ops upload metadata and launch dynamic
++                // page-table kernels; capture would freeze metadata/pointers.
++                use_cuda_graph = false;
++#ifndef NDEBUG
++                GGML_LOG_DEBUG("%s: disabling CUDA graphs due to paged KV custom op\n", __func__);
++#endif
++            }
++        }
+ 
+         if (!use_cuda_graph) {
+             break;
+@@ -5702,6 +6091,11 @@
+                 op->type == GGML_TYPE_F32;
+         case GGML_OP_FLASH_ATTN_EXT:
+             return ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
++        case GGML_OP_CUSTOM: {
++            struct ggml_custom_op_params params;
++            memcpy(&params, op->op_params, sizeof(params));
++            return params.cuda_fun != nullptr;
++        }
+         case GGML_OP_CROSS_ENTROPY_LOSS:
+         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
+         case GGML_OP_OPT_STEP_ADAMW:
+@@ -5875,6 +6269,43 @@
+     GGML_UNUSED(reg);
+ }
+ 
++uint64_t ggml_cuda_paged_kv_store(void * cuda_ctx, struct ggml_tensor * dst, const struct ggml_cuda_paged_kv_desc * desc) {
++    GGML_ASSERT(cuda_ctx != nullptr && dst != nullptr);
++    auto & ctx = *static_cast<ggml_backend_cuda_context *>(cuda_ctx);
++    return ggml_cuda_paged_kv_store_impl(ctx, dst->src[0], dst->src[1], dst->src[2], dst->src[3], dst, desc);
++}
++
++uint64_t ggml_cuda_paged_kv_attn(void * cuda_ctx, struct ggml_tensor * dst, const struct ggml_cuda_paged_kv_desc * desc) {
++    GGML_ASSERT(cuda_ctx != nullptr && dst != nullptr);
++    auto & ctx = *static_cast<ggml_backend_cuda_context *>(cuda_ctx);
++    return ggml_cuda_paged_kv_attn_impl(ctx, dst->src[0], dst->src[2], dst->src[3], dst, desc);
++}
++
++uint64_t ggml_backend_cuda_paged_kv_store(
++        ggml_backend_t backend,
++        const struct ggml_tensor * k_cur,
++        const struct ggml_tensor * v_cur,
++        const struct ggml_tensor * positions,
++        const struct ggml_tensor * seq_ids,
++        struct ggml_tensor * out,
++        const struct ggml_cuda_paged_kv_desc * desc) {
++    GGML_ASSERT(backend != nullptr && ggml_backend_is_cuda(backend));
++    auto & ctx = *static_cast<ggml_backend_cuda_context *>(backend->context);
++    return ggml_cuda_paged_kv_store_impl(ctx, k_cur, v_cur, positions, seq_ids, out, desc);
++}
++
++uint64_t ggml_backend_cuda_paged_kv_attn(
++        ggml_backend_t backend,
++        const struct ggml_tensor * q,
++        const struct ggml_tensor * positions,
++        const struct ggml_tensor * seq_ids,
++        struct ggml_tensor * out,
++        const struct ggml_cuda_paged_kv_desc * desc) {
++    GGML_ASSERT(backend != nullptr && ggml_backend_is_cuda(backend));
++    auto & ctx = *static_cast<ggml_backend_cuda_context *>(backend->context);
++    return ggml_cuda_paged_kv_attn_impl(ctx, q, positions, seq_ids, out, desc);
++}
++
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+@@ -5901,6 +6332,18 @@
+     if (strcmp(name, "ggml_backend_cuda_buffer_get_expert_ptr") == 0) {
+         return (void *)ggml_backend_cuda_buffer_get_expert_ptr;
+     }
++    if (strcmp(name, "ggml_cuda_paged_kv_store") == 0) {
++        return (void *)ggml_cuda_paged_kv_store;
++    }
++    if (strcmp(name, "ggml_cuda_paged_kv_attn") == 0) {
++        return (void *)ggml_cuda_paged_kv_attn;
++    }
++    if (strcmp(name, "ggml_backend_cuda_paged_kv_store") == 0) {
++        return (void *)ggml_backend_cuda_paged_kv_store;
++    }
++    if (strcmp(name, "ggml_backend_cuda_paged_kv_attn") == 0) {
++        return (void *)ggml_backend_cuda_paged_kv_attn;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_cuda_get_features;
+     }
+diff --git a/ggml/src/ggml-impl.h b/ggml/src/ggml-impl.h
+index ae26e0c..5e0ad00 100644
+--- a/ggml/src/ggml-impl.h
++++ b/ggml/src/ggml-impl.h
+@@ -201,9 +201,10 @@
+ };
+ 
+ struct ggml_custom_op_params {
+-    ggml_custom_op_t fun;
+-    int              n_tasks;
+-    void           * userdata;
++    ggml_custom_op_t      fun;
++    int                   n_tasks;
++    void                * userdata;
++    ggml_custom_cuda_op_t cuda_fun;
+ };
+ 
+ // bitset
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index f5a9e5f..6fc9a73 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -6199,7 +6199,42 @@
+     struct ggml_custom_op_params params = {
+         /*.fun      =*/ fun,
+         /*.n_tasks  =*/ n_tasks,
+-        /*.userdata =*/ userdata
++        /*.userdata =*/ userdata,
++        /*.cuda_fun =*/ NULL
++    };
++    ggml_set_op_params(result, &params, sizeof(params));
++
++    result->op = GGML_OP_CUSTOM;
++    for (int i = 0; i < n_args; i++) {
++        result->src[i] = args[i];
++    }
++
++    return result;
++}
++
++struct ggml_tensor * ggml_custom_4d_cuda(
++        struct ggml_context * ctx,
++        enum ggml_type        type,
++        int64_t               ne0,
++        int64_t               ne1,
++        int64_t               ne2,
++        int64_t               ne3,
++        struct ggml_tensor ** args,
++        int                   n_args,
++        ggml_custom_op_t      fun,
++        ggml_custom_cuda_op_t cuda_fun,
++        int                   n_tasks,
++        void                * userdata) {
++
++    GGML_ASSERT(n_args < GGML_MAX_SRC);
++
++    struct ggml_tensor * result = ggml_new_tensor_4d(ctx, type, ne0, ne1, ne2, ne3);
++
++    struct ggml_custom_op_params params = {
++        /*.fun      =*/ fun,
++        /*.n_tasks  =*/ n_tasks,
++        /*.userdata =*/ userdata,
++        /*.cuda_fun =*/ cuda_fun
+     };
+     ggml_set_op_params(result, &params, sizeof(params));
+ 
+@@ -6227,7 +6262,8 @@
+     struct ggml_custom_op_params params = {
+         /*.fun      =*/ fun,
+         /*.n_tasks  =*/ n_tasks,
+-        /*.userdata =*/ userdata
++        /*.userdata =*/ userdata,
++        /*.cuda_fun =*/ NULL
+     };
+     ggml_set_op_params(result, &params, sizeof(params));
+ 
+diff --git a/include/llama.h b/include/llama.h
+index 20c447d..0ee85ce 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -2377,6 +2377,10 @@
+     // separate. The pointer addresses must remain valid and unmodified while
+     // registered; the native context never copies the block into its internal
+     // contiguous cache.
++    // `reserved` flag: K/V pointers are external CUDA device pointers on a
++    // CUDA-offloaded model (R12.4). Host blocks use 0.
++    #define LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE (1u << 0)
++
+     struct llama_paged_kv_block {
+         uint64_t id;
+         uint64_t generation;
+@@ -2405,7 +2409,7 @@
+         uint64_t total_block_reads;
+         uint64_t total_token_writes;
+         uint64_t last_table_generation;
+-        uint64_t reserved;
++        uint64_t reserved; // R12.4: CUDA metadata upload bytes (host blocks: 0)
+     };
+ 
+     struct llama_paged_kv_sequence_info {
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index e334c34..c4c50f8 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -480,6 +480,9 @@
+             pos_data[i] = ubatch->pos[i];
+             seq_data[i] = ubatch->seq_id[i][0];
+         }
++        if (mctx->get_kv() != nullptr) {
++            mctx->get_kv()->paged_kv_note_inputs(*ubatch);
++        }
+         return;
+     }
+     mctx->set_input_k_idxs(self_k_idxs, ubatch);
+@@ -2857,6 +2860,21 @@
+             ith, nth, ud->scale, ud->max_bias, ud->logit_softcap, ud->causal);
+ }
+ 
++static void llama_paged_kv_store_cuda(ggml_tensor * dst, void * cuda_ctx, int ith, int nth, void * userdata) {
++    GGML_UNUSED(ith);
++    GGML_UNUSED(nth);
++    auto * ud = static_cast<llama_paged_kv_op_ud *>(userdata);
++    ud->kv->paged_kv_store_layer_cuda(cuda_ctx, ud->il, dst);
++}
++
++static void llama_paged_kv_attn_cuda(ggml_tensor * dst, void * cuda_ctx, int ith, int nth, void * userdata) {
++    GGML_UNUSED(ith);
++    GGML_UNUSED(nth);
++    auto * ud = static_cast<llama_paged_kv_op_ud *>(userdata);
++    ud->kv->paged_kv_attn_layer_cuda(cuda_ctx, ud->il, dst,
++            ud->scale, ud->max_bias, ud->logit_softcap, ud->causal);
++}
++
+ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+            ggml_context * ctx0,
+      const llama_ubatch & ubatch,
+@@ -2946,11 +2964,19 @@
+         auto & store_ud = inp->paged_store_ud[il];
+         store_ud.kv = kv;
+         store_ud.il = il;
+-        ggml_tensor * store_out = ggml_custom_4d(
+-                ctx0, GGML_TYPE_F32, 1, 1, 1, 1,
+-                store_args, 4, llama_paged_kv_store_custom, 1, &store_ud);
++        const bool paged_cuda = kv->is_paged_cuda();
++        ggml_tensor * store_out = nullptr;
++        if (paged_cuda) {
++            store_out = ggml_custom_4d_cuda(
++                    ctx0, GGML_TYPE_F32, 1, 1, 1, 1,
++                    store_args, 4, nullptr, llama_paged_kv_store_cuda, 1, &store_ud);
++        } else {
++            store_out = ggml_custom_4d(
++                    ctx0, GGML_TYPE_F32, 1, 1, 1, 1,
++                    store_args, 4, llama_paged_kv_store_custom, 1, &store_ud);
++            ggml_backend_sched_set_tensor_backend(sched, store_out, backend_cpu);
++        }
+         ggml_set_name(store_out, "paged_kv_store");
+-        ggml_backend_sched_set_tensor_backend(sched, store_out, backend_cpu);
+         ggml_build_forward_expand(gf, store_out);
+ 
+         ggml_tensor * attn_args[] = { q_cur, store_out, inp->self_paged_positions, inp->self_paged_seq_ids };
+@@ -2961,11 +2987,17 @@
+         attn_ud.max_bias = hparams.f_max_alibi_bias;
+         attn_ud.logit_softcap = hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f;
+         attn_ud.causal = cparams.causal_attn;
+-        cur = ggml_custom_4d(
+-                ctx0, GGML_TYPE_F32, n_embd_head_v * n_head, n_tokens, 1, 1,
+-                attn_args, 4, llama_paged_kv_attn_custom, GGML_N_TASKS_MAX, &attn_ud);
++        if (paged_cuda) {
++            cur = ggml_custom_4d_cuda(
++                    ctx0, GGML_TYPE_F32, n_embd_head_v * n_head, n_tokens, 1, 1,
++                    attn_args, 4, nullptr, llama_paged_kv_attn_cuda, GGML_N_TASKS_MAX, &attn_ud);
++        } else {
++            cur = ggml_custom_4d(
++                    ctx0, GGML_TYPE_F32, n_embd_head_v * n_head, n_tokens, 1, 1,
++                    attn_args, 4, llama_paged_kv_attn_custom, GGML_N_TASKS_MAX, &attn_ud);
++            ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
++        }
+         ggml_set_name(cur, "paged_kv_attn");
+-        ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
+         ggml_build_forward_expand(gf, cur);
+         cb(cur, "kqv_out", il);
+     } else {
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index fcae38c..7997dc8 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -4,6 +4,7 @@
+ #include "llama-io.h"
+ #include "llama-model.h"
+ #include "llama-context.h"
++#include "ggml-backend.h"
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -263,16 +264,48 @@
+         if (hparams.swa_type != LLAMA_SWA_TYPE_NONE || hparams.is_mla() || hparams.n_pos_per_embd() != 1 || hparams.ple_n_heads != 0) {
+             throw std::runtime_error("paged KV execution requires a standard single-attention cache without SWA/MLA/PLE/multi-position extensions");
+         }
++        bool all_cpu = true;
++        bool all_cuda = true;
+         for (int32_t il = 0; il < (int32_t) hparams.n_layer_all; ++il) {
+             const ggml_backend_dev_t dev = model.dev_layer(il);
+             if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+-                throw std::runtime_error("paged KV execution currently requires CPU layer placement");
++                all_cpu = false;
++            }
++            const char * name = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
++            const auto dtype = dev != nullptr ? ggml_backend_dev_type(dev) : GGML_BACKEND_DEVICE_TYPE_CPU;
++            const bool is_cuda = dev != nullptr && name != nullptr && std::strncmp(name, "CUDA", 4) == 0 &&
++                (dtype == GGML_BACKEND_DEVICE_TYPE_GPU || dtype == GGML_BACKEND_DEVICE_TYPE_IGPU);
++            if (!is_cuda) {
++                all_cuda = false;
+             }
+         }
+         {
+             const ggml_backend_dev_t dev = model.dev_output();
+             if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+-                throw std::runtime_error("paged KV execution currently requires CPU output placement");
++                all_cpu = false;
++            }
++            const char * name = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
++            const auto dtype = dev != nullptr ? ggml_backend_dev_type(dev) : GGML_BACKEND_DEVICE_TYPE_CPU;
++            const bool is_cuda = dev != nullptr && name != nullptr && std::strncmp(name, "CUDA", 4) == 0 &&
++                (dtype == GGML_BACKEND_DEVICE_TYPE_GPU || dtype == GGML_BACKEND_DEVICE_TYPE_IGPU);
++            if (!is_cuda) {
++                all_cuda = false;
++            }
++        }
++        if (!all_cpu && !all_cuda) {
++            throw std::runtime_error("paged KV execution currently requires all layers/output on CPU or all on CUDA");
++        }
++        paged_cuda = all_cuda;
++        if (paged_cuda) {
++            if (!offload) {
++                throw std::runtime_error("CUDA paged KV execution requires offload_kqv=true");
++            }
++            const ggml_backend_dev_t dev = model.dev_layer(0);
++            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++            paged_cuda_store_fn = (ggml_cuda_paged_kv_store_fn) ggml_backend_reg_get_proc_address(reg, "ggml_cuda_paged_kv_store");
++            paged_cuda_attn_fn  = (ggml_cuda_paged_kv_attn_fn)  ggml_backend_reg_get_proc_address(reg, "ggml_cuda_paged_kv_attn");
++            if (paged_cuda_store_fn == nullptr || paged_cuda_attn_fn == nullptr) {
++                throw std::runtime_error("CUDA paged KV execution requires native patch 0011 procs");
+             }
+         }
+         if (hparams.n_layer() != layers.size()) {
+@@ -2943,8 +2976,21 @@
+             if (src.k_bytes != paged_block_bytes_k || src.v_bytes != paged_block_bytes_v) {
+                 return LLAMA_PAGED_KV_INVALID_ARGUMENT;
+             }
+-            if (((uintptr_t) src.k % 4) != 0 || ((uintptr_t) src.v % 4) != 0) {
+-                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            if (paged_cuda) {
++                if ((src.reserved & LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE) == 0 ||
++                        (src.reserved & ~LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE) != 0) {
++                    return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++                }
++                if (((uintptr_t) src.k % 128) != 0 || ((uintptr_t) src.v % 128) != 0) {
++                    return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++                }
++            } else {
++                if (src.reserved != 0) {
++                    return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++                }
++                if (((uintptr_t) src.k % 4) != 0 || ((uintptr_t) src.v % 4) != 0) {
++                    return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++                }
+             }
+             if (paged_blocks.find(src.id) != paged_blocks.end() || seen.find(src.id) != seen.end()) {
+                 return LLAMA_PAGED_KV_INVALID_ARGUMENT;
+@@ -3101,6 +3147,7 @@
+     out->total_block_reads = paged_total_block_reads.load(std::memory_order_relaxed);
+     out->total_token_writes = paged_total_token_writes.load(std::memory_order_relaxed);
+     out->last_table_generation = paged_last_table_generation;
++    out->reserved = paged_metadata_transfer_bytes;
+     return LLAMA_PAGED_KV_OK;
+ }
+ 
+@@ -3173,7 +3220,9 @@
+     out->kind = llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_PAGED_KV;
+     out->bound = refs > 0 ? 1u : 0u;
+     out->immutable = block.immutable ? 1u : 0u;
+-    out->placement = llama_stream_placement::LLAMA_STREAM_PLACEMENT_EXTERNAL_HOST;
++    out->placement = paged_cuda
++            ? llama_stream_placement::LLAMA_STREAM_PLACEMENT_EXTERNAL_DEVICE
++            : llama_stream_placement::LLAMA_STREAM_PLACEMENT_EXTERNAL_HOST;
+     out->expert = -1;
+     out->layer = -1;
+     out->ref_count = refs;
+@@ -3611,6 +3660,210 @@
+     }
+ }
+ 
++bool llama_kv_cache::is_paged_cuda() const {
++    return paged && paged_cuda;
++}
++
++void llama_kv_cache::paged_kv_note_inputs(const llama_ubatch & ubatch) const {
++    if (!paged || ubatch.n_tokens == 0 || ubatch.pos == nullptr || ubatch.seq_id == nullptr) {
++        return;
++    }
++    paged_input_positions.resize(ubatch.n_tokens);
++    paged_input_seq_ids.resize(ubatch.n_tokens);
++    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
++        paged_input_positions[i] = ubatch.pos[i];
++        paged_input_seq_ids[i] = ubatch.seq_id[i][0];
++    }
++    if (paged_cuda) {
++        // positions + seq_ids graph-input metadata copied to the CUDA backend
++        paged_metadata_transfer_bytes += static_cast<uint64_t>(ubatch.n_tokens) * 2u * sizeof(int32_t);
++    }
++}
++
++void llama_kv_cache::paged_cuda_build_meta(int32_t il, paged_cuda_meta & meta) const {
++    meta.block_k_ptrs.clear();
++    meta.block_v_ptrs.clear();
++    meta.seq_block_offsets.clear();
++    meta.seq_block_table.clear();
++    meta.seq_pos_offsets.clear();
++    meta.seq_positions.clear();
++    meta.desc = {};
++
++    std::vector<uint64_t> block_ids;
++    block_ids.reserve(paged_blocks.size());
++    for (const auto & entry : paged_blocks) {
++        block_ids.push_back(entry.first);
++    }
++    std::sort(block_ids.begin(), block_ids.end());
++    std::unordered_map<uint64_t, uint32_t> id_to_index;
++    id_to_index.reserve(block_ids.size());
++    for (uint32_t index = 0; index < block_ids.size(); ++index) {
++        const auto * block = paged_find_block(block_ids[index]);
++        if (block == nullptr) {
++            continue;
++        }
++        id_to_index[block_ids[index]] = index;
++        meta.block_k_ptrs.push_back(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(block->k)));
++        meta.block_v_ptrs.push_back(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(block->v)));
++    }
++
++    const uint32_t n_seq = LLAMA_MAX_SEQ;
++    meta.seq_block_offsets.reserve(n_seq + 1);
++    meta.seq_pos_offsets.reserve(n_seq + 1);
++    for (uint32_t seq = 0; seq < n_seq; ++seq) {
++        meta.seq_block_offsets.push_back(static_cast<uint32_t>(meta.seq_block_table.size()));
++        meta.seq_pos_offsets.push_back(static_cast<uint32_t>(meta.seq_positions.size()));
++        const auto sit = paged_sequences.find(static_cast<llama_seq_id>(seq));
++        if (sit == paged_sequences.end()) {
++            continue;
++        }
++        for (uint64_t block_id : sit->second.block_ids) {
++            const auto bit = id_to_index.find(block_id);
++            if (bit == id_to_index.end()) {
++                continue;
++            }
++            meta.seq_block_table.push_back(bit->second);
++        }
++        if (seq < seq_to_stream.size()) {
++            const uint32_t stream = seq_to_stream[seq];
++            if (stream < v_cells.size()) {
++                const auto & cells = v_cells[stream];
++                for (uint32_t j = 0; j < cells.size(); ++j) {
++                    if (cells.is_empty(j) || !cells.seq_has(j, static_cast<llama_seq_id>(seq))) {
++                        continue;
++                    }
++                    const llama_pos pk = cells.pos_get(j);
++                    if (pk >= 0) {
++                        meta.seq_positions.push_back(static_cast<int32_t>(pk));
++                    }
++                }
++            }
++        }
++    }
++    meta.seq_block_offsets.push_back(static_cast<uint32_t>(meta.seq_block_table.size()));
++    meta.seq_pos_offsets.push_back(static_cast<uint32_t>(meta.seq_positions.size()));
++
++    meta.desc.n_layer = paged_n_layer;
++    meta.desc.layer = static_cast<uint32_t>(il);
++    meta.desc.block_tokens = paged_block_tokens;
++    meta.desc.n_head = paged_n_head;
++    meta.desc.n_head_kv = paged_n_head_kv;
++    meta.desc.head_dim_k = paged_head_dim_k;
++    meta.desc.head_dim_v = paged_head_dim_v;
++    meta.desc.type_k = static_cast<uint32_t>(paged_type_k);
++    meta.desc.type_v = static_cast<uint32_t>(paged_type_v);
++    meta.desc.row_bytes_k = static_cast<uint64_t>(paged_row_bytes_k);
++    meta.desc.row_bytes_v = static_cast<uint64_t>(paged_row_bytes_v);
++    meta.desc.layer_stride_k = static_cast<uint64_t>(paged_block_tokens) * paged_row_bytes_k;
++    meta.desc.layer_stride_v = static_cast<uint64_t>(paged_block_tokens) * paged_row_bytes_v;
++    meta.desc.n_blocks = static_cast<uint32_t>(block_ids.size());
++    meta.desc.n_seq = n_seq;
++    meta.desc.n_seq_blocks = static_cast<uint32_t>(meta.seq_block_table.size());
++    meta.desc.n_seq_positions = static_cast<uint32_t>(meta.seq_positions.size());
++    meta.desc.block_k_ptrs = meta.block_k_ptrs.data();
++    meta.desc.block_v_ptrs = meta.block_v_ptrs.data();
++    meta.desc.seq_block_offsets = meta.seq_block_offsets.data();
++    meta.desc.seq_block_table = meta.seq_block_table.data();
++    meta.desc.seq_pos_offsets = meta.seq_pos_offsets.data();
++    meta.desc.seq_positions = meta.seq_positions.data();
++}
++
++void llama_kv_cache::paged_kv_store_layer_cuda(void * cuda_ctx, int32_t il, ggml_tensor * dst) {
++    GGML_ASSERT(paged && paged_cuda && paged_configured);
++    GGML_ASSERT(cuda_ctx != nullptr && dst != nullptr);
++    GGML_ASSERT(paged_cuda_store_fn != nullptr);
++    const ggml_tensor * positions = dst->src[2];
++    const ggml_tensor * seq_ids   = dst->src[3];
++    GGML_ASSERT(positions != nullptr && seq_ids != nullptr);
++
++    paged_cuda_meta meta;
++    paged_cuda_build_meta(il, meta);
++    meta.desc.scale = 0.0f;
++    meta.desc.max_bias = 0.0f;
++    meta.desc.logit_softcap = 0.0f;
++    meta.desc.causal = 0;
++    paged_metadata_transfer_bytes += paged_cuda_store_fn(cuda_ctx, dst, &meta.desc);
++
++    const int64_t n_tokens = positions->ne[0];
++    if (static_cast<int64_t>(paged_input_positions.size()) != n_tokens ||
++            static_cast<int64_t>(paged_input_seq_ids.size()) != n_tokens) {
++        return;
++    }
++    for (int64_t t = 0; t < n_tokens; ++t) {
++        const llama_seq_id seq_id = paged_input_seq_ids[t];
++        const llama_pos pos = paged_input_positions[t];
++        auto sit = paged_sequences.find(seq_id);
++        if (sit == paged_sequences.end() || pos < 0) {
++            continue;
++        }
++        const uint64_t logical = static_cast<uint64_t>(pos) / paged_block_tokens;
++        if (logical >= sit->second.block_ids.size()) {
++            continue;
++        }
++        auto * block = const_cast<paged_block *>(paged_find_block(sit->second.block_ids[logical]));
++        if (block != nullptr) {
++            __atomic_fetch_add(&block->write_count, 1, __ATOMIC_RELAXED);
++        }
++    }
++    paged_total_token_writes.fetch_add(static_cast<uint64_t>(n_tokens), std::memory_order_relaxed);
++}
++
++void llama_kv_cache::paged_kv_attn_layer_cuda(void * cuda_ctx, int32_t il, ggml_tensor * dst,
++        float scale, float max_bias, float logit_softcap, bool causal) const {
++    GGML_ASSERT(paged && paged_cuda && paged_configured);
++    GGML_ASSERT(cuda_ctx != nullptr && dst != nullptr);
++    GGML_ASSERT(paged_cuda_attn_fn != nullptr);
++    GGML_ASSERT(max_bias == 0.0f);
++    const ggml_tensor * positions = dst->src[2];
++    const ggml_tensor * seq_ids   = dst->src[3];
++    GGML_ASSERT(positions != nullptr && seq_ids != nullptr);
++
++    paged_cuda_meta meta;
++    paged_cuda_build_meta(il, meta);
++    meta.desc.scale = scale;
++    meta.desc.max_bias = max_bias;
++    meta.desc.logit_softcap = logit_softcap;
++    meta.desc.causal = causal ? 1u : 0u;
++    paged_metadata_transfer_bytes += paged_cuda_attn_fn(cuda_ctx, dst, &meta.desc);
++
++    const int64_t n_tokens = positions->ne[0];
++    if (static_cast<int64_t>(paged_input_positions.size()) != n_tokens ||
++            static_cast<int64_t>(paged_input_seq_ids.size()) != n_tokens) {
++        return;
++    }
++    uint64_t total_reads = 0;
++    for (int64_t t = 0; t < n_tokens; ++t) {
++        const llama_seq_id seq_id = paged_input_seq_ids[t];
++        const llama_pos pos = paged_input_positions[t];
++        auto sit = paged_sequences.find(seq_id);
++        if (sit == paged_sequences.end() || pos < 0 || seq_id < 0 || seq_id >= static_cast<llama_seq_id>(seq_to_stream.size())) {
++            continue;
++        }
++        const auto & cells = v_cells[seq_to_stream[seq_id]];
++        for (uint32_t j = 0; j < cells.size(); ++j) {
++            if (cells.is_empty(j) || !cells.seq_has(j, seq_id)) {
++                continue;
++            }
++            const llama_pos pk = cells.pos_get(j);
++            if (pk < 0 || (causal && pk > pos)) {
++                continue;
++            }
++            const uint64_t logical = static_cast<uint64_t>(pk) / paged_block_tokens;
++            if (logical >= sit->second.block_ids.size()) {
++                continue;
++            }
++            auto * block = const_cast<paged_block *>(paged_find_block(sit->second.block_ids[logical]));
++            if (block != nullptr) {
++                __atomic_fetch_add(&block->read_count, paged_n_head, __ATOMIC_RELAXED);
++                total_reads += paged_n_head;
++            }
++        }
++    }
++    if (total_reads > 0) {
++        paged_total_block_reads.fetch_add(total_reads, std::memory_order_relaxed);
++    }
++}
++
+ bool llama_kv_cache_context::is_paged() const {
+     return kv != nullptr && kv->is_paged();
+ }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index dd4f46e..be69e36 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -4,6 +4,7 @@
+ #include "llama-graph.h"
+ #include "llama-kv-cells.h"
+ #include "llama-memory.h"
++#include "ggml-cuda.h"
+ 
+ #include <unordered_map>
+ #include <vector>
+@@ -161,6 +162,7 @@
+     int32_t streaming_kv_block_info(uint32_t index, llama_stream_resource_info * out) const override;
+ 
+     bool is_paged() const;
++    bool is_paged_cuda() const;
+ 
+     // native paged attention kernel entry points (called by the graph custom ops)
+     void paged_kv_store_layer(int32_t il,
+@@ -176,6 +178,13 @@
+             int ith, int nth,
+             float scale, float max_bias, float logit_softcap, bool causal) const;
+ 
++    // R12.4 CUDA external paged KV kernel entry points (called by CUDA graph
++    // custom ops; `dst` carries k/v/q/positions/seq_ids in its src[] slots).
++    void paged_kv_note_inputs(const llama_ubatch & ubatch) const;
++    void paged_kv_store_layer_cuda(void * cuda_ctx, int32_t il, ggml_tensor * dst);
++    void paged_kv_attn_layer_cuda(void * cuda_ctx, int32_t il, ggml_tensor * dst,
++            float scale, float max_bias, float logit_softcap, bool causal) const;
++
+     // state write/load
+ 
+     void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
+@@ -345,6 +354,7 @@
+ 
+     // R11.7 external paged KV execution state
+     bool paged = false;
++    bool paged_cuda = false;
+     bool paged_configured = false;
+     uint32_t paged_block_tokens = 0;
+     uint32_t paged_n_layer = 0;
+@@ -381,6 +391,24 @@
+     mutable std::atomic<uint64_t> paged_total_block_reads{0};
+     mutable std::atomic<uint64_t> paged_total_token_writes{0};
+ 
++    // R12.4 CUDA paged-KV metadata/proc state
++    ggml_cuda_paged_kv_store_fn paged_cuda_store_fn = nullptr;
++    ggml_cuda_paged_kv_attn_fn  paged_cuda_attn_fn  = nullptr;
++    mutable std::vector<int32_t> paged_input_positions;
++    mutable std::vector<int32_t> paged_input_seq_ids;
++    mutable uint64_t paged_metadata_transfer_bytes = 0;
++
++    struct paged_cuda_meta {
++        ggml_cuda_paged_kv_desc desc{};
++        std::vector<uint64_t> block_k_ptrs;
++        std::vector<uint64_t> block_v_ptrs;
++        std::vector<uint32_t> seq_block_offsets;
++        std::vector<uint32_t> seq_block_table;
++        std::vector<uint32_t> seq_pos_offsets;
++        std::vector<int32_t>  seq_positions;
++    };
++    void paged_cuda_build_meta(int32_t il, paged_cuda_meta & meta) const;
++
+     bool paged_validate_ubatch(const llama_ubatch & ubatch) const;
+     void paged_clear_sequences();
+     void paged_remove_sequence_refs(llama_seq_id seq_id);

@@ -1018,6 +1018,59 @@ impl NativeStreamingRegistry {
         Ok(())
     }
 
+    /// Add native paged-KV I/O counts. `reads` increments both `read_count`
+    /// and the aggregate consumption count; `writes` increments `write_count`.
+    pub(crate) fn record_io(
+        &self,
+        resource_id: u64,
+        generation: u64,
+        reads: u64,
+        writes: u64,
+    ) -> Result<(), StreamingError> {
+        if reads == 0 && writes == 0 {
+            return Ok(());
+        }
+        let inner = self.inner.borrow();
+        let core = Self::find_locked(&inner, resource_id, generation)?;
+        {
+            let mut state = core.state.borrow_mut();
+            state.consume_count += reads;
+            state.read_count += reads;
+            state.write_count += writes;
+        }
+        self.metrics.borrow_mut().total_consumptions += reads;
+        Ok(())
+    }
+
+    /// Synchronize cumulative native paged-KV block counters (monotonic) into
+    /// the shared observation state.
+    pub(crate) fn sync_io_counts(
+        &self,
+        resource_id: u64,
+        generation: u64,
+        read_count: u64,
+        write_count: u64,
+    ) -> Result<(), StreamingError> {
+        let inner = self.inner.borrow();
+        let core = Self::find_locked(&inner, resource_id, generation)?;
+        let mut delta_reads = 0u64;
+        {
+            let mut state = core.state.borrow_mut();
+            if read_count > state.read_count {
+                delta_reads = read_count - state.read_count;
+                state.read_count = read_count;
+                state.consume_count = read_count;
+            }
+            if write_count > state.write_count {
+                state.write_count = write_count;
+            }
+        }
+        if delta_reads > 0 {
+            self.metrics.borrow_mut().total_consumptions += delta_reads;
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_consumption(
         &self,
         resource_id: u64,

@@ -50,7 +50,7 @@ fn model_kv_head_count(context: &Context) -> Result<u32, PagedKvError> {
     })
 }
 
-fn model_head_count(context: &Context) -> Result<u32, PagedKvError> {
+pub(crate) fn model_head_count(context: &Context) -> Result<u32, PagedKvError> {
     // SAFETY: model_raw is live for the context; pure getter.
     let value = unsafe { forge_sys::llama_model_n_head(context.model_raw) };
     u32::try_from(value)

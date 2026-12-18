@@ -90,6 +90,11 @@ pub use gpu::backend::{
 pub use gpu::expert::{
     GpuExpertBufferDescriptor, GpuExpertStreaming, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
 };
+pub use gpu::paged_kv::{
+    GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvLayout,
+    GpuPagedKvLayoutDerived, GpuPagedKvOpObservation, GpuPagedKvSequenceObservation,
+    GpuPagedKvState, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
+};
 pub use gpu::streaming::{GpuDenseBufferDescriptor, GpuDenseStreaming};
 pub use gpu::{
     GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,

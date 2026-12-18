@@ -132,6 +132,26 @@
         "src/llama-model.cpp"
       ],
       "summary": "R12.3 external CUDA expert streaming: non-owning expert-pointer-table CUDA buffer (`ggml_backend_cuda_buffer_from_expert_ptrs`, `ggml_backend_cuda_buffer_get_expert_ptr`), MUL_MAT_ID fallback consumption of external/`expert_data` device pointers with binding/consume observation, CUDA graph/fusion bypass, and llama-model external-device expert resource placement."
+    },
+    {
+      "order": 11,
+      "path": "patches/0011-cuda-native-paged-kv-attention.patch",
+      "sha256": "3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/include/ggml.h",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cpu/ops.cpp",
+        "ggml/src/ggml-cuda/common.cuh",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "ggml/src/ggml-impl.h",
+        "ggml/src/ggml.c",
+        "include/llama.h",
+        "src/llama-graph.cpp",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h"
+      ],
+      "summary": "R12.4 CUDA native paged KV and attention: optional CUDA custom-op callback in ggml custom ops, external-device paged KV descriptors/procs (ggml_cuda_paged_kv_store/attn, ggml_backend_cuda_paged_kv_store/attn), metadata-only CUDA store/attention kernels reading/writing caller-owned device pages, llama paged_cuda KV cache mode and graph emission, and EXTERNAL_DEVICE block placement flag."
     }
   ],
   "applied_state": {
@@ -144,8 +164,11 @@
       "ggml/src/ggml-cpu/ggml-cpu.c",
       "ggml/src/ggml-cpu/ggml-cpu.cpp",
       "ggml/src/ggml-cpu/iqp.cpp",
+      "ggml/src/ggml-cpu/ops.cpp",
       "ggml/src/ggml-cpu/repack.cpp",
+      "ggml/src/ggml-cuda/common.cuh",
       "ggml/src/ggml-cuda/ggml-cuda.cu",
+      "ggml/src/ggml-impl.h",
       "ggml/src/ggml.c",
       "include/llama.h",
       "src/llama-context.cpp",
@@ -165,24 +188,27 @@
     ],
     "files_sha256": {
       "ggml/include/ggml-cpu.h": "0c51b7a78469d84c93b2a685d1a101ae77f142cabc997a8bb5e6acd9d9c559a5",
-      "ggml/include/ggml-cuda.h": "739c528d9c5b125d360e499f804d36655aa1e2cb9ac460d7853a155d30070879",
-      "ggml/include/ggml.h": "a2d3aaa5bebfa82c25813b0e8c617e61be0cefc61020e27f9d4efc8cbe533b51",
+      "ggml/include/ggml-cuda.h": "7e489a9831d4d5b2b35c2902a00c467f89ea79b77086234b631d19937c16a7af",
+      "ggml/include/ggml.h": "428132e794d2ac048860d8b5d3914d4c3d6b314d951e33a63aa77efb4c452c7a",
       "ggml/src/ggml-backend-meta.cpp": "04227b1e207271996344ee768427cb05f8b8b53755ce84af74b708f599ea2725",
       "ggml/src/ggml-backend.cpp": "016fde8311c22103f11dad9d04ccbd3305573dd31f552a7bde961aeddfb21bc3",
       "ggml/src/ggml-cpu/ggml-cpu.c": "1b26530a2bce1ebd1c0e37850df54fb53b1af0f2d02bef90b94d4787fb374eb6",
-      "ggml/src/ggml-cpu/ggml-cpu.cpp": "3cdd66b376df4716cfd4dfc682cca71e7897f1d8ea4588399d24d16aa5f0e92a",
+      "ggml/src/ggml-cpu/ggml-cpu.cpp": "5e0f32696d63488d4902e98b79d9aca1c6cefce641bae227441e50dd61cd2a2c",
       "ggml/src/ggml-cpu/iqp.cpp": "6cd91a64d51c847ec02cbc167c178439c3ec3b708dd8e4ecc2398396753301ee",
+      "ggml/src/ggml-cpu/ops.cpp": "7a6c3a1b0d8a455f18f0470d8ea8c62126ecebf279953d4693feb9b6634dfc7e",
       "ggml/src/ggml-cpu/repack.cpp": "d40d26b97e2b5035eb706b6610d787fbf0e855517979a177649c91bd9a9c51c0",
-      "ggml/src/ggml-cuda/ggml-cuda.cu": "c723ee13cb61a70418defc32cc5e974e45ada2441cea530b2a40ef9a6612e06f",
-      "ggml/src/ggml.c": "3174a85ecf896e6d400c3320bb3857662c9ac1e8930fecf3827bd789f854b74c",
-      "include/llama.h": "ac83293f2d16614e5ff02c503bfc5d223c14c41378f51808001dbeccf30fcfa9",
+      "ggml/src/ggml-cuda/common.cuh": "a06310db3ff03438b016929312a3d82b9bc62a4283f3ccd87029da203c2a9da3",
+      "ggml/src/ggml-cuda/ggml-cuda.cu": "f2dc5bf34de4e29ab663cf3cae1b2fef2d963142e46c3479c7adbaf3b52bf71b",
+      "ggml/src/ggml-impl.h": "5e5c93f751580d3a3c6120834d21c9912438596a1a612f1068dd10496162209a",
+      "ggml/src/ggml.c": "3ed824e67d3536521e84bd874e10affec99a0b6e57bc4f8a1068e9f546d91ce4",
+      "include/llama.h": "d0c45ab843acb4a8dacb42c1982e37698af290116534d05eda39494b25bc5cd2",
       "src/llama-context.cpp": "eb0a2cde317f02f8777cbbe0c01266e23f066a1e41c95722b0870b3b13ece3c9",
       "src/llama-context.h": "5287fd455db7f9f93fd1b8c65ad65576cbe15f1ccef7b41fc85d256be2760866",
       "src/llama-cparams.h": "1e88fe1221c0303596e3dd1598edaacf1469f9ad98cdee809e2e9c2fcea122e6",
-      "src/llama-graph.cpp": "986136f7543e53afc052ccc39000fed017365ef1fb1240bcb37e673eb8887a79",
+      "src/llama-graph.cpp": "498702d0c1e367be6ccbbc4022160edb172c0f6df566ee2fc910c2e16b2bae9c",
       "src/llama-graph.h": "9506ab960b4f9cef5a30dc4b392827b57271c98831700c7f7a2cac4c25078688",
-      "src/llama-kv-cache.cpp": "206f3e5208265943daf58770df2c83b9a554ddfa7cfaebe9f19ba49421099970",
-      "src/llama-kv-cache.h": "73515287eb143f019cd6831fa33cc0196d5c6aa547913700c9e4718328c318f0",
+      "src/llama-kv-cache.cpp": "894d64485f1436d8b25f65ab8a71aafa98dbf01f713645a9b4343ff88ae1bda7",
+      "src/llama-kv-cache.h": "98f59991476509cdf53f797c37d14048c927de9079849ed3e0caf853dd0fdb67",
       "src/llama-memory.h": "f54e2291235196de573d2ebdc44e36e112fead1432bfad5c98f381d37d1ff0bf",
       "src/llama-mmap.cpp": "32efffbead71ec7f5cd7675ab197ae39430b3b6c9a3aa2b1af60845ebf76c0dc",
       "src/llama-mmap.h": "1a0edd7ab5fc2943df78a349c06db0c45d71bb2866c409c781dc21186a33ecce",
@@ -191,6 +217,6 @@
       "src/llama-model.h": "7e0a8ded4198b582bf9a574c46043920494bf7a960e2549f61f26d6c5dab584e",
       "src/llama.cpp": "7c4c9dbf1d3b4258155e91467cca546319bc6464ee1e9f5c481e4887329f7bf7"
     },
-    "note": "Hashes are for the pinned upstream checkout with every series patch applied in order."
+    "note": "Applied native tree must match every listed file hash; verified by scripts/native_patches.py."
   }
 }

@@ -588,6 +588,10 @@ pub struct llama_paged_kv_block {
     pub reserved: u32,
 }
 
+/// `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE` (`llama.h`): K/V pointers are
+/// external CUDA device pointers on a CUDA-offloaded model.
+pub const PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE: u32 = 1 << 0;
+
 /// `struct llama_paged_kv_state` (`llama.h`): paged-KV context facts.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]

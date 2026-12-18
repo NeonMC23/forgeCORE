@@ -46,6 +46,7 @@ use std::rc::Rc;
 mod dispatch;
 mod expert;
 mod gpu_expert;
+mod gpu_paged_kv;
 mod paged_kv;
 mod staging;
 mod streaming;
@@ -416,6 +417,7 @@ pub struct Context {
     paged_kv_enabled: bool,
     paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
     gpu_expert_streaming: Option<Box<crate::gpu::expert::ContextGpuExpertStreaming>>,
+    gpu_paged_kv: Option<Box<gpu_paged_kv::ContextGpuPagedKv>>,
 }
 
 impl Drop for Context {
@@ -442,6 +444,12 @@ impl Drop for Context {
         }
         if let Some(mut state) = self.gpu_expert_streaming.take() {
             state.cleanup(self.raw);
+        }
+        if self.gpu_paged_kv.is_some() {
+            // SAFETY: raw is live until llama_free below; drain native work
+            // before dropping external block payloads/retentions.
+            unsafe { forge_sys::llama_synchronize(self.raw) };
+            self.gpu_paged_kv = None;
         }
         // SAFETY: raw came from a successful init, is freed exactly once;
         // the shared model outlives us via the Rc below (Drop runs before
@@ -618,6 +626,7 @@ impl Context {
                 paged_kv_enabled: options.paged_kv,
                 paged_kv_state: None,
                 gpu_expert_streaming: None,
+                gpu_paged_kv: None,
             })
         }
     }

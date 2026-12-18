@@ -1,0 +1,1740 @@
+//! R12.4 external CUDA paged KV and native attention.
+//!
+//! `GpuPagedKv` extends the shared `native_streaming` resource substrate to
+//! externally managed CUDA K/V blocks. Blocks are split into K and V device
+//! allocations in the canonical `[layer][slot_in_block][kv_head][head_dim]`
+//! layout. Sequence block tables map logical positions to physical blocks, and
+//! native CUDA kernels consume the exact external device pointers directly:
+//! `store_layer` writes newly produced K/V values into external pages and
+//! `attn_layer` performs paged attention over those pages without reconstructing
+//! a contiguous backend-owned cache. Metadata/page-table bytes are uploaded
+//! separately and counted; K/V payload copy bytes remain zero.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::ffi::{c_void, CString};
+use std::os::raw::c_int;
+use std::sync::Arc;
+
+use crate::batch::SeqId;
+use crate::dtype::DType;
+use crate::gpu::backend::{
+    GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState, GpuGgmlResourceContract, GpuGgmlSession,
+    GpuGgmlSynchronization,
+};
+use crate::gpu::{
+    GpuBuffer, GpuDeviceId, GpuError, GpuMemoryOwnership, GpuMemoryPlacement, GpuRuntime,
+    RuntimeStreamingKeepalive,
+};
+use crate::native_streaming::{
+    NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
+    NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
+    NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseOutcome,
+    NativeStreamingResourceDescriptor, NativeStreamingResourceRef, NativeStreamingRetention,
+    NativeStreamingState,
+};
+use crate::streaming::{StreamingError, StreamingResourceKind};
+use crate::tensor::Tensor;
+
+/// Version of the R12.4 CUDA external paged-KV streaming contract.
+pub const CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION: u32 = 1;
+
+const PROC_STORE: &str = "ggml_backend_cuda_paged_kv_store";
+const PROC_ATTN: &str = "ggml_backend_cuda_paged_kv_attn";
+const GGML_CUDA_BUFFER_ALIGNMENT: u64 = 128;
+const MAX_PAGED_HEAD_DIM: u32 = 256;
+const MAX_PAGED_SEQUENCES: u32 = 256;
+
+type PagedKvStoreProc = unsafe extern "C" fn(
+    *mut forge_sys::ggml_backend,
+    *const forge_sys::ggml_tensor,
+    *const forge_sys::ggml_tensor,
+    *const forge_sys::ggml_tensor,
+    *const forge_sys::ggml_tensor,
+    *mut forge_sys::ggml_tensor,
+    *const CudaPagedKvDesc,
+) -> u64;
+type PagedKvAttnProc = unsafe extern "C" fn(
+    *mut forge_sys::ggml_backend,
+    *const forge_sys::ggml_tensor,
+    *const forge_sys::ggml_tensor,
+    *const forge_sys::ggml_tensor,
+    *mut forge_sys::ggml_tensor,
+    *const CudaPagedKvDesc,
+) -> u64;
+
+/// Host-side mirror of `struct ggml_cuda_paged_kv_desc` from `ggml-cuda.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CudaPagedKvDesc {
+    pub n_layer: u32,
+    pub layer: u32,
+    pub block_tokens: u32,
+    pub n_head: u32,
+    pub n_head_kv: u32,
+    pub head_dim_k: u32,
+    pub head_dim_v: u32,
+    pub type_k: u32,
+    pub type_v: u32,
+    pub row_bytes_k: u64,
+    pub row_bytes_v: u64,
+    pub layer_stride_k: u64,
+    pub layer_stride_v: u64,
+    pub n_blocks: u32,
+    pub n_seq: u32,
+    pub n_seq_blocks: u32,
+    pub n_seq_positions: u32,
+    pub block_k_ptrs: *const u64,
+    pub block_v_ptrs: *const u64,
+    pub seq_block_offsets: *const u32,
+    pub seq_block_table: *const u32,
+    pub seq_pos_offsets: *const u32,
+    pub seq_positions: *const i32,
+    pub scale: f32,
+    pub max_bias: f32,
+    pub logit_softcap: f32,
+    pub causal: u32,
+    pub reserved: u32,
+}
+
+/// Geometry/format of an external paged KV block set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuPagedKvLayout {
+    pub n_layer: u32,
+    pub n_head: u32,
+    pub n_head_kv: u32,
+    pub head_dim_k: u32,
+    pub head_dim_v: u32,
+    pub block_tokens: u32,
+    pub dtype_k: DType,
+    pub dtype_v: DType,
+}
+
+fn dtype_bytes(dtype: DType) -> Option<u64> {
+    match dtype {
+        DType::F32 => Some(4),
+        DType::F16 | DType::BF16 => Some(2),
+        _ => None,
+    }
+}
+
+impl GpuPagedKvLayout {
+    /// Validate the layout and return derived row/block byte sizes.
+    pub fn validate(&self) -> Result<GpuPagedKvLayoutDerived, GpuError> {
+        if self.n_layer == 0 || self.n_head == 0 || self.n_head_kv == 0 {
+            return Err(GpuError::InvalidArgument(
+                "paged KV n_layer/n_head/n_head_kv must be nonzero".to_string(),
+            ));
+        }
+        if !self.n_head.is_multiple_of(self.n_head_kv) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV n_head {} must be divisible by n_head_kv {}",
+                self.n_head, self.n_head_kv
+            )));
+        }
+        if self.head_dim_k == 0
+            || self.head_dim_v == 0
+            || self.head_dim_k > MAX_PAGED_HEAD_DIM
+            || self.head_dim_v > MAX_PAGED_HEAD_DIM
+        {
+            return Err(GpuError::Unsupported(format!(
+                "paged KV head dims {}x{} must be in 1..={MAX_PAGED_HEAD_DIM}",
+                self.head_dim_k, self.head_dim_v
+            )));
+        }
+        if self.block_tokens == 0 {
+            return Err(GpuError::InvalidArgument(
+                "paged KV block_tokens must be nonzero".to_string(),
+            ));
+        }
+        let elem_k = dtype_bytes(self.dtype_k).ok_or_else(|| {
+            GpuError::Unsupported(format!(
+                "paged KV K dtype {} is unsupported (F32/F16/BF16 only)",
+                self.dtype_k.name()
+            ))
+        })?;
+        let elem_v = dtype_bytes(self.dtype_v).ok_or_else(|| {
+            GpuError::Unsupported(format!(
+                "paged KV V dtype {} is unsupported (F32/F16/BF16 only)",
+                self.dtype_v.name()
+            ))
+        })?;
+        let row_bytes_k = (self.n_head_kv as u64)
+            .checked_mul(self.head_dim_k as u64)
+            .and_then(|value| value.checked_mul(elem_k))
+            .ok_or_else(|| GpuError::InvalidArgument("paged KV K row overflow".to_string()))?;
+        let row_bytes_v = (self.n_head_kv as u64)
+            .checked_mul(self.head_dim_v as u64)
+            .and_then(|value| value.checked_mul(elem_v))
+            .ok_or_else(|| GpuError::InvalidArgument("paged KV V row overflow".to_string()))?;
+        let layer_stride_k = row_bytes_k
+            .checked_mul(self.block_tokens as u64)
+            .ok_or_else(|| GpuError::InvalidArgument("paged KV K layer overflow".to_string()))?;
+        let layer_stride_v = row_bytes_v
+            .checked_mul(self.block_tokens as u64)
+            .ok_or_else(|| GpuError::InvalidArgument("paged KV V layer overflow".to_string()))?;
+        let block_bytes_k = layer_stride_k
+            .checked_mul(self.n_layer as u64)
+            .ok_or_else(|| GpuError::InvalidArgument("paged KV K block overflow".to_string()))?;
+        let block_bytes_v = layer_stride_v
+            .checked_mul(self.n_layer as u64)
+            .ok_or_else(|| GpuError::InvalidArgument("paged KV V block overflow".to_string()))?;
+        Ok(GpuPagedKvLayoutDerived {
+            row_bytes_k,
+            row_bytes_v,
+            layer_stride_k,
+            layer_stride_v,
+            block_bytes_k,
+            block_bytes_v,
+        })
+    }
+}
+
+/// Derived byte geometry for a validated [`GpuPagedKvLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuPagedKvLayoutDerived {
+    pub row_bytes_k: u64,
+    pub row_bytes_v: u64,
+    pub layer_stride_k: u64,
+    pub layer_stride_v: u64,
+    pub block_bytes_k: u64,
+    pub block_bytes_v: u64,
+}
+
+/// Descriptor for one externally managed CUDA paged-KV block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuPagedKvBlockDescriptor {
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub block_id: u64,
+    pub block_generation: u64,
+    pub immutable: bool,
+    pub k_byte_offset: u64,
+    pub v_byte_offset: u64,
+}
+
+impl GpuPagedKvBlockDescriptor {
+    pub fn new(
+        resource_id: u64,
+        resource_generation: u64,
+        block_id: u64,
+        block_generation: u64,
+        immutable: bool,
+    ) -> Self {
+        Self {
+            resource_id,
+            resource_generation,
+            block_id,
+            block_generation,
+            immutable,
+            k_byte_offset: 0,
+            v_byte_offset: 0,
+        }
+    }
+}
+
+/// Observation for one registered paged-KV block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuPagedKvBlockObservation {
+    pub observation: NativeStreamingObservation,
+    pub block_id: u64,
+    pub block_generation: u64,
+    pub k_bytes: u64,
+    pub v_bytes: u64,
+    pub sequence_refs: u32,
+    pub mapped_logical_blocks: u32,
+    pub device_pointer_verified: bool,
+}
+
+/// Observation for one sequence block table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuPagedKvSequenceObservation {
+    pub sequence: SeqId,
+    pub generation: u64,
+    pub committed_tokens: u32,
+    pub capacity_tokens: u32,
+    pub n_blocks: u32,
+    pub block_ids: Vec<u64>,
+}
+
+/// Aggregate paged-KV session state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuPagedKvState {
+    pub contract_version: u32,
+    pub layout: GpuPagedKvLayout,
+    pub registered_blocks: u32,
+    pub mapped_blocks: u32,
+    pub active_sequences: u32,
+    pub metadata_transfer_bytes: u64,
+    pub native_attention_paged: bool,
+    pub total_block_reads: u64,
+    pub total_token_writes: u64,
+    pub last_table_generation: u64,
+    pub registry: NativeStreamingState,
+}
+
+/// Result of one native paged store/attention operation submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuPagedKvOpObservation {
+    pub layer: u32,
+    pub n_tokens: u32,
+    pub metadata_transfer_bytes: u64,
+    pub k_payload_copy_bytes: u64,
+    pub v_payload_copy_bytes: u64,
+    pub synchronized: bool,
+}
+
+struct PagedKvBlockPayload {
+    _k_buffer: GpuBuffer,
+    _v_buffer: GpuBuffer,
+    _keepalive: RuntimeStreamingKeepalive,
+}
+
+pub(crate) struct PreparedPagedKvBlock {
+    pub k_ptr: u64,
+    pub v_ptr: u64,
+    pub k_bytes: u64,
+    pub v_bytes: u64,
+    pub ownership: NativeStreamingOwnership,
+    pub device: GpuDeviceId,
+    pub native_device_index: u32,
+    pub alignment: u64,
+    pub keepalive: RuntimeStreamingKeepalive,
+}
+
+pub(crate) fn prepare_paged_kv_block(
+    k_buffer: &GpuBuffer,
+    v_buffer: &GpuBuffer,
+    layout: &GpuPagedKvLayout,
+    descriptor: &GpuPagedKvBlockDescriptor,
+) -> Result<PreparedPagedKvBlock, GpuError> {
+    if descriptor.resource_id == 0
+        || descriptor.resource_generation == 0
+        || descriptor.block_id == 0
+        || descriptor.block_generation == 0
+    {
+        return Err(GpuError::InvalidArgument(
+            "paged KV resource id/generation and block id/generation must be nonzero".to_string(),
+        ));
+    }
+    let derived = layout.validate()?;
+    if !Arc::ptr_eq(&k_buffer.runtime_owner(), &v_buffer.runtime_owner()) {
+        return Err(GpuError::InvalidArgument(
+            "paged KV K and V buffers belong to different R12.0 runtimes".to_string(),
+        ));
+    }
+    let k_info = k_buffer.info()?;
+    let v_info = v_buffer.info()?;
+    if k_info.placement != GpuMemoryPlacement::DeviceLocal
+        || v_info.placement != GpuMemoryPlacement::DeviceLocal
+    {
+        return Err(GpuError::Unsupported(
+            "paged KV blocks require CUDA device-local K and V buffers".to_string(),
+        ));
+    }
+    if k_info.device != v_info.device {
+        return Err(GpuError::InvalidArgument(
+            "paged KV K and V buffers must be on the same device".to_string(),
+        ));
+    }
+    let k_end = descriptor
+        .k_byte_offset
+        .checked_add(derived.block_bytes_k)
+        .ok_or_else(|| GpuError::InvalidArgument("paged KV K byte range overflow".to_string()))?;
+    let v_end = descriptor
+        .v_byte_offset
+        .checked_add(derived.block_bytes_v)
+        .ok_or_else(|| GpuError::InvalidArgument("paged KV V byte range overflow".to_string()))?;
+    if k_end > k_info.byte_length {
+        return Err(GpuError::SizeMismatch(format!(
+            "paged KV K buffer has {} bytes but descriptor needs {}..{}",
+            k_info.byte_length, descriptor.k_byte_offset, k_end
+        )));
+    }
+    if v_end > v_info.byte_length {
+        return Err(GpuError::SizeMismatch(format!(
+            "paged KV V buffer has {} bytes but descriptor needs {}..{}",
+            v_info.byte_length, descriptor.v_byte_offset, v_end
+        )));
+    }
+    let (k_base, k_native_len, k_native_device) = k_buffer.native_device_pointer()?;
+    let (v_base, v_native_len, v_native_device) = v_buffer.native_device_pointer()?;
+    if k_native_len < k_end || v_native_len < v_end {
+        return Err(GpuError::SizeMismatch(
+            "paged KV native device pointer length is smaller than required block range"
+                .to_string(),
+        ));
+    }
+    if k_native_device != v_native_device || k_native_device != k_info.device.index() {
+        return Err(GpuError::InvalidArgument(
+            "paged KV native device index does not match buffer device".to_string(),
+        ));
+    }
+    let k_ptr = k_base as usize as u64 + descriptor.k_byte_offset;
+    let v_ptr = v_base as usize as u64 + descriptor.v_byte_offset;
+    if !k_ptr.is_multiple_of(GGML_CUDA_BUFFER_ALIGNMENT)
+        || !v_ptr.is_multiple_of(GGML_CUDA_BUFFER_ALIGNMENT)
+    {
+        return Err(GpuError::Misaligned(format!(
+            "paged KV external pointers must be {GGML_CUDA_BUFFER_ALIGNMENT}-byte aligned"
+        )));
+    }
+    let ownership = match k_info.ownership {
+        GpuMemoryOwnership::Owned => NativeStreamingOwnership::RuntimeOwned,
+        GpuMemoryOwnership::ExternalRegistered => NativeStreamingOwnership::Registered,
+    };
+    let keepalive = k_buffer.runtime_streaming_keepalive()?;
+    Ok(PreparedPagedKvBlock {
+        k_ptr,
+        v_ptr,
+        k_bytes: derived.block_bytes_k,
+        v_bytes: derived.block_bytes_v,
+        ownership,
+        device: k_info.device,
+        native_device_index: k_native_device,
+        alignment: k_info
+            .alignment
+            .max(v_info.alignment)
+            .max(GGML_CUDA_BUFFER_ALIGNMENT),
+        keepalive,
+    })
+}
+
+fn shape_matches(got: &[usize], expected: [usize; 3]) -> bool {
+    if got.len() > 3 {
+        return false;
+    }
+    for (index, &value) in got.iter().enumerate() {
+        if value != expected[index] {
+            return false;
+        }
+    }
+    expected[got.len()..].iter().all(|&value| value == 1)
+}
+
+fn map_streaming_error(error: StreamingError) -> GpuError {
+    match error {
+        StreamingError::InvalidArgument(message) => GpuError::InvalidArgument(message),
+        StreamingError::Unsupported(message) => GpuError::Unsupported(message),
+        StreamingError::Busy => GpuError::Busy("paged KV resource is busy".to_string()),
+        StreamingError::StaleGeneration => {
+            GpuError::StaleGeneration("paged KV resource generation is stale".to_string())
+        }
+        StreamingError::Duplicate(message) => GpuError::InvalidArgument(message),
+        StreamingError::NotFound(message) => GpuError::NotFound(message),
+        StreamingError::SizeMismatch(message) => GpuError::SizeMismatch(message),
+        StreamingError::UnsupportedLayout(message) => {
+            GpuError::Unsupported(format!("unsupported paged KV layout: {message}"))
+        }
+        StreamingError::Allocation(message) => GpuError::OutOfMemory(message),
+        StreamingError::NotBound(message) => {
+            GpuError::InvalidState(format!("paged KV resource is not bound: {message}"))
+        }
+        StreamingError::Conflict(message) => GpuError::Busy(message),
+        StreamingError::Native { operation, status } => {
+            GpuError::Internal(format!("{operation} failed with native status {status}"))
+        }
+    }
+}
+
+pub(crate) struct PagedKvBlockMeta {
+    pub block_id: u64,
+    pub block_generation: u64,
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub k_ptr: u64,
+    pub v_ptr: u64,
+    pub k_bytes: u64,
+    pub v_bytes: u64,
+    pub immutable: bool,
+}
+
+pub(crate) struct PagedKvSequenceState {
+    pub generation: u64,
+    pub block_ids: Vec<u64>,
+    pub committed_tokens: u32,
+    _retentions: Vec<NativeStreamingRetention>,
+}
+
+pub(crate) struct PagedKvStore {
+    pub(crate) registry: NativeStreamingRegistry,
+    pub(crate) layout: GpuPagedKvLayout,
+    pub(crate) derived: GpuPagedKvLayoutDerived,
+    blocks: BTreeMap<u64, PagedKvBlockMeta>,
+    by_resource: BTreeMap<(u64, u64), u64>,
+    sequences: BTreeMap<SeqId, PagedKvSequenceState>,
+    pub(crate) metadata_transfer_bytes: Cell<u64>,
+}
+
+impl PagedKvStore {
+    pub(crate) fn new(layout: GpuPagedKvLayout) -> Result<Self, GpuError> {
+        let derived = layout.validate()?;
+        Ok(Self {
+            registry: NativeStreamingRegistry::new(),
+            layout,
+            derived,
+            blocks: BTreeMap::new(),
+            by_resource: BTreeMap::new(),
+            sequences: BTreeMap::new(),
+            metadata_transfer_bytes: Cell::new(0),
+        })
+    }
+
+    pub(crate) fn register_block(
+        &mut self,
+        k_buffer: GpuBuffer,
+        v_buffer: GpuBuffer,
+        descriptor: &GpuPagedKvBlockDescriptor,
+        prepared: PreparedPagedKvBlock,
+        evidence: NativeBindingEvidence,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        if self.blocks.contains_key(&descriptor.block_id) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV block_id {} is already registered",
+                descriptor.block_id
+            )));
+        }
+        if self
+            .by_resource
+            .contains_key(&(descriptor.resource_id, descriptor.resource_generation))
+        {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV resource {} generation {} is already registered",
+                descriptor.resource_id, descriptor.resource_generation
+            )));
+        }
+        let resource_descriptor = NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::PagedKv,
+            resource_id: descriptor.resource_id,
+            resource_generation: descriptor.resource_generation,
+            tensor_name: Some(format!("paged_kv_block:{}", descriptor.block_id)),
+            expert: None,
+            layer: None,
+            byte_size: prepared.k_bytes + prepared.v_bytes,
+            alignment: prepared.alignment,
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership: prepared.ownership,
+            immutable: descriptor.immutable,
+            device: Some(prepared.device),
+        };
+        let core = self
+            .registry
+            .register(
+                resource_descriptor,
+                Box::new(PagedKvBlockPayload {
+                    _k_buffer: k_buffer,
+                    _v_buffer: v_buffer,
+                    _keepalive: prepared.keepalive,
+                }),
+                evidence,
+            )
+            .map_err(map_streaming_error)?;
+        let _ = core;
+        self.blocks.insert(
+            descriptor.block_id,
+            PagedKvBlockMeta {
+                block_id: descriptor.block_id,
+                block_generation: descriptor.block_generation,
+                resource_id: descriptor.resource_id,
+                resource_generation: descriptor.resource_generation,
+                k_ptr: prepared.k_ptr,
+                v_ptr: prepared.v_ptr,
+                k_bytes: prepared.k_bytes,
+                v_bytes: prepared.v_bytes,
+                immutable: descriptor.immutable,
+            },
+        );
+        self.by_resource.insert(
+            (descriptor.resource_id, descriptor.resource_generation),
+            descriptor.block_id,
+        );
+        self.registry
+            .observation(descriptor.resource_id, descriptor.resource_generation)
+            .map_err(map_streaming_error)
+    }
+
+    fn sequence_ref_counts(&self) -> BTreeMap<u64, u32> {
+        let mut counts = BTreeMap::new();
+        for sequence in self.sequences.values() {
+            for block_id in &sequence.block_ids {
+                *counts.entry(*block_id).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
+    pub(crate) fn sequence_state(
+        &self,
+        sequence: SeqId,
+    ) -> Result<&PagedKvSequenceState, GpuError> {
+        self.sequences
+            .get(&sequence)
+            .ok_or_else(|| GpuError::NotFound(format!("paged KV sequence {sequence}")))
+    }
+
+    pub(crate) fn validate_sequence_binding(
+        &self,
+        sequence: SeqId,
+        generation: u64,
+        expected_generation: u64,
+        block_ids: &[u64],
+        committed_tokens: u32,
+    ) -> Result<Vec<NativeStreamingRetention>, GpuError> {
+        if sequence >= MAX_PAGED_SEQUENCES {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV sequence {sequence} is outside 0..{MAX_PAGED_SEQUENCES}"
+            )));
+        }
+        if generation == 0 {
+            return Err(GpuError::InvalidArgument(
+                "paged KV sequence generation must be nonzero".to_string(),
+            ));
+        }
+        let current = self
+            .sequences
+            .get(&sequence)
+            .map(|state| state.generation)
+            .unwrap_or(0);
+        if expected_generation != current {
+            return Err(GpuError::StaleGeneration(format!(
+                "paged KV sequence {sequence} expected generation {expected_generation}, actual {current}"
+            )));
+        }
+        if block_ids.is_empty() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV sequence mapping must not be empty".to_string(),
+            ));
+        }
+        let capacity = (block_ids.len() as u64)
+            .checked_mul(self.layout.block_tokens as u64)
+            .ok_or_else(|| {
+                GpuError::InvalidArgument("paged KV sequence capacity overflow".to_string())
+            })?;
+        if capacity > u32::MAX as u64 || committed_tokens as u64 > capacity {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV committed_tokens {committed_tokens} exceed capacity {capacity}"
+            )));
+        }
+        let mut seen = BTreeMap::new();
+        let mut retentions = Vec::with_capacity(block_ids.len());
+        for block_id in block_ids {
+            if seen.insert(*block_id, ()).is_some() {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV sequence mapping contains duplicate block {block_id}"
+                )));
+            }
+            let meta = self.blocks.get(block_id).ok_or_else(|| {
+                GpuError::NotFound(format!("paged KV block {block_id} is not registered"))
+            })?;
+            let retention = self
+                .registry
+                .retention(meta.resource_id, meta.resource_generation)
+                .map_err(map_streaming_error)?;
+            retentions.push(retention);
+        }
+        Ok(retentions)
+    }
+
+    pub(crate) fn commit_sequence_binding(
+        &mut self,
+        sequence: SeqId,
+        generation: u64,
+        block_ids: &[u64],
+        committed_tokens: u32,
+        retentions: Vec<NativeStreamingRetention>,
+    ) -> GpuPagedKvSequenceObservation {
+        let old = self.sequences.insert(
+            sequence,
+            PagedKvSequenceState {
+                generation,
+                block_ids: block_ids.to_vec(),
+                committed_tokens,
+                _retentions: retentions,
+            },
+        );
+        drop(old);
+        let capacity_tokens = (block_ids.len() as u32).saturating_mul(self.layout.block_tokens);
+        GpuPagedKvSequenceObservation {
+            sequence,
+            generation,
+            committed_tokens,
+            capacity_tokens,
+            n_blocks: block_ids.len() as u32,
+            block_ids: block_ids.to_vec(),
+        }
+    }
+
+    pub(crate) fn bind_sequence(
+        &mut self,
+        sequence: SeqId,
+        generation: u64,
+        expected_generation: u64,
+        block_ids: &[u64],
+        committed_tokens: u32,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        let retentions = self.validate_sequence_binding(
+            sequence,
+            generation,
+            expected_generation,
+            block_ids,
+            committed_tokens,
+        )?;
+        Ok(self.commit_sequence_binding(
+            sequence,
+            generation,
+            block_ids,
+            committed_tokens,
+            retentions,
+        ))
+    }
+
+    pub(crate) fn validate_unbind_sequence(
+        &self,
+        sequence: SeqId,
+        expected_generation: u64,
+    ) -> Result<(), GpuError> {
+        match self.sequences.get(&sequence) {
+            Some(state) => {
+                if state.generation != expected_generation {
+                    return Err(GpuError::StaleGeneration(format!(
+                        "paged KV sequence {sequence} expected generation {expected_generation}, actual {}",
+                        state.generation
+                    )));
+                }
+                Ok(())
+            }
+            None => {
+                if expected_generation == 0 {
+                    Ok(())
+                } else {
+                    Err(GpuError::StaleGeneration(format!(
+                        "paged KV sequence {sequence} is absent; expected generation {expected_generation}"
+                    )))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn unbind_sequence(
+        &mut self,
+        sequence: SeqId,
+        expected_generation: u64,
+    ) -> Result<(), GpuError> {
+        self.validate_unbind_sequence(sequence, expected_generation)?;
+        match self.sequences.remove(&sequence) {
+            Some(state) => {
+                drop(state);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn block_by_resource(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<&PagedKvBlockMeta, GpuError> {
+        let block_id = self
+            .by_resource
+            .get(&(resource_id, generation))
+            .copied()
+            .ok_or_else(|| {
+                GpuError::NotFound(format!(
+                    "paged KV resource {resource_id} generation {generation}"
+                ))
+            })?;
+        self.blocks
+            .get(&block_id)
+            .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))
+    }
+
+    pub(crate) fn block_by_id(&self, block_id: u64) -> Option<&PagedKvBlockMeta> {
+        self.blocks.get(&block_id)
+    }
+
+    pub(crate) fn observation_for_block(
+        &self,
+        meta: &PagedKvBlockMeta,
+    ) -> Result<GpuPagedKvBlockObservation, GpuError> {
+        let observation = self
+            .registry
+            .observation(meta.resource_id, meta.resource_generation)
+            .map_err(map_streaming_error)?;
+        let mut sequence_refs = 0u32;
+        let mut mapped_logical_blocks = 0u32;
+        for sequence in self.sequences.values() {
+            for block_id in &sequence.block_ids {
+                if *block_id == meta.block_id {
+                    sequence_refs = sequence_refs.saturating_add(1);
+                    mapped_logical_blocks = mapped_logical_blocks.saturating_add(1);
+                }
+            }
+        }
+        Ok(GpuPagedKvBlockObservation {
+            observation,
+            block_id: meta.block_id,
+            block_generation: meta.block_generation,
+            k_bytes: meta.k_bytes,
+            v_bytes: meta.v_bytes,
+            sequence_refs,
+            mapped_logical_blocks,
+            device_pointer_verified: true,
+        })
+    }
+
+    pub(crate) fn block_observation(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuPagedKvBlockObservation, GpuError> {
+        let meta = self.block_by_resource(resource_id, generation)?;
+        self.observation_for_block(meta)
+    }
+
+    pub(crate) fn block_observations(&self) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError> {
+        let mut result = Vec::with_capacity(self.blocks.len());
+        for meta in self.blocks.values() {
+            result.push(self.observation_for_block(meta)?);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn sequence_observation(
+        &self,
+        sequence: SeqId,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        let state = self.sequence_state(sequence)?;
+        Ok(GpuPagedKvSequenceObservation {
+            sequence,
+            generation: state.generation,
+            committed_tokens: state.committed_tokens,
+            capacity_tokens: (state.block_ids.len() as u32)
+                .saturating_mul(self.layout.block_tokens),
+            n_blocks: state.block_ids.len() as u32,
+            block_ids: state.block_ids.clone(),
+        })
+    }
+
+    pub(crate) fn sequence_observations(&self) -> Vec<GpuPagedKvSequenceObservation> {
+        self.sequences
+            .iter()
+            .map(|(sequence, state)| GpuPagedKvSequenceObservation {
+                sequence: *sequence,
+                generation: state.generation,
+                committed_tokens: state.committed_tokens,
+                capacity_tokens: (state.block_ids.len() as u32)
+                    .saturating_mul(self.layout.block_tokens),
+                n_blocks: state.block_ids.len() as u32,
+                block_ids: state.block_ids.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn release_block(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
+        let block_id = self
+            .by_resource
+            .get(&(resource_id, generation))
+            .copied()
+            .ok_or_else(|| {
+                GpuError::NotFound(format!(
+                    "paged KV resource {resource_id} generation {generation}"
+                ))
+            })?;
+        if self
+            .sequence_ref_counts()
+            .get(&block_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+        {
+            return Err(GpuError::Busy(format!(
+                "paged KV block {block_id} is referenced by an active sequence mapping; unbind the sequence first"
+            )));
+        }
+        let outcome = self
+            .registry
+            .release(resource_id, generation)
+            .map_err(map_streaming_error)?;
+        self.blocks.remove(&block_id);
+        self.by_resource.remove(&(resource_id, generation));
+        Ok(outcome)
+    }
+
+    pub(crate) fn state(&self) -> NativeStreamingState {
+        self.registry.state()
+    }
+
+    pub(crate) fn sync_native_io(
+        &self,
+        block_id: u64,
+        read_count: u64,
+        write_count: u64,
+    ) -> Result<(), GpuError> {
+        let meta = self
+            .blocks
+            .get(&block_id)
+            .ok_or_else(|| GpuError::NotFound(format!("paged KV block {block_id}")))?;
+        self.registry
+            .sync_io_counts(
+                meta.resource_id,
+                meta.resource_generation,
+                read_count,
+                write_count,
+            )
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn blocks_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub(crate) fn sequences_count(&self) -> usize {
+        self.sequences.len()
+    }
+
+    pub(crate) fn block_ids_sorted(&self) -> Vec<u64> {
+        self.blocks.keys().copied().collect()
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) struct PagedKvCudaMeta {
+    pub desc: CudaPagedKvDesc,
+    block_k_ptrs: Vec<u64>,
+    block_v_ptrs: Vec<u64>,
+    seq_block_offsets: Vec<u32>,
+    seq_block_table: Vec<u32>,
+    seq_pos_offsets: Vec<u32>,
+    seq_positions: Vec<i32>,
+}
+
+impl PagedKvStore {
+    /// Build the host-side metadata descriptor for standalone store/attention
+    /// calls. Active positions are the committed contiguous positions per
+    /// sequence; causal filtering happens in the kernel.
+    pub(crate) fn build_cuda_meta(
+        &self,
+        layer: u32,
+        causal: bool,
+        scale: f32,
+        max_bias: f32,
+        logit_softcap: f32,
+    ) -> Result<PagedKvCudaMeta, GpuError> {
+        if layer >= self.layout.n_layer {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV layer {layer} is outside 0..{}",
+                self.layout.n_layer
+            )));
+        }
+        if !scale.is_finite() || !logit_softcap.is_finite() || !max_bias.is_finite() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV attention scale/softcap/max_bias must be finite".to_string(),
+            ));
+        }
+        if max_bias != 0.0 {
+            return Err(GpuError::Unsupported(
+                "paged KV CUDA attention does not support ALiBi max_bias".to_string(),
+            ));
+        }
+        let block_ids = self.block_ids_sorted();
+        if block_ids.is_empty() {
+            return Err(GpuError::InvalidState(
+                "paged KV has no registered blocks".to_string(),
+            ));
+        }
+        let mut id_to_index = BTreeMap::new();
+        let mut block_k_ptrs = Vec::with_capacity(block_ids.len());
+        let mut block_v_ptrs = Vec::with_capacity(block_ids.len());
+        for (index, block_id) in block_ids.iter().enumerate() {
+            let meta = self
+                .blocks
+                .get(block_id)
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            id_to_index.insert(*block_id, index as u32);
+            block_k_ptrs.push(meta.k_ptr);
+            block_v_ptrs.push(meta.v_ptr);
+        }
+        let n_seq = self
+            .sequences
+            .keys()
+            .copied()
+            .max()
+            .map(|value| value + 1)
+            .unwrap_or(0)
+            .max(1);
+        if n_seq > MAX_PAGED_SEQUENCES {
+            return Err(GpuError::InvalidArgument(
+                "paged KV sequence id exceeds supported range".to_string(),
+            ));
+        }
+        let mut seq_block_offsets = Vec::with_capacity(n_seq as usize + 1);
+        let mut seq_block_table = Vec::new();
+        let mut seq_pos_offsets = Vec::with_capacity(n_seq as usize + 1);
+        let mut seq_positions = Vec::new();
+        for seq in 0..n_seq {
+            seq_block_offsets.push(seq_block_table.len() as u32);
+            seq_pos_offsets.push(seq_positions.len() as u32);
+            if let Some(state) = self.sequences.get(&seq) {
+                for block_id in &state.block_ids {
+                    let index = id_to_index.get(block_id).ok_or_else(|| {
+                        GpuError::Internal("paged KV sequence references missing block".to_string())
+                    })?;
+                    seq_block_table.push(*index);
+                }
+                let capacity =
+                    (state.block_ids.len() as u32).saturating_mul(self.layout.block_tokens);
+                if state.committed_tokens > capacity {
+                    return Err(GpuError::InvalidState(
+                        "paged KV committed tokens exceed sequence capacity".to_string(),
+                    ));
+                }
+                for pos in 0..state.committed_tokens {
+                    seq_positions.push(pos as i32);
+                }
+            }
+        }
+        seq_block_offsets.push(seq_block_table.len() as u32);
+        seq_pos_offsets.push(seq_positions.len() as u32);
+        let desc = CudaPagedKvDesc {
+            n_layer: self.layout.n_layer,
+            layer,
+            block_tokens: self.layout.block_tokens,
+            n_head: self.layout.n_head,
+            n_head_kv: self.layout.n_head_kv,
+            head_dim_k: self.layout.head_dim_k,
+            head_dim_v: self.layout.head_dim_v,
+            type_k: self.layout.dtype_k.ggml_type() as u32,
+            type_v: self.layout.dtype_v.ggml_type() as u32,
+            row_bytes_k: self.derived.row_bytes_k,
+            row_bytes_v: self.derived.row_bytes_v,
+            layer_stride_k: self.derived.layer_stride_k,
+            layer_stride_v: self.derived.layer_stride_v,
+            n_blocks: block_ids.len() as u32,
+            n_seq,
+            n_seq_blocks: seq_block_table.len() as u32,
+            n_seq_positions: seq_positions.len() as u32,
+            block_k_ptrs: block_k_ptrs.as_ptr(),
+            block_v_ptrs: block_v_ptrs.as_ptr(),
+            seq_block_offsets: seq_block_offsets.as_ptr(),
+            seq_block_table: seq_block_table.as_ptr(),
+            seq_pos_offsets: seq_pos_offsets.as_ptr(),
+            seq_positions: seq_positions.as_ptr(),
+            scale,
+            max_bias,
+            logit_softcap,
+            causal: u32::from(causal),
+            reserved: 0,
+        };
+        Ok(PagedKvCudaMeta {
+            desc,
+            block_k_ptrs,
+            block_v_ptrs,
+            seq_block_offsets,
+            seq_block_table,
+            seq_pos_offsets,
+            seq_positions,
+        })
+    }
+}
+
+pub(crate) struct CudaPagedKvProcs {
+    pub store: PagedKvStoreProc,
+    pub attn: PagedKvAttnProc,
+    pub cuda_ordinal: c_int,
+}
+
+fn resolve_procs_for_mapping(mapping: &GpuGgmlDeviceMapping) -> Result<CudaPagedKvProcs, GpuError> {
+    if !mapping.ggml_backend_name.eq_ignore_ascii_case("CUDA")
+        || !mapping.ggml_device_name.starts_with("CUDA")
+    {
+        return Err(GpuError::Unsupported(format!(
+            "mapped device {:?} (backend {:?}) is not a CUDA ggml device",
+            mapping.ggml_device_name, mapping.ggml_backend_name
+        )));
+    }
+    let cuda_ordinal = mapping
+        .ggml_device_name
+        .strip_prefix("CUDA")
+        .and_then(|digits| digits.parse::<c_int>().ok())
+        .ok_or_else(|| {
+            GpuError::Unsupported(format!(
+                "cannot derive CUDA ordinal from ggml device name {:?}",
+                mapping.ggml_device_name
+            ))
+        })?;
+    let device_handle = unsafe { forge_sys::ggml_backend_dev_get(mapping.ggml_device_index) };
+    if device_handle.is_null() {
+        return Err(GpuError::Unsupported(
+            "mapped ggml device handle is unavailable".to_string(),
+        ));
+    }
+    let reg = unsafe { forge_sys::ggml_backend_dev_backend_reg(device_handle) };
+    let store_name = CString::new(PROC_STORE)
+        .map_err(|_| GpuError::Internal("invalid native proc name".to_string()))?;
+    let attn_name = CString::new(PROC_ATTN)
+        .map_err(|_| GpuError::Internal("invalid native proc name".to_string()))?;
+    let store_proc =
+        unsafe { forge_sys::ggml_backend_reg_get_proc_address(reg, store_name.as_ptr().cast()) };
+    let attn_proc =
+        unsafe { forge_sys::ggml_backend_reg_get_proc_address(reg, attn_name.as_ptr().cast()) };
+    if store_proc.is_null() || attn_proc.is_null() {
+        return Err(GpuError::Unsupported(format!(
+            "native CUDA backend does not expose R12.4 paged KV procs ({PROC_STORE}, {PROC_ATTN}); rebuild with native patch 0011"
+        )));
+    }
+    // SAFETY: signatures match patch 0011's exported C functions.
+    let store = unsafe { std::mem::transmute::<*mut c_void, PagedKvStoreProc>(store_proc) };
+    let attn = unsafe { std::mem::transmute::<*mut c_void, PagedKvAttnProc>(attn_proc) };
+    Ok(CudaPagedKvProcs {
+        store,
+        attn,
+        cuda_ordinal,
+    })
+}
+
+pub(crate) fn resolve_cuda_paged_kv_procs(
+    runtime: &GpuRuntime,
+    device: GpuDeviceId,
+) -> Result<CudaPagedKvProcs, GpuError> {
+    let integration = runtime.ggml_integration()?;
+    let mapping = integration
+        .mappings
+        .iter()
+        .find_map(|state| match state {
+            GpuGgmlDeviceMappingState::Mapped(mapping) if mapping.gpu_device == device => {
+                Some(mapping)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| {
+            GpuError::Unsupported(format!(
+                "runtime device {} has no mapped ggml CUDA device",
+                device.index()
+            ))
+        })?;
+    if !matches!(
+        mapping.ggml_device_type,
+        crate::device::DeviceType::Gpu | crate::device::DeviceType::Igpu
+    ) {
+        return Err(GpuError::Unsupported(
+            "mapped ggml device is not a CUDA GPU".to_string(),
+        ));
+    }
+    resolve_procs_for_mapping(mapping)
+}
+
+/// Standalone CUDA external paged-KV session using the shared
+/// `native_streaming` resource lifecycle.
+pub struct GpuPagedKv {
+    session: GpuGgmlSession,
+    store: PagedKvStore,
+    procs: CudaPagedKvProcs,
+    pending_tensors: Vec<Tensor>,
+    last_metadata_transfer_bytes: u64,
+}
+
+impl std::fmt::Debug for GpuPagedKv {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GpuPagedKv")
+            .field("mapping", self.session.mapping())
+            .field("backend_name", &self.session.backend_name())
+            .field("layout", &self.store.layout)
+            .field("registered_blocks", &self.store.blocks.len())
+            .field("active_sequences", &self.store.sequences.len())
+            .finish()
+    }
+}
+
+impl GpuPagedKv {
+    /// Open a CUDA paged-KV session for a mapped device and validated layout.
+    pub fn open(
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+        layout: GpuPagedKvLayout,
+    ) -> Result<Self, GpuError> {
+        let session = runtime.open_ggml_backend(device)?;
+        if !matches!(
+            session.backend_device_type(),
+            crate::device::DeviceType::Gpu | crate::device::DeviceType::Igpu
+        ) || !session
+            .backend_name()
+            .to_ascii_uppercase()
+            .starts_with("CUDA")
+        {
+            return Err(GpuError::Unsupported(format!(
+                "device {} is not backed by a native CUDA ggml backend (backend {:?}, type {:?})",
+                device.index(),
+                session.backend_name(),
+                session.backend_device_type()
+            )));
+        }
+        let buffer_type = session.backend().default_buffer_type().name();
+        if !buffer_type.to_ascii_uppercase().starts_with("CUDA") {
+            return Err(GpuError::Unsupported(format!(
+                "default ggml buffer type {buffer_type:?} is not a CUDA buffer type"
+            )));
+        }
+        let procs = resolve_procs_for_mapping(session.mapping())?;
+        let store = PagedKvStore::new(layout)?;
+        Ok(Self {
+            session,
+            store,
+            procs,
+            pending_tensors: Vec::new(),
+            last_metadata_transfer_bytes: 0,
+        })
+    }
+
+    pub fn layout(&self) -> GpuPagedKvLayout {
+        self.store.layout
+    }
+
+    pub fn mapping(&self) -> &GpuGgmlDeviceMapping {
+        self.session.mapping()
+    }
+
+    pub fn resource_contract(&self) -> &GpuGgmlResourceContract {
+        self.session.resource_contract()
+    }
+
+    pub fn backend_name(&self) -> &str {
+        self.session.backend_name()
+    }
+
+    pub fn session(&self) -> &GpuGgmlSession {
+        &self.session
+    }
+
+    pub fn cuda_ordinal(&self) -> i32 {
+        self.procs.cuda_ordinal
+    }
+
+    /// Synchronize queued native work and release input-tensor retentions.
+    pub fn synchronize(&mut self) -> Result<GpuGgmlSynchronization, GpuError> {
+        let result = self.session.synchronize()?;
+        self.pending_tensors.clear();
+        Ok(result)
+    }
+
+    /// Register one externally allocated K/V block pair.
+    pub fn register_block(
+        &mut self,
+        k_buffer: GpuBuffer,
+        v_buffer: GpuBuffer,
+        descriptor: GpuPagedKvBlockDescriptor,
+    ) -> Result<GpuPagedKvBlockObservation, GpuError> {
+        self.session.ensure_session_open()?;
+        if !self.session.shares_runtime(&k_buffer) || !self.session.shares_runtime(&v_buffer) {
+            return Err(GpuError::InvalidArgument(
+                "paged KV block buffers belong to a different R12.0 GPU runtime".to_string(),
+            ));
+        }
+        let prepared =
+            prepare_paged_kv_block(&k_buffer, &v_buffer, &self.store.layout, &descriptor)?;
+        if prepared.device != self.session.mapping().gpu_device
+            || prepared.native_device_index != self.session.mapping().gpu_device.index()
+        {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV block device {} does not match mapped device {}",
+                prepared.device.index(),
+                self.session.mapping().gpu_device.index()
+            )));
+        }
+        let evidence = NativeBindingEvidence {
+            direct_pointer_binding_verified: true,
+            bound_backend_name: Some(self.session.backend_name().to_string()),
+        };
+        self.store
+            .register_block(k_buffer, v_buffer, &descriptor, prepared, evidence)?;
+        self.store
+            .block_observation(descriptor.resource_id, descriptor.resource_generation)
+    }
+
+    /// Atomically bind or replace one sequence's logical-to-physical mapping.
+    pub fn bind_sequence(
+        &mut self,
+        sequence: SeqId,
+        generation: u64,
+        expected_generation: u64,
+        block_ids: &[u64],
+        committed_tokens: u32,
+    ) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store.bind_sequence(
+            sequence,
+            generation,
+            expected_generation,
+            block_ids,
+            committed_tokens,
+        )
+    }
+
+    /// Remove one sequence mapping.
+    pub fn unbind_sequence(
+        &mut self,
+        sequence: SeqId,
+        expected_generation: u64,
+    ) -> Result<(), GpuError> {
+        self.session.ensure_session_open()?;
+        self.store.unbind_sequence(sequence, expected_generation)
+    }
+
+    pub fn sequence(&self, sequence: SeqId) -> Result<GpuPagedKvSequenceObservation, GpuError> {
+        self.store.sequence_observation(sequence)
+    }
+
+    pub fn sequences(&self) -> Vec<GpuPagedKvSequenceObservation> {
+        self.store.sequence_observations()
+    }
+
+    pub fn block_observation(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuPagedKvBlockObservation, GpuError> {
+        self.store.block_observation(resource_id, generation)
+    }
+
+    pub fn blocks(&self) -> Result<Vec<GpuPagedKvBlockObservation>, GpuError> {
+        self.store.block_observations()
+    }
+
+    pub fn acquire_read_lease(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingLease, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store
+            .registry
+            .acquire_lease(
+                resource_id,
+                generation,
+                NativeStreamingLeaseMode::SharedRead,
+            )
+            .map_err(map_streaming_error)
+    }
+
+    pub fn acquire_write_lease(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingLease, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store
+            .registry
+            .acquire_lease(
+                resource_id,
+                generation,
+                NativeStreamingLeaseMode::ExclusiveWrite,
+            )
+            .map_err(map_streaming_error)
+    }
+
+    pub fn acquire_operation_lease(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+    ) -> Result<NativeStreamingOperationLease, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store
+            .registry
+            .begin_operation(resources)
+            .map_err(map_streaming_error)
+    }
+
+    pub fn release_block(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
+        self.session.ensure_session_open()?;
+        self.store.release_block(resource_id, generation)
+    }
+
+    fn validate_append_blocks(
+        &self,
+        sequence: SeqId,
+        positions: &[i32],
+    ) -> Result<Vec<u64>, GpuError> {
+        let state = self.store.sequence_state(sequence)?;
+        let refs = self.store.sequence_ref_counts();
+        let capacity =
+            (state.block_ids.len() as u32).saturating_mul(self.store.layout.block_tokens);
+        let mut block_ids = Vec::with_capacity(positions.len());
+        for &pos in positions {
+            if pos < 0 || pos as u32 >= capacity {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV position {pos} is outside sequence {sequence} capacity {capacity}"
+                )));
+            }
+            let logical = pos as u32 / self.store.layout.block_tokens;
+            let block_id = state.block_ids[logical as usize];
+            let meta = self.store.block_by_id(block_id).ok_or_else(|| {
+                GpuError::Internal("paged KV sequence references missing block".to_string())
+            })?;
+            if meta.immutable {
+                return Err(GpuError::Unsupported(format!(
+                    "paged KV block {block_id} is immutable; copy-on-write is required before append"
+                )));
+            }
+            if refs.get(&block_id).copied().unwrap_or(0) > 1 {
+                return Err(GpuError::Unsupported(format!(
+                    "paged KV block {block_id} is shared by multiple sequences; copy-on-write is required before append"
+                )));
+            }
+            block_ids.push(block_id);
+        }
+        Ok(block_ids)
+    }
+
+    /// Write newly produced K/V values for one layer into the sequence's
+    /// external pages. `k` is `[head_dim_k, n_head_kv, n_tokens]` and `v` is
+    /// `[head_dim_v, n_head_kv, n_tokens]` on this session's CUDA backend.
+    pub fn store_layer(
+        &mut self,
+        sequence: SeqId,
+        layer: u32,
+        positions: &[i32],
+        k: &Tensor,
+        v: &Tensor,
+    ) -> Result<GpuPagedKvOpObservation, GpuError> {
+        self.session.ensure_session_open()?;
+        if layer >= self.store.layout.n_layer {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV layer {layer} is outside 0..{}",
+                self.store.layout.n_layer
+            )));
+        }
+        if positions.is_empty() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV store requires at least one position".to_string(),
+            ));
+        }
+        let n_tokens = positions.len();
+        if !k.belongs_to_backend(self.session.backend())
+            || !v.belongs_to_backend(self.session.backend())
+        {
+            return Err(GpuError::InvalidArgument(
+                "paged KV K/V tensors belong to a different ggml backend than the session"
+                    .to_string(),
+            ));
+        }
+        let k_dtype = k.dtype();
+        let v_dtype = v.dtype();
+        if dtype_bytes(k_dtype).is_none() || dtype_bytes(v_dtype).is_none() {
+            return Err(GpuError::Unsupported(
+                "paged KV store K/V tensors must be F32, F16 or BF16".to_string(),
+            ));
+        }
+        if !k.is_contiguous() || !v.is_contiguous() {
+            return Err(GpuError::Unsupported(
+                "paged KV store K/V tensors must be contiguous".to_string(),
+            ));
+        }
+        let expected_k = [
+            self.store.layout.head_dim_k as usize,
+            self.store.layout.n_head_kv as usize,
+            n_tokens,
+        ];
+        let expected_v = [
+            self.store.layout.head_dim_v as usize,
+            self.store.layout.n_head_kv as usize,
+            n_tokens,
+        ];
+        if !shape_matches(k.shape(), expected_k) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV K tensor shape {:?} does not match expected {:?}",
+                k.shape(),
+                expected_k
+            )));
+        }
+        if !shape_matches(v.shape(), expected_v) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV V tensor shape {:?} does not match expected {:?}",
+                v.shape(),
+                expected_v
+            )));
+        }
+        let _block_ids = self.validate_append_blocks(sequence, positions)?;
+        let meta = self.store.build_cuda_meta(layer, false, 0.0, 0.0, 0.0)?;
+        let seq_ids = vec![sequence as i32; n_tokens];
+        let backend = self.session.backend();
+        let positions_tensor = Tensor::from_i32(backend, &[n_tokens], positions)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let seq_tensor = Tensor::from_i32(backend, &[n_tokens], &seq_ids)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let out = Tensor::empty(backend, DType::F32, &[1])
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let bytes = unsafe {
+            (self.procs.store)(
+                self.session.backend().raw(),
+                k.raw(),
+                v.raw(),
+                positions_tensor.raw(),
+                seq_tensor.raw(),
+                out.raw(),
+                &meta.desc,
+            )
+        };
+        if bytes == 0 {
+            return Err(GpuError::Internal(
+                "native CUDA paged KV store rejected the operation".to_string(),
+            ));
+        }
+        self.store.metadata_transfer_bytes.set(
+            self.store
+                .metadata_transfer_bytes
+                .get()
+                .saturating_add(bytes),
+        );
+        self.last_metadata_transfer_bytes = bytes;
+        // Native write counters are updated per token per layer, matching the
+        // CPU paged-KV contract; completion still requires synchronize().
+        for &pos in positions {
+            let state = self.store.sequence_state(sequence)?;
+            let logical = pos as u32 / self.store.layout.block_tokens;
+            let block_id = state.block_ids[logical as usize];
+            let block = self
+                .store
+                .block_by_id(block_id)
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            self.store
+                .registry
+                .record_io(block.resource_id, block.resource_generation, 0, 1)
+                .map_err(map_streaming_error)?;
+        }
+        self.pending_tensors.push(positions_tensor);
+        self.pending_tensors.push(seq_tensor);
+        self.pending_tensors.push(out);
+        Ok(GpuPagedKvOpObservation {
+            layer,
+            n_tokens: n_tokens as u32,
+            metadata_transfer_bytes: bytes,
+            k_payload_copy_bytes: 0,
+            v_payload_copy_bytes: 0,
+            synchronized: false,
+        })
+    }
+
+    /// Execute native CUDA paged attention for one layer over the external
+    /// pages. `q` is `[head_dim_k, n_head, n_tokens]` on this session backend;
+    /// `positions` and `seq_ids` are per query token. The returned tensor is
+    /// `[n_head * head_dim_v, n_tokens]` F32; call [`Self::synchronize`] before
+    /// reading it or treating GPU work as complete.
+    pub fn attn_layer(
+        &mut self,
+        layer: u32,
+        q: &Tensor,
+        positions: &[i32],
+        seq_ids: &[i32],
+        causal: bool,
+        scale: f32,
+    ) -> Result<Tensor, GpuError> {
+        self.session.ensure_session_open()?;
+        if layer >= self.store.layout.n_layer {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV layer {layer} is outside 0..{}",
+                self.store.layout.n_layer
+            )));
+        }
+        if positions.is_empty() || positions.len() != seq_ids.len() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV attention requires matching non-empty positions and seq_ids".to_string(),
+            ));
+        }
+        let n_tokens = positions.len();
+        if !q.belongs_to_backend(self.session.backend()) {
+            return Err(GpuError::InvalidArgument(
+                "paged KV Q tensor belongs to a different ggml backend than the session"
+                    .to_string(),
+            ));
+        }
+        if dtype_bytes(q.dtype()).is_none() || !q.is_contiguous() {
+            return Err(GpuError::Unsupported(
+                "paged KV attention Q tensor must be contiguous F32/F16/BF16".to_string(),
+            ));
+        }
+        let expected_q = [
+            self.store.layout.head_dim_k as usize,
+            self.store.layout.n_head as usize,
+            n_tokens,
+        ];
+        if !shape_matches(q.shape(), expected_q) {
+            return Err(GpuError::InvalidArgument(format!(
+                "paged KV Q tensor shape {:?} does not match expected {:?}",
+                q.shape(),
+                expected_q
+            )));
+        }
+        if !scale.is_finite() {
+            return Err(GpuError::InvalidArgument(
+                "paged KV attention scale must be finite".to_string(),
+            ));
+        }
+        for (index, &seq) in seq_ids.iter().enumerate() {
+            if seq < 0 {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV attention seq_id at token {index} is negative"
+                )));
+            }
+            let _ = self.store.sequence_state(seq as u32)?;
+            if positions[index] < 0 {
+                return Err(GpuError::InvalidArgument(format!(
+                    "paged KV attention position at token {index} is negative"
+                )));
+            }
+        }
+        let meta = self.store.build_cuda_meta(layer, causal, scale, 0.0, 0.0)?;
+        let backend = self.session.backend();
+        let positions_tensor = Tensor::from_i32(backend, &[n_tokens], positions)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let seq_tensor = Tensor::from_i32(backend, &[n_tokens], seq_ids)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let out_shape = [
+            (self.store.layout.n_head as usize)
+                .checked_mul(self.store.layout.head_dim_v as usize)
+                .ok_or_else(|| {
+                    GpuError::InvalidArgument("paged KV output shape overflow".to_string())
+                })?,
+            n_tokens,
+        ];
+        let out = Tensor::empty(backend, DType::F32, &out_shape)
+            .map_err(|error| GpuError::Internal(error.to_string()))?;
+        let bytes = unsafe {
+            (self.procs.attn)(
+                self.session.backend().raw(),
+                q.raw(),
+                positions_tensor.raw(),
+                seq_tensor.raw(),
+                out.raw(),
+                &meta.desc,
+            )
+        };
+        if bytes == 0 {
+            return Err(GpuError::Internal(
+                "native CUDA paged KV attention rejected the operation".to_string(),
+            ));
+        }
+        self.store.metadata_transfer_bytes.set(
+            self.store
+                .metadata_transfer_bytes
+                .get()
+                .saturating_add(bytes),
+        );
+        self.last_metadata_transfer_bytes = bytes;
+        // Update per-block read/consumption counters for the submitted native
+        // attention operation (one per query head per active key, matching the
+        // CPU paged-KV native counter contract).
+        for token in 0..n_tokens {
+            let seq = seq_ids[token] as u32;
+            let pos = positions[token] as u32;
+            let state = self.store.sequence_state(seq)?;
+            let active = state.committed_tokens;
+            for pk in 0..active {
+                if causal && pk > pos {
+                    continue;
+                }
+                let logical = pk / self.store.layout.block_tokens;
+                if logical as usize >= state.block_ids.len() {
+                    continue;
+                }
+                let block_id = state.block_ids[logical as usize];
+                let block = self.store.block_by_id(block_id).ok_or_else(|| {
+                    GpuError::Internal("paged KV block metadata missing".to_string())
+                })?;
+                self.store
+                    .registry
+                    .record_io(
+                        block.resource_id,
+                        block.resource_generation,
+                        self.store.layout.n_head as u64,
+                        0,
+                    )
+                    .map_err(map_streaming_error)?;
+            }
+        }
+        self.pending_tensors.push(positions_tensor);
+        self.pending_tensors.push(seq_tensor);
+        Ok(out)
+    }
+
+    pub fn state(&self) -> Result<GpuPagedKvState, GpuError> {
+        let registry = self.store.state();
+        let mut mapped_blocks = 0u32;
+        let mut total_reads = 0u64;
+        let mut total_writes = 0u64;
+        let block_observations = self.store.block_observations()?;
+        for block in &block_observations {
+            if block.sequence_refs > 0 {
+                mapped_blocks = mapped_blocks.saturating_add(1);
+            }
+            total_reads = total_reads.saturating_add(block.observation.read_count);
+            total_writes = total_writes.saturating_add(block.observation.write_count);
+        }
+        let last_table_generation = self
+            .store
+            .sequences
+            .values()
+            .map(|state| state.generation)
+            .max()
+            .unwrap_or(0);
+        Ok(GpuPagedKvState {
+            contract_version: CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
+            layout: self.store.layout,
+            registered_blocks: self.store.blocks.len() as u32,
+            mapped_blocks,
+            active_sequences: self.store.sequences.len() as u32,
+            metadata_transfer_bytes: self.store.metadata_transfer_bytes.get(),
+            native_attention_paged: true,
+            total_block_reads: total_reads,
+            total_token_writes: total_writes,
+            last_table_generation,
+            registry,
+        })
+    }
+
+    pub fn last_metadata_transfer_bytes(&self) -> u64 {
+        self.last_metadata_transfer_bytes
+    }
+
+    pub fn shutdown(mut self) -> Result<GpuPagedKvState, GpuError> {
+        self.session.ensure_session_open()?;
+        let _ = self.session.synchronize();
+        self.pending_tensors.clear();
+        let mut total_reads = 0u64;
+        let mut total_writes = 0u64;
+        for observation in self.store.registry.observations() {
+            total_reads = total_reads.saturating_add(observation.read_count);
+            total_writes = total_writes.saturating_add(observation.write_count);
+        }
+        let _ = self.store.registry.request_shutdown();
+        let registry = self.store.state();
+        Ok(GpuPagedKvState {
+            contract_version: CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
+            layout: self.store.layout,
+            registered_blocks: 0,
+            mapped_blocks: 0,
+            active_sequences: 0,
+            metadata_transfer_bytes: self.store.metadata_transfer_bytes.get(),
+            native_attention_paged: true,
+            total_block_reads: total_reads,
+            total_token_writes: total_writes,
+            last_table_generation: 0,
+            registry,
+        })
+    }
+}
+
+impl Drop for GpuPagedKv {
+    fn drop(&mut self) {
+        let _ = self.session.synchronize();
+        self.pending_tensors.clear();
+        let _ = self.store.registry.request_shutdown();
+    }
+}

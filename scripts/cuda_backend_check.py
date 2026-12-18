@@ -431,6 +431,10 @@ def parse_symbols(artifact: pathlib.Path) -> dict[str, Any]:
         "ggml_backend_cuda_buffer_from_device_ptr",
         "ggml_backend_cuda_buffer_from_expert_ptrs",
         "ggml_backend_cuda_buffer_get_expert_ptr",
+        "ggml_backend_cuda_paged_kv_store",
+        "ggml_backend_cuda_paged_kv_attn",
+        "ggml_cuda_paged_kv_store",
+        "ggml_cuda_paged_kv_attn",
         "ggml_backend_is_cuda",
         "ggml_backend_cuda_get_device_count",
     ]
