@@ -1,0 +1,38 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/cuda_dense_streaming_real.rs (target/debug/build/forge-core/50821d1610b7f0ec/out/cuda_dense_streaming_real-50821d1610b7f0ec)
+
+running 2 tests
+test native_cuda_external_dense_direct_consumption_and_parity ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_external_dense_validation_id_reuse_and_shutdown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+     Running tests/gpu_backend_cuda_real.rs (target/debug/build/forge-core/b8663d956ceaef91/out/gpu_backend_cuda_real-b8663d956ceaef91)
+
+running 1 test
+test native_cuda_ggml_backend_execution_proof ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+native CUDA proof OK: gpu=NVIDIA GeForce RTX 3050 Laptop GPU pci=Some("0000:01:00.0") backend=CUDA0 buffer_type=CUDA0 mapping=PciBusId shape=[16,4]x[16,8] max_abs_diff=0.00000023841858 compute_ns=65413127 sync_wait_ns=811
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/gpu_foundation_cuda.rs (target/debug/build/forge-core/3ed357e1e716be9a/out/gpu_foundation_cuda-3ed357e1e716be9a)
+
+running 7 tests
+test cuda_cancellation_oom_churn_and_shutdown_with_pending_work ... ok
+test cuda_discovery_initialization_and_capabilities ... ok
+test cuda_external_registration_device_views_and_release_rules ... ok
+test cuda_leases_bindings_busy_and_deferred_drop ... ok
+test cuda_pinned_async_device_transfers_and_pageable_sync ... ok
+test cuda_same_stream_reuse_unordered_conflict_and_fence_handoff ... ok
+test cuda_streams_events_fences_and_cross_stream_ordering ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.64s
+

@@ -758,3 +758,73 @@ every JSON/log). Capability matrix:
 `docs/evidence/R12_2_CUDA_DENSE_STREAMING/capability_matrix.json`. At R12.2
 time R12.3 CUDA experts and R12.4 CUDA paged KV remained unsupported/future
 work (both later added above).
+
+
+## R15/R15.1 native operation safety verification
+
+R15 and R15.1 add no native patch. Validation uses the unchanged **12-patch /
+29-file** native series on pin `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b`.
+
+CPU workspace and lint commands (with the pinned native checkout configured
+through `FORGE_LLAMA_DIR` and `FORGE_LLAMA_BUILD_DIR=build`):
+
+```sh
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all -- --check
+```
+
+Historical R15 validation (before R15.1 corrections) recorded:
+
+- Top-level CPU workspace result: **524 passed, 0 failed, 67 ignored** across
+  59 test-binary summaries. The earlier aggregate of **527 passed, 0 failed,
+  67 ignored** included three child-process result lines from terminal
+  process-latch tests (`1 passed; 0 failed; 0 ignored; 0 measured; 168 filtered
+  out` each); see `docs/evidence/R15_NATIVE_OPERATION_SAFETY/README.md` for the
+  preserved raw log and clarification.
+- CPU/failpoint unit tests use child processes for terminal
+  `process_safety_observation` latch cases and cover staging quarantine,
+  initialization/shutdown gates, failed operation retention, registry
+  non-destruction and CPU-only preservation. Strict Clippy and rustfmt passed.
+- Real RTX 3050 normal-path regressions: `gpu_foundation_cuda` 7/7,
+  `gpu_backend_cuda_real` 1/1, `cuda_dense_streaming_real` 2/2,
+  `cuda_expert_streaming_real` 3/3, `cuda_async_real` 3/3,
+  `cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3, and
+  `cuda_paged_kv_real` 4/5 (the separate `FORGE_PAGED_KV_MODEL` Qwen2.5 test
+  failed at its explicit missing-environment guard; no model was fetched).
+
+R15.1 corrective validation (2026-12-18) recorded:
+
+- Workspace CPU (`cargo test --workspace --locked`, top-level summaries):
+  **531 passed, 0 failed, 68 ignored** across 59 test-binary summaries (lib
+  tests: 175 passed, 2 ignored). Strict Clippy and rustfmt passed.
+- CPU/child regression coverage includes event-destroy latch propagation,
+  poll-quarantine transition latch, completion-fence failure latch, CPU
+  preservation with Graph/Plan and fake-GPU refusal, H1 paged-KV/dispatch
+  mutator refusal, paged-copy failure/report idempotence, operation-lease
+  idempotence, and streaming process-latch resource observation.
+- Safe RTX 3050 normal-path regressions: `gpu_foundation_cuda` 7/7,
+  `gpu_backend_cuda_real` 1/1, `cuda_dense_streaming_real` 2/2,
+  `cuda_expert_streaming_real` 3/3, `cuda_async_real` 3/3,
+  `cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3.
+- `cuda_paged_kv_real` **4/4** non-model-env tests passed; the separate
+  `FORGE_PAGED_KV_MODEL` Qwen2.5 test was skipped by its documented
+  environment requirement (no model supplied or downloaded).
+- Opt-in L2 test
+  `gpu::safety::tests::cuda_failed_operation_timestamp_is_wall_clock_not_submit_time_in_child`
+  **1/1** passed on the RTX 3050 using the existing non-destructive hidden
+  local-quarantine test seam after an async D2D submission.
+
+Limitations and non-claims: no hardware event-interop failure injection, no
+GPU reset/device-loss validation, no same-process recovery guarantee, fatal
+CUDA abort (`CUDA_CHECK`/`GGML_ABORT`) remains process-fatal, quarantined
+resources can remain retained until process exit, and paged-KV leak prevention
+was not validated with allocator instrumentation. CPU/local-seam tests are not
+hardware fault-containment evidence. R13/R14 public contract versions, C
+layouts and the native patch series are unchanged. No RAMforge adoption or
+dependency-pin update is claimed. Evidence:
+`docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/` (current corrective
+evidence) and `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` (historical R15
+evidence). See `docs/R15_NATIVE_OPERATION_SAFETY.md` and
+`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`.

@@ -1,0 +1,9 @@
+test context::tests::quarantined_context_refuses_paged_kv_and_dispatch_mutators ... ok
+test gpu::async_exec::tests::completion_fence_failure_latches_and_quarantines_session_in_child ... ok
+test gpu::paged_kv::tests::failed_copy_operation_quarantines_once_and_guards_reports ... ok
+test gpu::safety::tests::cuda_failed_operation_timestamp_is_wall_clock_not_submit_time_in_child ... ignored, requires CUDA-enabled native build, CUDA runtime libs and a physical GPU
+test gpu::safety::tests::event_destroy_native_failure_latches_process_in_child ... ok
+test gpu::safety::tests::poll_quarantine_transition_latches_process_in_child ... ok
+test gpu::safety::tests::process_latch_preserves_cpu_context_and_blocks_gpu_model_load ... ok
+test native_streaming::tests::operation_lease_quarantine_is_idempotent_and_updates_resource_safety ... ok
+test native_streaming::tests::process_latch_quarantines_streaming_resource_observation_in_child ... ok

@@ -26,26 +26,42 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
-## Current public state (observed 2026-12-18)
+## Current state (updated 2026-12-18; R15/R15.1 docs reconciled 2026-12-19)
 
-The latest public implementation and contract baseline is R14 at commit
-`52dd15a949915c27042aa3f603487ee4bf8dffba` (following R13 at the same public
-line). Public `main` also carries subsequent documentation/coordination
-updates. R13 adds explicit R12.0↔ggml CUDA event/fence interop, async dense/
-expert/paged-KV handles, targeted completion waits and host-file staging; R14
-adds exact deferred-release completion, paged-KV D2D copy, sequence fork and
-transactional COW preparation. Authoritative records:
+The latest implementation and contract baseline is R15 native operation safety
+with R15.1 corrections at implementation commit
+`134c729018f2e2be15995e8268c64e8d8b27c813`, integrated as 11 additive
+implementation commits on public base
+`c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (preserving the R13/R14 code
+baseline `52dd15a949915c27042aa3f603487ee4bf8dffba`). R13 adds explicit
+R12.0↔ggml CUDA event/fence interop, async dense/expert/paged-KV handles,
+targeted completion waits and host-file staging; R14 adds exact deferred-release
+completion, paged-KV D2D copy, sequence fork and transactional COW preparation.
+R15 adds the additive `GPU_SAFETY_CONTRACT_VERSION = 1` failure-containment,
+quarantine, retention and observability contract; R15.1 corrects R15 audit
+findings without changing R13/R14 contract versions, C layouts or the native
+12-patch / 29-file series. Authoritative records:
 [`docs/R13_CUDA_ASYNC_EXECUTION.md`](docs/R13_CUDA_ASYNC_EXECUTION.md),
 [`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
+[`docs/R15_NATIVE_OPERATION_SAFETY.md`](docs/R15_NATIVE_OPERATION_SAFETY.md),
+[`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md), and evidence under
-`docs/evidence/R13_CUDA_ASYNC_EXECUTION/` and
-`docs/evidence/R14_PAGED_KV_OWNERSHIP/`.
+`docs/evidence/R13_CUDA_ASYNC_EXECUTION/`,
+`docs/evidence/R14_PAGED_KV_OWNERSHIP/`,
+`docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
+`docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`. RAMforge remains
+pinned to `52dd15a`; R15/R15.1 adoption or integration is a separate consumer
+decision and is not claimed here.
 
-Validation counts below are committed historical evidence for their stated
-milestones; this documentation reconciliation does not rerun tests or add new
-hardware validation. R15 native-operation-safety work exists only on local
-development commits beyond public `main`; it is **not** part of the public API
-or validated public contract and is not claimed here as public capability.
+Committed validation counts below are historical evidence for their stated
+milestones. R15 historical top-level workspace CPU count was **524 passed, 0
+failed, 67 ignored** (the earlier 527 aggregate included three child-process
+result lines); R15.1 corrective validation recorded workspace CPU **531 passed,
+0 failed, 68 ignored**, strict Clippy/rustfmt and safe RTX 3050 normal-path and
+timestamp regressions. No hardware fault injection, GPU reset/device-loss or
+same-process recovery is claimed; see
+[`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md)
+and [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
 ## Quickstart
 
@@ -608,6 +624,31 @@ rules. See
 and section 2.6 of
 [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
+## Native operation safety (R15 + R15.1 corrections, COMPLETE for scope)
+
+R15 adds additive `GPU_SAFETY_CONTRACT_VERSION = 1` failure classification,
+bounded failure records, per-scope and process-wide safety observations, a
+terminal process-wide GPU safety latch, failed-operation retention, and
+quarantine gating for runtime/session/streaming/Context/Model and public
+execution paths. R15.1 corrects audit findings C1–C4, H1, M1/M2 and L1/L2
+(propagation/latch consistency, completion-failure retention, public execution
+gating, Context mutator gating, idempotent counters/observations, wall-clock
+failure timestamps, and quarantined Context `paged_kv_state` retention) without
+changing contract versions or adding a native patch (series remains **12
+patches / 29 changed files**). Historical R15 validation recorded 524 top-level
+workspace CPU passed, 0 failed, 67 ignored (the earlier 527 aggregate included
+three child-process result lines) plus RTX 3050 normal-path regressions; R15.1
+recorded workspace CPU **531 passed, 0 failed, 68 ignored**, strict
+Clippy/rustfmt, and safe RTX 3050 normal-path and timestamp regressions. No
+hardware fault injection, GPU reset/device-loss, or same-process recovery is
+claimed; quarantined ownership can remain retained until process exit and fatal
+CUDA abort paths remain process-fatal. RAMforge remains pinned to `52dd15a` and
+R15/R15.1 adoption/integration is not claimed. See
+[`docs/R15_NATIVE_OPERATION_SAFETY.md`](docs/R15_NATIVE_OPERATION_SAFETY.md),
+[`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
+and section 7 of
+[`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+
 ## Controlled residency validation
 
 `forge_core::residency_experiment` provides an isolated Linux validation
@@ -684,10 +725,17 @@ and invalidation assumptions.
 - [`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
   — R14 ownership extension: deferred-release completion, paged-KV D2D
   copy/fork/COW, validation/evidence and non-claims.
+- [`docs/R15_NATIVE_OPERATION_SAFETY.md`](docs/R15_NATIVE_OPERATION_SAFETY.md)
+  — R15 native operation safety: additive safety contract, failure
+  classification, quarantine/retention, gating, recovery boundary,
+  validation/evidence and limitations.
+- [`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md)
+  — R15.1 corrective record: per-finding corrections, tests, evidence and
+  validation classification.
 - [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
-  — RAMforge handoff: R13/R14 native streaming capabilities, exact public
-  types/methods, ownership/lifetime rules, integration sequence and acceptance
-  criteria.
+  — RAMforge handoff: R13/R14 native streaming capabilities and R15/R15.1
+  operation safety, exact public types/methods, ownership/lifetime rules,
+  integration sequence and acceptance criteria.
 - [`docs/EXPERT_PLACEMENT.md`](docs/EXPERT_PLACEMENT.md) — expert placement
   modes (model storage, R11.4 static host slab, R11.8/R11.9 dynamic external
   callback resources) and lifecycle.
@@ -702,7 +750,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Documented public baseline (observed 2026-12-18; latest public implementation/contract baseline R14 at `52dd15a949915c27042aa3f603487ee4bf8dffba`; validation counts are committed historical evidence, not rerun by documentation reconciliation):** the public progression covers FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention + R13 CUDA native asynchronous execution foundation + R14 ownership extension (deferred-release completion and paged-KV copy/fork/COW). R15 native-operation-safety work is local-only and not a public milestone.
+**Documented baseline (observed 2026-12-18; R15/R15.1 docs reconciled 2026-12-19):** public `main` base is `c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (R13/R14 code baseline `52dd15a949915c27042aa3f603487ee4bf8dffba` plus documentation/coordination commits). The R15/R15.1 publication candidate adds the 11 additive implementation commits `75b7562`…`134c729` on that base; validation counts are committed historical evidence for their stated milestones, not rerun by documentation reconciliation. The progression covers FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention + R13 CUDA native asynchronous execution foundation + R14 ownership extension (deferred-release completion and paged-KV copy/fork/COW) + R15 native operation safety and R15.1 corrections (additive safety contract; no new native patch).
 
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
@@ -746,6 +794,22 @@ and invalidation assumptions.
   67 ignored**, preserved R12.x/R13 regressions and zero-leak lifecycle checks.
   Evidence: `docs/evidence/R14_PAGED_KV_OWNERSHIP/` and
   `docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`.
+- Implemented and validated (R15 + R15.1 corrections):
+  additive `GPU_SAFETY_CONTRACT_VERSION = 1` failure classification, bounded
+  failure records, scope/process safety observations and terminal process
+  latch, failed-operation retention and quarantine-aware Drop, runtime/session/
+  store/Context/Model gates (including public Backend/Graph/Plan/Tensor paths
+  in R15.1), idempotent counters and wall-clock failure timestamps, plus the
+  documented process-restart-only recovery boundary. Historical R15 top-level
+  workspace CPU: **524 passed, 0 failed, 67 ignored** (527 aggregate included
+  three child-process lines) and RTX 3050 normal-path regressions; R15.1:
+  workspace CPU **531 passed, 0 failed, 68 ignored**, strict Clippy/rustfmt,
+  RTX 3050 normal-path regressions and failed-operation timestamp test 1/1.
+  No hardware fault injection, device-loss/reset, same-process recovery or
+  RAMforge adoption is claimed. Evidence: `docs/evidence/R15_NATIVE_OPERATION_SAFETY/`,
+  `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`,
+  `docs/R15_NATIVE_OPERATION_SAFETY.md` and
+  `docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`.
 - Implemented and native-GPU-validated (R12.1 + R12.1.1):
   `forge_core::gpu::backend` explicit R12.0↔ggml device identity mapping via
   PCI bus id, resource ownership/interoperability contract (no external device
@@ -863,13 +927,15 @@ and invalidation assumptions.
   MSRV) passed on forgeCORE `113d30f`; the CUDA workflow remains manual.
 - Remaining deferred work is recorded honestly in the roadmap: R13 adds the
   explicit CUDA event/fence interop, async operation handles and targeted waits,
-  and R14 adds deferred-release completion plus paged-KV D2D copy/fork/COW, but
-  there is still no overlapped scheduler, in-flight CUDA cancellation, shared
-  stream/event adoption, full arbitrary-model GPU streaming/inference, quantized
-  async expert/paged-KV parity, backend-neutral model-level tier manager, and
-  no release tag/published crates. CUDA fault injection, device-loss/reset and
-  hardware-validated recovery claims remain outside the recorded evidence.
-  Deterministic `tiny-qwen2moe.gguf` covers all three streaming classes and real
-  dense+paged Qwen2.5-1.5B plus real dense+experts DeepSeek-Coder-V2-Lite are
-  validated separately; real-model all-three remains limited by the MLA/scope
-  constraints in the milestone documents.
+  R14 adds deferred-release completion plus paged-KV D2D copy/fork/COW, and R15
+  adds native operation-safety containment/retention/observability (with R15.1
+  corrections), but there is still no overlapped scheduler, in-flight CUDA
+  cancellation, shared stream/event adoption, full arbitrary-model GPU
+  streaming/inference, quantized async expert/paged-KV parity, backend-neutral
+  model-level tier manager, and no release tag/published crates. CUDA hardware
+  fault injection, device-loss/reset and hardware-validated recovery claims
+  remain outside the recorded evidence. Deterministic `tiny-qwen2moe.gguf`
+  covers all three streaming classes and real dense+paged Qwen2.5-1.5B plus real
+  dense+experts DeepSeek-Coder-V2-Lite are validated separately; real-model
+  all-three remains limited by the MLA/scope constraints in the milestone
+  documents. R16/R17 roadmap workstreams remain not started.

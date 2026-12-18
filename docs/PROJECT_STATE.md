@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-18 (public capability baseline through R14 ownership extension; public documentation reconciled 2026-12-18)<br>
+**As of:** 2026-12-18 (capability baseline through R15/R15.1 native operation safety; public R13/R14 baseline preserved; R15/R15.1 documentation reconciled 2026-12-19)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -31,48 +31,110 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
-## Public documentation reconciliation status (2026-12-18)
+## Documentation and capability status (2026-12-18; R15/R15.1 reconciled 2026-12-19)
 
-This status record distinguishes public implementation, public documentation,
-validated public contracts and local-only development. Cross-repository
+This status record distinguishes the public base, the R15/R15.1 publication
+candidate, documented references and validated contracts. Cross-repository
 operational history and coordination status live in the
 [Forge Engineering Hub](https://github.com/users/NeonMC23/projects/6), not in
 this repository-specific document.
 
-- **Public implementation state:** public `main` code/contract baseline is
-  `52dd15a949915c27042aa3f603487ee4bf8dffba`, containing R13 (native async
-  event/fence interop, async execution handles and variants, host-file staging)
-  and R14 ownership extension (deferred-release completion, paged-KV D2D copy,
-  fork and transactional COW), built on R12.4 and earlier milestones. The
-  public native pin remains `v0.5.0`
+- **Public base and candidate implementation:** public `main` is at
+  `c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (documentation/coordination
+  commits after the R13/R14 code baseline
+  `52dd15a949915c27042aa3f603487ee4bf8dffba`, which contains R13 native async
+  event/fence interop, async execution handles and variants, host-file staging
+  and R14 ownership extension: deferred-release completion, paged-KV D2D copy,
+  fork and transactional COW, built on R12.4 and earlier milestones). The
+  R15/R15.1 publication candidate adds 11 additive implementation commits on
+  that public base: R15 `75b7562`, `a7eacbb`, `7bc2000`, `e39fa9a`,
+  `f4241a2`; R15.1 `78462ae`, `3a1f917`, `b79288b`, `42eaa91`, `06a4ba0`,
+  `134c729`. The native pin remains `v0.5.0`
   `7fe450e19305b828c199d602c23a8337aaa1f03b` with the unchanged **12-patch /
-  29-file** series; R14 added no native patch.
-- **Publicly documented state:** `README.md`, `docs/README.md`,
-  `CHANGELOG.md` and this document are reconciled to the public R13/R14
-  baseline. Authoritative detailed records are
+  29-file** series; R15/R15.1 added no native patch.
+- **Documented state:** `README.md`, `docs/README.md`, `CHANGELOG.md`, this
+  document and the R15 references are reconciled to R15/R15.1 while preserving
+  the public R13/R14 records. Authoritative detailed records are
   [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md),
   [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
+  [`R15_NATIVE_OPERATION_SAFETY.md`](R15_NATIVE_OPERATION_SAFETY.md),
+  [`R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
   [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md),
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
-  and `docs/evidence/R13_CUDA_ASYNC_EXECUTION/` /
-  `docs/evidence/R14_PAGED_KV_OWNERSHIP/`. Documentation commits after the
-  `52dd15a` code baseline do not change implementation or public API.
-- **Latest validated public contract:** R14 ownership extension contracts
-  `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
-  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` (alongside R13
-  `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`). Evidence consists of committed
-  normal-path RTX 3050 logs plus CPU/contract/unit logs and preserved
-  regressions (R14 workspace CPU/CUDA **518 passed, 0 failed, 67 ignored**;
-  R13 **514 passed, 0 failed, 62 ignored**). This documentation reconciliation
-  inspected source exports and committed evidence but did not rerun tests or
-  perform new hardware validation.
-- **Local-only development beyond public main:** R15 native-operation-safety
-  commits exist only on a local unpushed forgeCORE development line beyond
-  public main. They are not on public `main`, not part of a published API or
-  compatible contract, and not claimed here as a validated public capability;
-  this is separate from the not-started roadmap "R15" unified multi-tier
-  resource item. Publication/validation requires a separate authorized
-  forgeCORE mission after any required fixes.
+  and `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`,
+  `docs/evidence/R14_PAGED_KV_OWNERSHIP/`,
+  `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` /
+  `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`. Documentation
+  commits after the `52dd15a` code baseline do not change R13/R14
+  implementation or contract versions.
+- **Latest validated contract:** additive R15
+  `GPU_SAFETY_CONTRACT_VERSION = 1` with R15.1 corrections (alongside R13
+  `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1` and R14
+  `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` /
+  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`). Committed evidence includes
+  historical R15 top-level CPU workspace **524 passed, 0 failed, 67 ignored**
+  (the earlier 527 aggregate included three child-process result lines) and
+  R15.1 CPU workspace **531 passed, 0 failed, 68 ignored** across 59
+  test-binary summaries, strict Clippy/rustfmt, and safe RTX 3050 normal-path
+  suites plus failed-operation timestamp test 1/1. Limitations: no hardware
+  fault injection, GPU reset/device-loss, same-process recovery or fatal-abort
+  containment; quarantined resources can remain retained until process exit;
+  paged-KV leak prevention was not validated with allocator instrumentation;
+  external model-dependent tests remained skipped (no model downloaded).
+  R15/R15.1 do not change the RAMforge dependency pin
+  (`52dd15a949915c27042aa3f603487ee4bf8dffba`) and no RAMforge adoption or
+  integration is claimed.
+- **Scope boundary:** R15 is native operation safety/fault containment and
+  recovery observability, distinct from the future R16 multi-tier resource
+  workstreams and R17 coordination/advanced-readiness workstreams; publication
+  of any roadmap update remains a separate owner decision.
+
+## R15 native operation safety and R15.1 corrections (2026-12-18)
+
+- **Contract/API:** additive `forge_core::gpu::safety` (re-exported at crate
+  root), `GPU_SAFETY_CONTRACT_VERSION = 1`,
+  `GPU_FAILURE_MESSAGE_MAX_BYTES = 256`, failure/cause/source/recovery types,
+  scope/process safety observations and read-only `safety`/
+  `safety_observation` methods on runtime, buffer, transfer, async/copy
+  handles, ggml session, streaming stores, Context and Model; additive
+  `forge-staging` safety FFI v1 with raw `CUresult` capture and per-device
+  failure/quarantine epoch counters. Existing R13/R14 contract versions, public
+  exhaustive enums, error prefixes and C/`fgpu_*` struct layouts are unchanged;
+  the native patch series remains **12 patches / 29 files**.
+- **Failure/quarantine/retention:** uncertain native completion records a
+  bounded `GpuFailure`, retains leases/tensors/native operation state,
+  quarantines the narrowest justified scope and latches a terminal process-wide
+  GPU safety state when completion cannot be proven. Failed native operations
+  retain ownership; quarantined Drop intentionally leaks until process exit
+  rather than freeing unsafe memory. The shared `NativeStreamingRegistry`
+  remains the single resource registry; quarantine is tracked in its existing
+  shared metrics/resource records.
+- **Gating/recovery/native boundary:** after quarantine, GPU contexts/sessions/
+  stores/models refuse execution and mutation; CPU-only model/context execution
+  remains available after a GPU-only latch. `Context::synchronize` becomes a
+  no-op and non-CPU `Backend::synchronize` is refused/no-op after latch;
+  `Backend::open_device`, `Graph::compute`, `Plan::compute`, eager Tensor
+  operations and `GpuGgmlSession` host transfers are gated. No in-process
+  recovery/reset API exists; process restart is the only recovery after a
+  process-wide quarantine. Hardware fatal `CUDA_CHECK`/`GGML_ABORT` paths remain
+  process-fatal and cannot be converted to Rust observations.
+- **R15.1 corrections:** fixed audit findings C1–C4, H1, M1/M2 and L1/L2:
+  event-destroy synchronization propagation and wrapper/poll native-latch
+  propagation; completion-fence failure retention and paged-copy pending-Drop
+  failure; public Backend/Graph/Plan/Tensor/session execution gating with CPU
+  preservation; Context paged-KV/dispatch mutator gating; idempotent
+  copy/operation/lease quarantine and streaming resource-safety observations;
+  wall-clock operation failure timestamps and stale last-CUDA-result reset; and
+  quarantined Context `paged_kv_state` retention.
+- **Validation/non-claims:** R15 historical evidence and R15.1 corrective
+  evidence are under `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
+  `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`; details and
+  limitations are in
+  [`R15_NATIVE_OPERATION_SAFETY.md`](R15_NATIVE_OPERATION_SAFETY.md),
+  [`R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md)
+  and [`VERIFICATION.md`](VERIFICATION.md). CPU/failpoint/child tests and
+  normal-path RTX 3050 tests are not hardware fault-injection or
+  fault-containment evidence; no Scheduler/RAMforge policy changes are made.
 
 ## R14 ownership extension — deferred-release completion and paged-KV copy/fork/COW (2026-12-18)
 
@@ -160,11 +222,12 @@ new `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`.
   concurrent compute+32 MiB H2D submission measured overlap ratio `1.0507`
   this run only. Evidence under `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`.
 - **Non-claims:** no shared stream/event adoption, no in-flight cancellation,
-  no overlapped scheduler or general speedup claim (R14), no unified
-  SSD/RAM/VRAM tier transitions or per-tier residency manager (R15), no
-  cross-resource coordination beyond the shared registry/leases (R16), no
-  multi-CUDA-backend model event API, no quantized async expert/paged-KV parity
-  claim, no arbitrary-model GPU async inference and no RAMforge changes. See
+  no overlapped scheduler or general speedup claim (future roadmap work), no
+  unified SSD/RAM/VRAM tier transitions or per-tier residency manager (future
+  roadmap work), no cross-resource coordination beyond the shared
+  registry/leases (future roadmap work), no multi-CUDA-backend model event API,
+  no quantized async expert/paged-KV parity claim, no arbitrary-model GPU async
+  inference and no RAMforge changes. See
   [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md),
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
   and [`roadmap/R13_R17_NATIVE_EXECUTION_ROADMAP.md`](roadmap/R13_R17_NATIVE_EXECUTION_ROADMAP.md).

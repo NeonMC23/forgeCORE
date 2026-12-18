@@ -1,6 +1,6 @@
-# Native Streaming Execution API — RAMforge handoff (R14 ownership extension)
+# Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension / RAMforge M3** (2026-12-18). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -525,7 +525,7 @@ Streams/events are still independent (`shared_stream=false`,
 `shared_event_or_fence=false`); event handles must be created on the same CUDA
 primary context/device. `wait_timeout`/`query` observe the real CUevent state
 after external recording. No overlap/scheduling guarantee is implied by
-submission order; R14 owns that.
+submission order; the future overlapped scheduling workstream owns that.
 
 **7. Transfer/copy accounting.** Async dense/expert/paged-KV operations perform
 zero payload copies (`copied_bytes=0`, paged `payload_copy_bytes=0`); metadata
@@ -546,9 +546,10 @@ ExternalDevice` for streaming resources; no SSD/storage placement tier exists.
 
 **9. Limitations.** No in-flight CUDA cancellation, no shared stream/event
 adoption, no multi-CUDA-backend model event API, no overlapped scheduler or
-general speedup claim (R14), no unified SSD/RAM/VRAM transition or per-tier
-residency accounting (R15), no cross-resource coordination beyond the existing
-shared registry/leases (R16), no quantized async expert/paged-KV parity claim,
+general speedup claim (future roadmap work), no unified SSD/RAM/VRAM
+transition or per-tier residency accounting (future roadmap work), no
+cross-resource coordination beyond the existing shared registry/leases (future
+roadmap work), no quantized async expert/paged-KV parity claim,
 and no arbitrary-model full GPU async inference. The R13 benchmark's async
 targeted-wait path was slower than synchronous in the measured run due to
 event/polling overhead; R13 does not claim a performance win.
@@ -566,7 +567,8 @@ resources. Before RAMforge claims integration: (a) run
 (b) run proof `status=ok` and verify `copied_bytes=0`/zero leaks, (c) validate
 its own placement/policy does not rely on unsupported cancellation/shared
 streams/multi-tier APIs, and (d) preserve truthful evidence for any overlap
-claim (R14 scheduler required for scheduling claims). Evidence:
+claim (future overlapped scheduler work required for scheduling claims).
+Evidence:
 `docs/evidence/R13_CUDA_ASYNC_EXECUTION/` and
 `docs/R13_CUDA_ASYNC_EXECUTION.md`.
 
@@ -904,3 +906,36 @@ Prior R12.3 expert evidence:
 `docs/R12_3_CUDA_EXPERT_STREAMING.md`.
 Historical R12.2 dense evidence:
 `docs/evidence/R12_2_CUDA_DENSE_STREAMING/`.
+
+
+## 7. R15/R15.1 safety handoff for RAMforge
+
+R15 adds the additive `GPU_SAFETY_CONTRACT_VERSION = 1` contract
+(`forge_core::gpu::safety`) and read-only `safety_observation`/`safety`
+methods without changing existing R12–R14 healthy-path APIs, contract versions
+or C layouts; no new native patch was added (series remains 12 patches / 29
+files). R15.1 corrects R15 propagation, retention, public execution gating,
+Context mutator gating, counter/observation, timestamp and quarantined-Drop
+details under the same contract version and without public API expansion.
+RAMforge remains pinned to `52dd15a`; adoption/integration of R15/R15.1 is a
+separate RAMforge decision and is not claimed here. RAMforge must:
+
+- check `process_safety_observation().restart_required` and scope safety
+  observations; after `Quarantined`/`ProcessRestart`, stop GPU work in that
+  scope and restart the process (or its dedicated GPU worker process);
+- never expect wrapper Drop or shutdown to reclaim quarantined VRAM; Drop
+  intentionally retains native ownership until process exit;
+- never call unsafe CUDA reset/device reset APIs and never attempt same-process
+  recovery;
+- stop using a quarantined runtime/session/store/context/model; existing
+  Context/Model methods and public Backend/Graph/Plan/Tensor/session execution
+  paths refuse GPU execution and state mutation;
+- keep CPU-only operations separate where RAMforge uses a CPU-only model; CPU
+  model/context behavior remains usable after a GPU-only process latch;
+- remember hardware fatal `CUDA_CHECK`/`GGML_ABORT` boundaries remain
+  process-fatal and have no Rust observation; CPU/failpoint/child tests and
+  normal-path RTX 3050 regressions are not hardware fault-containment evidence.
+See `docs/R15_NATIVE_OPERATION_SAFETY.md`,
+`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`,
+`docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
+`docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`.

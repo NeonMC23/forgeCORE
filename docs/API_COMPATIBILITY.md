@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4 on 2026-12-17).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1 on 2026-12-18; R15/R15.1 documentation reconciled 2026-12-19).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -314,6 +314,33 @@ lockstep.
   R12.0 async device transfers + R13 event fences; no new native patch, no host
   staging, no RAMforge policy. See
   [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md).
+- **R15 native operation safety (contract version 1):**
+  `GPU_SAFETY_CONTRACT_VERSION = 1`, `GPU_FAILURE_MESSAGE_MAX_BYTES = 256`,
+  `GpuFailure`, `GpuFailureCause`, `GpuFailureSource`, `GpuScopeHealth`,
+  `GpuRecoveryRequirement`, `GpuFailureCounters`, `GpuOperationSafetyState`,
+  `GpuOperationObservation`, `GpuResourceSafetyObservation`,
+  `GpuDeviceSafetyObservation`, `GpuRuntimeSafetyObservation`,
+  `GpuGgmlSessionSafetyObservation`, `GpuStreamingSafetyObservation`,
+  `GpuContextSafetyObservation`, `GpuModelSafetyObservation`,
+  `GpuProcessSafetyObservation`, `process_safety_observation`, and read-only
+  `safety_observation` / `safety` methods on runtime, buffer, transfer,
+  async/copy handles, session, streaming stores, Context and Model. Failed native
+  operations retain leases/tensors and quarantine the narrowest justified scope,
+  latching a terminal process-wide GPU safety state when completion cannot be
+  proven. Drop never frees quarantined ownership; process restart is the only
+  recovery. Existing exhaustive enums, C struct layouts, error prefixes and
+  R13/R14 contract versions are unchanged; native patch series stays 12
+  patches/29 files. R15.1 corrective fixes (same contract/version, no public API
+  expansion) correct event-destroy/latch propagation, completion-failure
+  retention, public Backend/Graph/session quarantine gating, Context mutator
+  gating, streaming/copy counters/observations, operation timestamps/last-CUDA
+  reset and quarantined Context `paged_kv_state` retention. R15 implementation
+  commits: `75b7562`, `a7eacbb`, `7bc2000`, `e39fa9a`, `f4241a2`; R15.1
+  corrective commits: `78462ae`, `3a1f917`, `b79288b`, `42eaa91`, `06a4ba0`,
+  `134c729` (integrated on public base `c35f08b`, preserving public R13/R14
+  code baseline `52dd15a`). See
+  [`R15_NATIVE_OPERATION_SAFETY.md`](R15_NATIVE_OPERATION_SAFETY.md) and
+  [`R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -448,3 +475,25 @@ CPU-safe `gpu_paged_kv_cpu_contract` tests (layout validation and CPU/unpaged
 refusal) and opt-in real CUDA paged-KV tests (`cuda_paged_kv_real`, 5 tests)
 for `GpuPagedKv`, `GpuPagedKvLayout`, `Context::gpu_paged_kv_*` and the shared
 `NativeStreaming*` types.
+
+
+### R15 downstream safety contract tests
+
+R15 adds CPU/failpoint unit coverage for bounded failure messages, epoch
+monotonicity, terminal process latch, staging quarantine/resource retention,
+shutdown/initialization gates, failed R13 operation retention and CPU
+preservation after a GPU-only quarantine. Tests that latch process state run in
+child processes. No hardware fault injection is claimed; existing real-CUDA
+tests remain normal-path regressions. R15.1 adds child-process/CPU coverage for
+event-destroy/native latch propagation, poll-quarantine transition latch,
+post-submission completion-fence failure, public Backend/Graph/Plan CPU
+preservation and GPU refusal, quarantined Context paged-KV/dispatch mutators,
+idempotent copy/lease quarantine, streaming process-latch observations, plus an
+opt-in RTX 3050 failed-operation wall-clock timestamp test. Historical R15
+validation recorded 524 top-level passed, 0 failed, 67 ignored (the earlier 527
+aggregate included three child-process result lines); R15.1 corrective
+validation recorded workspace CPU **531 passed, 0 failed, 68 ignored**, strict
+Clippy/rustfmt, safe RTX 3050 normal-path suites and the timestamp test 1/1.
+No hardware fault injection, GPU reset, device-loss or same-process recovery
+is claimed. See `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
+`docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`.

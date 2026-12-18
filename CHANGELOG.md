@@ -5,6 +5,66 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — R15 native operation safety and R15.1 corrections (2026-12-18)
+
+Implementation commits (in dependency order on public base `c35f08b`):
+R15 `75b7562`, `a7eacbb`, `7bc2000`, `e39fa9a`, `f4241a2`; R15.1 `78462ae`,
+`3a1f917`, `b79288b`, `42eaa91`, `06a4ba0`, `134c729`.
+
+### Added
+
+- Additive `gpu::safety` contract (`GPU_SAFETY_CONTRACT_VERSION = 1`), bounded
+  failure records, process/scope safety observations and terminal process-wide
+  GPU safety latch; read-only safety methods on runtime, buffer, transfer,
+  async/copy handles, ggml session, streaming stores, Context and Model.
+- `forge-staging` safety FFI v1 (existing C struct layouts unchanged), raw
+  CUresult capture, per-device quarantine/failure epoch/counters and
+  non-destructive runtime drain/destroy checks.
+- CPU/failpoint and child-process tests for quarantine, retention, shutdown and
+  CPU-only preservation; real RTX 3050 normal-path regressions preserved.
+
+### Fixed
+
+- Failed R12.0 transfers, R13 async operations and R14 paged-KV copies retain
+  leases/tensors/native operation state instead of releasing on a failed event
+  query/wait; `GpuAsyncTensor::wait` never returns an output for a failed
+  operation; quarantined Drop leaks ownership until process exit instead of
+  freeing unsafe memory.
+- GPU-capable Context decode failures, model/residency mutation and GPU store
+  mutations are gated after quarantine; CPU-only behavior and retry paths are
+  preserved. Native patch series remains 12 patches / 29 files; fatal
+  `CUDA_CHECK`/`GGML_ABORT` paths remain process-fatal and are documented.
+
+### R15.1 corrections (2026-12-18)
+
+- Corrected re-investigated R15 findings C1–C4, H1, M1/M2 and L1/L2 without
+  public API/contract changes: event-destroy synchronization propagation and
+  wrapper/poll latch propagation; post-submission completion-fence failure
+  retention and paged-copy pending-Drop failure; public Backend/Graph/Plan/eager
+  Tensor/session execution gating after the process latch with CPU preservation;
+  Context paged-KV/dispatch mutator gating; idempotent copy/lease quarantine and
+  streaming resource-safety observations under process latch; wall-clock
+  operation failure timestamps and stale last-CUDA-result reset; and retention
+  of `paged_kv_state` host blocks on quarantined Context Drop.
+- Validation: workspace CPU **531 passed, 0 failed, 68 ignored**; strict
+  Clippy/rustfmt passed; safe RTX 3050 timestamp test 1/1 and preserved
+  normal-path foundation/backend/dense/expert/async/deferred-release/ownership
+  suites plus `cuda_paged_kv_real` 4/4 non-model-env tests. No model was
+  downloaded and no hardware fault injection/reset was performed.
+  R13/R14 public contract versions, C layouts and the 12-patch / 29-file native
+  series are unchanged. See `docs/R15_NATIVE_OPERATION_SAFETY.md`,
+  `docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md` and
+  `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`.
+
+### Historical R15 evidence note
+
+- The historical R15 workspace CPU log records 59 top-level test-binary
+  summaries totaling **524 passed, 0 failed, 67 ignored**, plus three
+  child-process result lines (`1 passed` each with 168 filtered out) from
+  terminal process-latch tests. The earlier 527 aggregate included those three
+  child-process lines; the raw log is preserved with that clarification in
+  `docs/evidence/R15_NATIVE_OPERATION_SAFETY/README.md`.
+
 ## Unreleased — R14 ownership extension: deferred-release completion and paged-KV copy/fork/COW (2026-12-18)
 
 ### Added
