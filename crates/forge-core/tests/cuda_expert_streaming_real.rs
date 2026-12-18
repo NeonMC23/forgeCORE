@@ -1143,3 +1143,186 @@ fn native_cuda_external_experts_shared_sessions_validation_and_release() {
     drop(stream);
     assert!(runtime.shutdown().is_ok());
 }
+
+fn run_model_release_sync_case(
+    runtime: &GpuRuntime,
+    device: GpuDeviceId,
+    stream: &GpuStream,
+    model: &Model,
+    tensor_name: &str,
+    layer: u32,
+    n_expert: u32,
+    dtype: DType,
+    shape: [usize; 2],
+    slice_bytes: usize,
+    full_bytes: &[u8],
+    base_resource_id: u64,
+    with_completion: bool,
+) {
+    let mut context = Context::open(model, &context_options()).expect("GPU model context");
+    context
+        .gpu_expert_streaming_open(runtime, device)
+        .expect("open model GPU expert streaming");
+    let mut owners = Vec::new();
+    let mut refs = Vec::new();
+    for expert in 0..n_expert {
+        let owner = runtime
+            .allocate_device(device, slice_bytes as u64)
+            .expect("allocate external expert slice");
+        let view = owner
+            .device_view(0, slice_bytes as u64, GpuMemoryAccess::ReadOnly)
+            .expect("external expert read-only view");
+        let resource_id = base_resource_id + u64::from(expert);
+        let observation = context
+            .gpu_expert_register_buffer(
+                view,
+                GpuExpertBufferDescriptor::new(
+                    resource_id,
+                    1,
+                    tensor_name,
+                    layer,
+                    expert,
+                    n_expert,
+                    dtype,
+                    shape,
+                ),
+            )
+            .expect("register model external expert");
+        assert!(observation.direct_pointer_binding_verified);
+        assert_eq!(observation.copied_bytes, 0);
+        let mut host = runtime
+            .allocate_host_pinned(device, slice_bytes as u64)
+            .expect("pinned expert host upload");
+        let start = expert as usize * slice_bytes;
+        upload_bytes(
+            runtime,
+            stream,
+            &host,
+            &owner,
+            &full_bytes[start..start + slice_bytes],
+        );
+        host.release().expect("pinned host release");
+        refs.push(NativeStreamingResourceRef::new(resource_id, 1));
+        owners.push(owner);
+    }
+    context
+        .gpu_expert_bind_group(tensor_name, &refs, 0)
+        .expect("bind model expert group");
+    let _logits = decode_tokens(&mut context, model.vocab_size().unwrap(), &[1, 2]);
+    // Deliberately do not query `gpu_expert_resources`/`gpu_expert_state`
+    // between decode and release. Native unregister must not discard the
+    // native consumption counters before they are synchronized.
+    context
+        .gpu_expert_unbind_group(tensor_name, &refs, 0)
+        .expect("unbind model expert group");
+    let mut completions = Vec::new();
+    for reference in &refs {
+        if with_completion {
+            let (outcome, completion) = context
+                .gpu_expert_release_buffer_with_completion(
+                    reference.resource_id,
+                    reference.resource_generation,
+                )
+                .expect("release model expert with completion");
+            assert!(!outcome.was_bound);
+            assert!(
+                completion.is_destroyed(),
+                "unretained model expert payload should destroy immediately"
+            );
+            completions.push(completion);
+        } else {
+            let outcome = context
+                .gpu_expert_release_buffer(reference.resource_id, reference.resource_generation)
+                .expect("release model expert");
+            assert!(!outcome.was_bound);
+        }
+    }
+    let state = context.gpu_expert_state().expect("model expert state");
+    assert!(
+        state.total_consumptions > 0,
+        "native CUDA consumption counts were lost when releasing before an observation query (with_completion={with_completion})"
+    );
+    assert_eq!(state.live_resources, 0);
+    assert_eq!(state.bound_resources, 0);
+    assert_eq!(state.copied_bytes, 0);
+    for owner in &mut owners {
+        assert_eq!(owner.info().unwrap().view_count, 0);
+    }
+    for mut owner in owners {
+        owner.release().expect("release external expert owner");
+    }
+    drop(completions);
+    drop(context);
+}
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_external_experts_release_syncs_native_consumption_counts() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    let (runtime, device) = mapped_cuda();
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("R12 transfer stream");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == ExpertTensorKind::Routed
+                && tensor.layer == Some(0)
+                && tensor.n_expert > 0
+        })
+        .expect("layer-0 routed expert tensor");
+    let layer = tensor.layer.expect("routed tensor layer");
+    let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes = tensor.slice_bytes as usize;
+    let mut full_bytes = vec![0u8; tensor.tensor_bytes as usize];
+    gpu_model
+        .read_tensor_bytes(&tensor.name, 0, &mut full_bytes)
+        .expect("read routed expert tensor");
+    run_model_release_sync_case(
+        &runtime,
+        device,
+        &stream,
+        &gpu_model,
+        &tensor.name,
+        layer,
+        tensor.n_expert,
+        dtype,
+        shape,
+        slice_bytes,
+        &full_bytes,
+        300,
+        false,
+    );
+    run_model_release_sync_case(
+        &runtime,
+        device,
+        &stream,
+        &gpu_model,
+        &tensor.name,
+        layer,
+        tensor.n_expert,
+        dtype,
+        shape,
+        slice_bytes,
+        &full_bytes,
+        400,
+        true,
+    );
+    drop(stream);
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime
+        .shutdown()
+        .expect("runtime shutdown after release-sync proof");
+}

@@ -1822,6 +1822,12 @@ impl ContextGpuExpertStreaming {
                 "expert resource must be unbound before release".to_string(),
             ));
         }
+        // Native model-level consumption counters live on the native stream
+        // resource and are removed by native unregister. Synchronize them into
+        // the shared registry before unregistering so consumption evidence is
+        // preserved even when the caller releases without a prior observation
+        // or state query.
+        self.sync_from_native(raw_ctx)?;
         let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
         self.native_unregister(raw_ctx, reference)?;
         self.store.release(resource_id, resource_generation)
@@ -1862,6 +1868,9 @@ impl ContextGpuExpertStreaming {
                 "expert resource must be unbound before release".to_string(),
             ));
         }
+        // See release_expert_buffer: capture native consumption counts before
+        // native unregister removes the per-resource native record.
+        self.sync_from_native(raw_ctx)?;
         let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
         self.native_unregister(raw_ctx, reference)?;
         self.store
