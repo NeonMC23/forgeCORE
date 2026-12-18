@@ -5,7 +5,8 @@ mod support;
 use forge_core::model::set_log_quiet;
 use forge_core::{
     Context, ContextOptions, DType, GpuBackend, GpuDeviceKind, GpuError, GpuPagedKv,
-    GpuPagedKvLayout, GpuRuntime, Model, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
+    GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout, GpuRuntime, Model,
+    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
 };
 
 fn valid_layout() -> GpuPagedKvLayout {
@@ -19,6 +20,17 @@ fn valid_layout() -> GpuPagedKvLayout {
         dtype_k: DType::F32,
         dtype_v: DType::F32,
     }
+}
+
+#[test]
+fn gpu_paged_kv_ownership_contract_is_versioned_and_additive() {
+    assert_eq!(CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, 1);
+    let destination = GpuPagedKvCowDestination::new(10, 1003, 1);
+    assert_eq!(destination.source_block_id, 10);
+    assert_eq!(destination.destination_resource_id, 1003);
+    assert_eq!(destination.destination_resource_generation, 1);
+    assert_ne!(GpuPagedKvCopyState::Pending, GpuPagedKvCopyState::Completed);
+    assert_ne!(GpuPagedKvCopyState::Completed, GpuPagedKvCopyState::Failed);
 }
 
 #[test]

@@ -1,0 +1,760 @@
+//! Real CUDA native paged-KV D2D copy, fork and COW validation (R14/Milestone B).
+
+mod support;
+
+use std::time::Duration;
+
+use forge_core::model::set_log_quiet;
+use forge_core::{
+    Context, ContextOptions, DType, FlashAttnType, GpuBackend, GpuBuffer, GpuDeviceId, GpuError,
+    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuPagedKv,
+    GpuPagedKvBlockDescriptor, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout,
+    GpuRuntime, GpuStream, GpuStreamKind, GpuTransferDirection, GpuTransferRequest, Model,
+    ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode, Tensor,
+    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+};
+
+fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
+    let runtime = GpuRuntime::new().expect("GPU runtime");
+    let integration = runtime.ggml_integration().expect("integration");
+    assert!(matches!(
+        integration.status,
+        GpuGgmlIntegrationStatus::NativeCudaAvailable { .. }
+    ));
+    let mapping = integration
+        .mappings
+        .iter()
+        .find_map(|state| match state {
+            GpuGgmlDeviceMappingState::Mapped(mapping) if mapping.backend == GpuBackend::Cuda => {
+                Some(mapping)
+            }
+            _ => None,
+        })
+        .expect("mapped CUDA");
+    let initialized = runtime
+        .initialize_device(mapping.gpu_device)
+        .expect("init CUDA");
+    assert!(initialized.available);
+    (runtime, mapping.gpu_device)
+}
+
+fn download(runtime: &GpuRuntime, stream: &GpuStream, device: &GpuBuffer, bytes: usize) -> Vec<u8> {
+    let host = runtime
+        .allocate_host_pinned(device.device(), bytes as u64)
+        .expect("pinned readback");
+    let transfer = runtime
+        .submit_transfer(
+            stream,
+            GpuTransferRequest::between(device, 0, &host, 0, bytes as u64),
+        )
+        .expect("submit D2H");
+    assert!(transfer.wait().expect("wait D2H").completed);
+    let mut out = vec![0u8; bytes];
+    host.read_host(0, &mut out).expect("read readback");
+    let mut host = host;
+    host.release().expect("release readback host");
+    out
+}
+
+fn f32_value(layer: u32, pos: u32, h: u32, d: u32, salt: u32) -> f32 {
+    let raw = (layer * 97 + pos * 53 + h * 29 + d * 17 + salt * 31) % 101;
+    raw as f32 / 50.0 - 1.0
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_paged_kv_d2d_copy_and_stream_ordering() {
+    assert_eq!(CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, 1);
+    let (runtime, device) = mapped_cuda();
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: 2,
+        n_head_kv: 1,
+        head_dim_k: 8,
+        head_dim_v: 8,
+        block_tokens: 2,
+        dtype_k: DType::F32,
+        dtype_v: DType::F32,
+    };
+    let derived = layout.validate().unwrap();
+    let mut gpu = GpuPagedKv::open(&runtime, device, layout).expect("open paged");
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("stream");
+    let mut owners = Vec::new();
+    for (index, (block_id, resource_id)) in [(10u64, 1001u64), (20u64, 1002u64), (30u64, 1003u64)]
+        .into_iter()
+        .enumerate()
+    {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        gpu.register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(
+                resource_id,
+                1,
+                block_id,
+                1,
+                index == 2, // block 30 immutable destination test
+            ),
+        )
+        .expect("register block");
+        owners.push((owner_k, owner_v));
+    }
+    let backend = gpu.session().backend().clone();
+    let positions = [0i32, 1];
+    let k_values: Vec<f32> = (0..2u32)
+        .flat_map(|t| (0..8u32).map(move |d| f32_value(0, t, 0, d, 0)))
+        .collect();
+    let v_values: Vec<f32> = (0..2u32)
+        .flat_map(|t| (0..8u32).map(move |d| f32_value(0, t, 0, d, 7)))
+        .collect();
+    let k_tensor = Tensor::from_f32(&backend, &[8, 1, 2], &k_values).unwrap();
+    let v_tensor = Tensor::from_f32(&backend, &[8, 1, 2], &v_values).unwrap();
+    // Store source values into block 10 (sequence 0).
+    gpu.bind_sequence(0, 1, 0, &[10], 2).unwrap();
+    gpu.store_layer(0, 0, &positions, &k_tensor, &v_tensor)
+        .expect("store source block");
+    gpu.synchronize().unwrap();
+
+    // Destination block 20 starts unmapped; submit the D2D copy, then bind a
+    // destination sequence to block 20 and queue attention on the ggml stream
+    // waiting only on the copy completion fence.
+    let stats_before = runtime.stats().unwrap();
+    let mut copy = gpu
+        .copy_block(1001, 1, 1002, 1, &stream)
+        .expect("submit D2D copy");
+    assert_eq!(copy.state(), GpuPagedKvCopyState::Pending);
+    gpu.bind_sequence(1, 1, 0, &[20], 2).unwrap();
+    let obs = copy.observation().clone();
+    assert!(obs.async_d2d);
+    assert_eq!(obs.k_direction, GpuTransferDirection::DeviceToDevice);
+    assert_eq!(obs.v_direction, GpuTransferDirection::DeviceToDevice);
+    assert_eq!(obs.host_staging_bytes, 0);
+    assert_eq!(
+        obs.total_bytes,
+        derived.block_bytes_k + derived.block_bytes_v
+    );
+    assert_eq!(
+        obs.total_bytes,
+        copy.observation().k_bytes + copy.observation().v_bytes
+    );
+
+    // Queue attention on the ggml stream after waiting on the copy's
+    // completion fence; no global backend/device synchronization is used.
+    let scale = 1.0f32 / 8.0f32.sqrt();
+    let q_values = vec![0.25f32; 2 * 8];
+    let q_tensor = Tensor::from_f32(&backend, &[8, 2, 1], &q_values).unwrap();
+    gpu.session()
+        .wait_for_fence(copy.completion_fence())
+        .expect("ggml waits on copy fence");
+    let output = gpu
+        .attn_layer(0, &q_tensor, &[1], &[1], true, scale)
+        .expect("attn after copy ordering");
+    gpu.synchronize().unwrap();
+    let got_attn = output.to_vec_f32().unwrap();
+    // Expected attention over copied block 20 values (committed positions 0,1).
+    let mut expected = [0.0f32; 2 * 8];
+    let scores: Vec<f32> = (0..2usize)
+        .map(|t| {
+            let dot: f32 = (0..8usize).map(|d| 0.25f32 * k_values[t * 8 + d]).sum();
+            dot * scale
+        })
+        .collect();
+    let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f32 = scores.iter().map(|s| (s - max).exp()).sum();
+    for h in 0..2u32 {
+        for d in 0..8u32 {
+            let mut acc = 0.0f32;
+            for pk in 0..2usize {
+                let w = (scores[pk] - max).exp() / sum;
+                acc += w * v_values[pk * 8 + d as usize];
+            }
+            expected[(h * 8 + d) as usize] = acc;
+        }
+    }
+    let diff = got_attn
+        .iter()
+        .zip(expected.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(diff <= 1e-4, "attention over copied block diff={diff}");
+
+    assert_eq!(
+        copy.wait_timeout(Duration::from_secs(5)).unwrap(),
+        GpuPagedKvCopyState::Completed
+    );
+    let (k_report, v_report) = copy.transfer_reports().unwrap();
+    assert!(k_report.completed && v_report.completed);
+    assert_eq!(k_report.direction, GpuTransferDirection::DeviceToDevice);
+    assert_eq!(v_report.direction, GpuTransferDirection::DeviceToDevice);
+    assert!(k_report.asynchronous && v_report.asynchronous);
+    assert!(!k_report.pinned_host && !v_report.pinned_host);
+    let stats_after = runtime.stats().unwrap();
+    assert_eq!(stats_after.h2d_bytes, stats_before.h2d_bytes);
+    assert_eq!(stats_after.d2h_bytes, stats_before.d2h_bytes);
+    assert_eq!(stats_after.h2h_bytes, stats_before.h2h_bytes);
+    assert_eq!(
+        stats_after.d2d_bytes,
+        stats_before.d2d_bytes + derived.block_bytes_k + derived.block_bytes_v
+    );
+    println!(
+        "D2D copy evidence: bytes={} d2d_delta={} h2d_delta={} d2h_delta={} host_staging_bytes={} stream_ordering=event_fence",
+        obs.total_bytes,
+        stats_after.d2d_bytes - stats_before.d2d_bytes,
+        stats_after.h2d_bytes - stats_before.h2d_bytes,
+        stats_after.d2h_bytes - stats_before.d2h_bytes,
+        obs.host_staging_bytes,
+    );
+
+    // Compare external destination bytes directly (test-only readback).
+    let src_k = download(
+        &runtime,
+        &stream,
+        &owners[0].0,
+        derived.block_bytes_k as usize,
+    );
+    let dst_k = download(
+        &runtime,
+        &stream,
+        &owners[1].0,
+        derived.block_bytes_k as usize,
+    );
+    assert_eq!(src_k, dst_k);
+    let src_v = download(
+        &runtime,
+        &stream,
+        &owners[0].1,
+        derived.block_bytes_v as usize,
+    );
+    let dst_v = download(
+        &runtime,
+        &stream,
+        &owners[1].1,
+        derived.block_bytes_v as usize,
+    );
+    assert_eq!(src_v, dst_v);
+    drop(copy);
+
+    // Negative copy validation: mapped or immutable destination rejected.
+    let mapped = gpu.copy_block(1001, 1, 1002, 1, &stream).err().unwrap();
+    assert!(matches!(mapped, GpuError::Busy(_)), "{mapped:?}");
+    let immutable = gpu.copy_block(1001, 1, 1003, 1, &stream).err().unwrap();
+    assert!(
+        matches!(immutable, GpuError::Unsupported(_)),
+        "{immutable:?}"
+    );
+    let same = gpu.copy_block(1001, 1, 1001, 1, &stream).err().unwrap();
+    assert!(matches!(same, GpuError::InvalidArgument(_)), "{same:?}");
+
+    // Release while copy pending: release source/destination blocks after
+    // unbinding sequences, with destination release deferred by copy leases.
+    gpu.unbind_sequence(0, 1).unwrap();
+    gpu.unbind_sequence(1, 1).unwrap();
+    // submit a copy from block 10 to block 20 again (both now unmapped).
+    let mut pending = gpu
+        .copy_block(1001, 1, 1002, 1, &stream)
+        .expect("copy for release");
+    let (_, release_completion) = gpu
+        .release_block_with_completion(1002, 1)
+        .expect("release destination while copy pending");
+    let waiting = release_completion.query();
+    assert!(
+        waiting.release_requested && !waiting.destroyed && waiting.deferred,
+        "{waiting:?}"
+    );
+    assert_eq!(
+        pending.wait_timeout(Duration::from_secs(5)).unwrap(),
+        GpuPagedKvCopyState::Completed
+    );
+    // Dropping copy releases its leases, which lets deferred payload drop.
+    drop(pending);
+    let done = release_completion
+        .wait_timeout(Duration::from_secs(5))
+        .expect("destination destroyed after copy leases drop");
+    assert!(done.destroyed);
+    // Release remaining blocks.
+    let lease = gpu
+        .acquire_operation_lease(&[NativeStreamingResourceRef::new(1001, 1)])
+        .unwrap();
+    let release_src = gpu
+        .release_block_with_completion(1001, 1)
+        .expect("release source");
+    assert!(release_src.0.deferred);
+    drop(lease);
+    assert!(
+        release_src
+            .1
+            .wait_timeout(Duration::from_secs(5))
+            .unwrap()
+            .destroyed
+    );
+    let (_, c3) = gpu.release_block_with_completion(1003, 1).unwrap();
+    assert!(c3.is_destroyed());
+    let state = gpu.shutdown().unwrap();
+    assert_eq!(state.registry.live_resources, 0);
+    assert_eq!(state.registry.inflight_operations, 0);
+    for (mut k, mut v) in owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().unwrap();
+        v.release().unwrap();
+    }
+    let mut stream = stream;
+    stream.release().unwrap();
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_paged_kv_fork_cow_transaction_and_ownership() {
+    let (runtime, device) = mapped_cuda();
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: 2,
+        n_head_kv: 1,
+        head_dim_k: 8,
+        head_dim_v: 8,
+        block_tokens: 2,
+        dtype_k: DType::F32,
+        dtype_v: DType::F32,
+    };
+    let derived = layout.validate().unwrap();
+    let mut gpu = GpuPagedKv::open(&runtime, device, layout).expect("open paged");
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .unwrap();
+    let mut owners = Vec::new();
+    for (block_id, resource_id) in [(10u64, 1001u64), (20, 1002), (30, 1003), (40, 1004)] {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        gpu.register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(resource_id, 1, block_id, 1, false),
+        )
+        .unwrap();
+        owners.push((owner_k, owner_v));
+    }
+    let backend = gpu.session().backend().clone();
+    // Sequence 0 uses blocks 10 and 20; store 3 tokens (block10 positions 0,1; block20 position 2).
+    gpu.bind_sequence(0, 1, 0, &[10, 20], 3).unwrap();
+    let positions = [0i32, 1, 2];
+    let k_values: Vec<f32> = (0..3u32)
+        .flat_map(|t| (0..8u32).map(move |d| f32_value(0, t, 0, d, 0)))
+        .collect();
+    let v_values: Vec<f32> = (0..3u32)
+        .flat_map(|t| (0..8u32).map(move |d| f32_value(0, t, 0, d, 7)))
+        .collect();
+    let k_tensor = Tensor::from_f32(&backend, &[8, 1, 3], &k_values).unwrap();
+    let v_tensor = Tensor::from_f32(&backend, &[8, 1, 3], &v_values).unwrap();
+    gpu.store_layer(0, 0, &positions, &k_tensor, &v_tensor)
+        .unwrap();
+    gpu.synchronize().unwrap();
+
+    // Fork sequence 0 -> sequence 1 sharing blocks; fork failure rolls back.
+    let fork = gpu.fork_sequence(0, 1, 1, 0).expect("fork sequence");
+    assert_eq!(fork.block_ids, vec![10, 20]);
+    assert_eq!(fork.committed_tokens, 3);
+    assert_eq!(fork.generation, 1);
+    let shared = gpu.shared_blocks().unwrap();
+    assert_eq!(shared.len(), 2);
+    assert!(shared.iter().all(|b| b.shared() && b.sequence_refs == 2));
+    // Stale destination generation fails without modifying sequence 1.
+    let stale = gpu.fork_sequence(0, 1, 2, 0).err().unwrap();
+    assert!(matches!(stale, GpuError::StaleGeneration(_)), "{stale:?}");
+    assert_eq!(gpu.sequence(1).unwrap().block_ids, vec![10, 20]);
+    assert_eq!(gpu.sequence(1).unwrap().generation, 1);
+    // Missing source fails.
+    assert!(matches!(
+        gpu.fork_sequence(9, 2, 1, 0),
+        Err(GpuError::NotFound(_))
+    ));
+
+    // Shared blocks reject direct writes (both sequences) and release.
+    let bad_k = Tensor::from_f32(&backend, &[8, 1, 1], &[0.0; 8]).unwrap();
+    let bad_v = Tensor::from_f32(&backend, &[8, 1, 1], &[0.0; 8]).unwrap();
+    assert!(matches!(
+        gpu.store_layer(0, 0, &[0], &bad_k, &bad_v),
+        Err(GpuError::Unsupported(_))
+    ));
+    assert!(matches!(
+        gpu.store_layer(1, 0, &[0], &bad_k, &bad_v),
+        Err(GpuError::Unsupported(_))
+    ));
+    assert!(matches!(gpu.release_block(1001, 1), Err(GpuError::Busy(_))));
+
+    // Copy/COW submission failure rollback: a stream from another R12.0
+    // runtime fails during D2D submission after planning; the original mapping
+    // must remain unchanged and the spare destination stays unmapped/private.
+    let foreign_runtime = GpuRuntime::new().expect("second runtime");
+    let foreign_cpu = foreign_runtime
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.backend == GpuBackend::Cpu)
+        .unwrap()
+        .id;
+    let foreign_stream = foreign_runtime.default_stream(foreign_cpu).unwrap();
+    let rollback = gpu
+        .cow_prepare_write(
+            0,
+            &[0],
+            &[GpuPagedKvCowDestination::new(10, 1004, 1)],
+            1,
+            &foreign_stream,
+        )
+        .expect_err("foreign runtime stream must fail D2D submission");
+    assert!(
+        matches!(rollback, GpuError::InvalidArgument(_)),
+        "{rollback:?}"
+    );
+    assert_eq!(gpu.sequence(0).unwrap().block_ids, vec![10, 20]);
+    assert_eq!(gpu.sequence(0).unwrap().generation, 1);
+    assert_eq!(gpu.block_observation(1004, 1).unwrap().sequence_refs, 0);
+    drop(foreign_stream);
+    foreign_runtime.shutdown().unwrap();
+
+    // COW prep for sequence 1 position 0 (shared block 10 -> spare block 30).
+    let dest = [GpuPagedKvCowDestination::new(10, 1003, 1)];
+    let stats_before = runtime.stats().unwrap();
+    let cow = gpu
+        .cow_prepare_write(1, &[0], &dest, 1, &stream)
+        .expect("cow prepare");
+    assert!(cow.changed);
+    assert_eq!(cow.sequence.block_ids, vec![30, 20]);
+    assert_eq!(cow.sequence.generation, 2);
+    assert_eq!(cow.copied_blocks.len(), 1);
+    assert_eq!(cow.copied_blocks[0].source_block_id, 10);
+    assert_eq!(cow.copied_blocks[0].destination_block_id, 30);
+    assert_eq!(cow.copied_blocks[0].host_staging_bytes, 0);
+    assert_eq!(
+        cow.bytes_copied,
+        derived.block_bytes_k + derived.block_bytes_v
+    );
+    assert_eq!(cow.host_staging_bytes, 0);
+    let stats_after = runtime.stats().unwrap();
+    assert_eq!(stats_after.h2d_bytes, stats_before.h2d_bytes);
+    assert_eq!(stats_after.d2h_bytes, stats_before.d2h_bytes);
+    assert_eq!(
+        stats_after.d2d_bytes,
+        stats_before.d2d_bytes + cow.bytes_copied
+    );
+    println!(
+        "Fork/COW evidence: fork_shared_refs={} cow_copied_blocks={} cow_bytes={} cow_d2d_delta={} host_staging_bytes={} seq1_gen_after={} subsequent_private_noop={}",
+        shared.len(),
+        cow.copied_blocks.len(),
+        cow.bytes_copied,
+        stats_after.d2d_bytes - stats_before.d2d_bytes,
+        cow.host_staging_bytes,
+        cow.sequence.generation,
+        !gpu.cow_prepare_write(1, &[0], &[], 2, &stream).expect("noop").changed,
+    );
+    // Original sequence unchanged; block 20 still shared by both sequences.
+    assert_eq!(gpu.sequence(0).unwrap().block_ids, vec![10, 20]);
+    let shared_after = gpu.shared_blocks().unwrap();
+    assert_eq!(shared_after.len(), 1);
+    assert_eq!(shared_after[0].block_id, 20);
+    assert_eq!(shared_after[0].sequence_refs, 2);
+    let obs30 = gpu.block_observation(1003, 1).unwrap();
+    assert_eq!(obs30.sequence_refs, 1);
+    assert!(obs30.mutable_private());
+
+    // COW copied the original K/V payload: attention on sequence 1 before write
+    // matches attention on original sequence 0.
+    let scale = 1.0f32 / 8.0f32.sqrt();
+    let q_values = vec![0.25f32; 2 * 8];
+    let q_tensor = Tensor::from_f32(&backend, &[8, 2, 1], &q_values).unwrap();
+    let attn0 = gpu
+        .attn_layer(0, &q_tensor, &[2], &[0], true, scale)
+        .unwrap()
+        .to_vec_f32()
+        .unwrap();
+    let attn1 = gpu
+        .attn_layer(0, &q_tensor, &[2], &[1], true, scale)
+        .unwrap()
+        .to_vec_f32()
+        .unwrap();
+    let diff = attn0
+        .iter()
+        .zip(attn1.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(diff <= 1e-4, "COW copied payload attention diff={diff}");
+
+    // Transactional failures preserve original mapping.
+    let missing = gpu
+        .cow_prepare_write(1, &[2], &[], 2, &stream)
+        .expect_err("missing destination for shared block 20");
+    assert!(
+        matches!(missing, GpuError::InvalidArgument(_)),
+        "{missing:?}"
+    );
+    assert_eq!(gpu.sequence(1).unwrap().block_ids, vec![30, 20]);
+    assert_eq!(gpu.sequence(1).unwrap().generation, 2);
+    let mapped_dest = gpu
+        .cow_prepare_write(
+            1,
+            &[2],
+            &[GpuPagedKvCowDestination::new(20, 1001, 1)],
+            2,
+            &stream,
+        )
+        .expect_err("destination is already mapped");
+    assert!(matches!(mapped_dest, GpuError::Busy(_)), "{mapped_dest:?}");
+    let stale_cow = gpu
+        .cow_prepare_write(
+            1,
+            &[2],
+            &[GpuPagedKvCowDestination::new(20, 1004, 1)],
+            1,
+            &stream,
+        )
+        .expect_err("stale sequence generation");
+    assert!(
+        matches!(stale_cow, GpuError::StaleGeneration(_)),
+        "{stale_cow:?}"
+    );
+    assert_eq!(gpu.sequence(1).unwrap().block_ids, vec![30, 20]);
+
+    // Write to the now-private block 30 succeeds; subsequent COW is a no-op.
+    let new_k = Tensor::from_f32(&backend, &[8, 1, 1], &[0.5f32; 8]).unwrap();
+    let new_v = Tensor::from_f32(&backend, &[8, 1, 1], &[-0.5f32; 8]).unwrap();
+    let noop = gpu
+        .cow_prepare_write(1, &[0], &[], 2, &stream)
+        .expect("private block needs no COW");
+    assert!(!noop.changed);
+    assert!(noop.copied_blocks.is_empty());
+    assert_eq!(noop.bytes_copied, 0);
+    assert_eq!(noop.sequence.generation, 2);
+    gpu.store_layer(1, 0, &[0], &new_k, &new_v)
+        .expect("store private block");
+    gpu.synchronize().unwrap();
+    let attn1_after = gpu
+        .attn_layer(0, &q_tensor, &[2], &[1], true, scale)
+        .unwrap()
+        .to_vec_f32()
+        .unwrap();
+    let changed = attn0
+        .iter()
+        .zip(attn1_after.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        changed > 1e-3,
+        "COW private write did not change sequence 1: {changed}"
+    );
+    let attn0_again = gpu
+        .attn_layer(0, &q_tensor, &[2], &[0], true, scale)
+        .unwrap()
+        .to_vec_f32()
+        .unwrap();
+    let original_diff = attn0
+        .iter()
+        .zip(attn0_again.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        original_diff <= 1e-4,
+        "original sequence changed: {original_diff}"
+    );
+
+    // Release/fork lifecycle: block 20 still shared by sequences 0 and 1.
+    assert!(matches!(gpu.release_block(1002, 1), Err(GpuError::Busy(_))));
+    // Fork chain + unbind one sequence leaves the other references intact.
+    gpu.fork_sequence(1, 2, 1, 0).expect("fork sequence 2");
+    assert_eq!(gpu.sequence(2).unwrap().block_ids, vec![30, 20]);
+    let obs20 = gpu.block_observation(1002, 1).unwrap();
+    assert_eq!(obs20.sequence_refs, 3);
+    gpu.unbind_sequence(2, 1).unwrap();
+    assert_eq!(gpu.block_observation(1002, 1).unwrap().sequence_refs, 2);
+    gpu.unbind_sequence(0, 1).unwrap();
+    gpu.unbind_sequence(1, 2).unwrap();
+    for (resource_id, _) in [(1001u64, 1), (1002, 1), (1003, 1), (1004, 1)] {
+        let (_, completion) = gpu
+            .release_block_with_completion(resource_id, 1)
+            .expect("release block");
+        assert!(
+            completion
+                .wait_timeout(Duration::from_secs(2))
+                .unwrap()
+                .destroyed
+        );
+    }
+    let final_state = gpu.shutdown().unwrap();
+    assert_eq!(final_state.registry.live_resources, 0);
+    assert_eq!(final_state.registry.inflight_operations, 0);
+    for (mut k, mut v) in owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().unwrap();
+        v.release().unwrap();
+    }
+    let mut stream = stream;
+    stream.release().unwrap();
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_paged_kv_fork_copy_cow() {
+    set_log_quiet(true);
+    let (runtime, device) = mapped_cuda();
+    let gpu_info = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|info| {
+            matches!(
+                info.device_type,
+                forge_core::DeviceType::Gpu | forge_core::DeviceType::Igpu
+            )
+        })
+        .expect("gpu info");
+    let mut model_opts = ModelOptions::default().without_cpu_weight_repacking();
+    model_opts.load_mode = ModelLoadMode::MmapNoPrefetch;
+    model_opts.gpu_layers = forge_core::GpuLayers::All;
+    model_opts.split_mode = SplitMode::None;
+    model_opts.devices = Some(vec![gpu_info]);
+    let path = support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA);
+    let model = Model::load_with_options(&path, &model_opts).expect("load model");
+    let mut opts = ContextOptions::default();
+    opts.n_ctx = 64;
+    opts.n_batch = 16;
+    opts.n_ubatch = 16;
+    opts.n_seq_max = 4;
+    opts.n_threads = 1;
+    opts.n_threads_batch = 1;
+    opts.flash_attn = FlashAttnType::Disabled;
+    opts.type_k = DType::F16;
+    opts.type_v = DType::F16;
+    opts.paged_kv = true;
+    let mut context = Context::open(&model, &opts).expect("open context");
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: model.n_head().unwrap(),
+        n_head_kv: model.n_head_kv().unwrap(),
+        head_dim_k: model.n_embd().unwrap() / model.n_head().unwrap(),
+        head_dim_v: model.n_embd().unwrap() / model.n_head().unwrap(),
+        block_tokens: 2,
+        dtype_k: DType::F16,
+        dtype_v: DType::F16,
+    };
+    let derived = layout.validate().unwrap();
+    context.gpu_paged_kv_open(&runtime, device, layout).unwrap();
+    let mut owners = Vec::new();
+    for (block_id, resource_id) in [(10u64, 2001u64), (20, 2002), (30, 2003)] {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        context
+            .gpu_paged_kv_register_block(
+                view_k,
+                view_v,
+                GpuPagedKvBlockDescriptor::new(resource_id, 1, block_id, 1, false),
+            )
+            .unwrap();
+        owners.push((owner_k, owner_v));
+    }
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .unwrap();
+    // Bind sequence 0 using blocks 10,20; fork sequence 1; shared observation.
+    context
+        .gpu_paged_kv_bind_sequence(0, 1, 0, &[10, 20], 0)
+        .unwrap();
+    let fork = context
+        .gpu_paged_kv_fork_sequence(0, 1, 1, 0)
+        .expect("model fork");
+    assert_eq!(fork.block_ids, vec![10, 20]);
+    let shared = context.gpu_paged_kv_shared_blocks().unwrap();
+    assert_eq!(shared.len(), 2);
+    // Model copy D2D between spare block 10? block 10 is mapped; use source 10
+    // and destination 30 (unmapped).
+    let mut copy = context
+        .gpu_paged_kv_copy_block(2001, 1, 2003, 1, &stream)
+        .expect("model copy");
+    assert_eq!(
+        copy.wait_timeout(Duration::from_secs(5)).unwrap(),
+        GpuPagedKvCopyState::Completed
+    );
+    // COW sequence 1 block 10 -> spare block 30.
+    let cow = context
+        .gpu_paged_kv_cow_prepare_write(
+            1,
+            &[0],
+            &[GpuPagedKvCowDestination::new(10, 2003, 1)],
+            1,
+            &stream,
+        )
+        .expect("model cow");
+    assert!(cow.changed);
+    assert_eq!(cow.sequence.block_ids, vec![30, 20]);
+    assert_eq!(cow.sequence.generation, 2);
+    let native_seq = context.gpu_paged_kv_sequence(1).unwrap();
+    assert_eq!(native_seq.block_ids, vec![30, 20]);
+    assert_eq!(
+        context.gpu_paged_kv_sequence(0).unwrap().block_ids,
+        vec![10, 20]
+    );
+    context.gpu_paged_kv_unbind_sequence(0, 1).unwrap();
+    context.gpu_paged_kv_unbind_sequence(1, 2).unwrap();
+    for resource_id in [2001u64, 2002, 2003] {
+        let (_, completion) = context
+            .gpu_paged_kv_release_block_with_completion(resource_id, 1)
+            .unwrap();
+        assert!(
+            completion
+                .wait_timeout(Duration::from_secs(2))
+                .unwrap()
+                .destroyed
+        );
+    }
+    drop(context);
+    for (mut k, mut v) in owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().unwrap();
+        v.release().unwrap();
+    }
+    let mut stream = stream;
+    stream.release().unwrap();
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}
