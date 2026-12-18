@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{GpuDeviceId, GpuError};
+use forge_staging::gpu_driver as raw;
+
+use super::{c_char_array_string, GpuDeviceId, GpuError};
 
 /// Version of the R15 native operation safety contract.
 pub const GPU_SAFETY_CONTRACT_VERSION: u32 = 1;
@@ -279,7 +281,6 @@ fn saturating_add(counter: &AtomicU64, amount: u64) {
 }
 
 /// Build one bounded failure record with a fresh monotonic fault epoch.
-#[allow(dead_code)]
 pub(crate) fn new_failure(
     cause: GpuFailureCause,
     source: GpuFailureSource,
@@ -296,7 +297,6 @@ pub(crate) fn new_failure(
 }
 
 /// Classify a Rust GPU error without losing its source and bounded message.
-#[allow(dead_code)]
 pub(crate) fn failure_from_error(
     error: &GpuError,
     source: GpuFailureSource,
@@ -323,11 +323,16 @@ pub(crate) fn failure_from_error(
 }
 
 /// Latch the terminal process-wide GPU safety state. The latch has no reset.
-/// Repeated latches preserve the first failure record but keep counters
-/// monotonic and saturating.
-#[allow(dead_code)]
-pub(crate) fn latch_process(failure: &GpuFailure, retained_operations: u64, resources: u64) {
-    PROCESS_LATCHED.store(true, Ordering::Release);
+/// A repeated call after the latch is already set is a no-op so counters and
+/// the first failure record are never double-counted.
+pub(crate) fn latch_process(
+    failure: &GpuFailure,
+    retained_operations: u64,
+    resources: u64,
+) -> bool {
+    if PROCESS_LATCHED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
     saturating_add(&PROCESS_FAILURES, 1);
     saturating_add(&PROCESS_RETAINED_OPERATIONS, retained_operations);
     saturating_add(&PROCESS_QUARANTINED_RESOURCES, resources);
@@ -337,13 +342,13 @@ pub(crate) fn latch_process(failure: &GpuFailure, retained_operations: u64, reso
     if last.is_none() {
         *last = Some(failure.clone());
     }
+    true
 }
 
 pub(crate) fn process_restart_required() -> bool {
     PROCESS_LATCHED.load(Ordering::Acquire)
 }
 
-#[allow(dead_code)]
 pub(crate) fn process_failure_recovery() -> GpuRecoveryRequirement {
     if process_restart_required() {
         GpuRecoveryRequirement::ProcessRestart
@@ -376,6 +381,53 @@ pub fn process_safety_observation() -> GpuProcessSafetyObservation {
     }
 }
 
+pub(crate) fn failure_from_raw(info: &raw::FgpuFailureInfo) -> Option<GpuFailure> {
+    if info.fault_epoch == 0 && info.message[0] == 0 {
+        return None;
+    }
+    let cause = match info.cause {
+        raw::FGPU_FAILURE_EVENT_NOT_RECORDED => GpuFailureCause::EventNotRecorded,
+        raw::FGPU_FAILURE_CUDA_DRIVER => GpuFailureCause::CudaDriver { code: info.status },
+        raw::FGPU_FAILURE_DEVICE_UNAVAILABLE => GpuFailureCause::DeviceUnavailable,
+        raw::FGPU_FAILURE_CONTEXT_UNAVAILABLE => GpuFailureCause::ContextUnavailable,
+        raw::FGPU_FAILURE_NATIVE_STATUS => GpuFailureCause::NativeStatus {
+            status: info.status,
+        },
+        _ => GpuFailureCause::Unknown,
+    };
+    let source = match info.source {
+        raw::FGPU_FAILURE_SOURCE_STAGING_RUNTIME => GpuFailureSource::StagingRuntime,
+        raw::FGPU_FAILURE_SOURCE_CUDA_DRIVER => GpuFailureSource::CudaDriver,
+        raw::FGPU_FAILURE_SOURCE_GGML_BACKEND => GpuFailureSource::GgmlBackend,
+        raw::FGPU_FAILURE_SOURCE_CONTEXT_GRAPH => GpuFailureSource::ContextGraph,
+        _ => GpuFailureSource::Unknown,
+    };
+    Some(GpuFailure {
+        contract_version: GPU_SAFETY_CONTRACT_VERSION,
+        cause,
+        source,
+        message: bounded_message(&c_char_array_string(&info.message)),
+        observed_at_ns: info.observed_ns,
+        fault_epoch: info.fault_epoch,
+    })
+}
+
+pub(crate) fn health_from_raw(health: u32) -> GpuScopeHealth {
+    match health {
+        raw::FGPU_SCOPE_QUARANTINED => GpuScopeHealth::Quarantined,
+        raw::FGPU_SCOPE_SHUTDOWN => GpuScopeHealth::Shutdown,
+        _ => GpuScopeHealth::Healthy,
+    }
+}
+
+pub(crate) fn recovery_for_health(health: GpuScopeHealth) -> GpuRecoveryRequirement {
+    match health {
+        GpuScopeHealth::Quarantined => GpuRecoveryRequirement::ProcessRestart,
+        _ if process_restart_required() => GpuRecoveryRequirement::ProcessRestart,
+        _ => GpuRecoveryRequirement::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +455,93 @@ mod tests {
         );
         assert!(second.fault_epoch > first.fault_epoch);
         assert_eq!(first.contract_version, GPU_SAFETY_CONTRACT_VERSION);
+        assert!(!process_restart_required());
+    }
+
+    #[test]
+    fn process_latch_is_terminal_in_child_process() {
+        if std::env::var_os("FORGE_R15_LATCH_CHILD").is_some() {
+            assert!(!process_restart_required());
+            let failure = new_failure(
+                GpuFailureCause::EventNotRecorded,
+                GpuFailureSource::GgmlBackend,
+                "child latch",
+            );
+            assert!(latch_process(&failure, 2, 3));
+            assert!(process_restart_required());
+            let observation = process_safety_observation();
+            assert!(observation.restart_required);
+            assert_eq!(observation.fault_epoch, failure.fault_epoch);
+            assert_eq!(observation.failure.as_ref(), Some(&failure));
+            assert_eq!(observation.counters.failures_observed, 1);
+            assert_eq!(observation.counters.operations_retained, 2);
+            assert_eq!(observation.counters.resources_quarantined, 3);
+            // Repeated latches must not double-count.
+            assert!(!latch_process(&failure, 2, 3));
+            assert_eq!(process_safety_observation().counters.failures_observed, 1);
+            // New GPU runtimes are refused after the process latch.
+            assert!(matches!(
+                super::super::GpuRuntime::new(),
+                Err(GpuError::DeviceUnavailable(_))
+            ));
+            return;
+        }
+        let exe = std::env::current_exe().expect("test exe");
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "gpu::safety::tests::process_latch_is_terminal_in_child_process",
+                "--nocapture",
+            ])
+            .env("FORGE_R15_LATCH_CHILD", "1")
+            .status()
+            .expect("spawn child");
+        assert!(status.success(), "child latch test failed: {status}");
+        assert!(!process_restart_required());
+    }
+
+    #[test]
+    fn native_quarantine_retains_resources_and_blocks_shutdown() {
+        use super::super::{GpuBackend, GpuMemoryAccess, GpuMemoryPlacement, GpuRuntime};
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let mut buffer = runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                64,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("buffer");
+        let code =
+            unsafe { raw::fgpu_test_force_device_quarantine(runtime.inner.handle, cpu.index()) };
+        assert_eq!(code, raw::FGPU_OK);
+        assert_eq!(
+            runtime.device_safety(cpu).unwrap().health,
+            GpuScopeHealth::Quarantined
+        );
+        assert!(buffer.safety().unwrap().quarantined);
+        assert!(matches!(buffer.release(), Err(GpuError::Busy(_))));
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        assert!(matches!(
+            runtime.initialize_device(cpu),
+            Err(GpuError::DeviceUnavailable(_))
+        ));
+        let safety = runtime.safety_observation().unwrap();
+        assert_eq!(safety.health, GpuScopeHealth::Quarantined);
+        assert_eq!(safety.quarantined_resources, 1);
+        assert!(!safety.can_shutdown);
+        // The runtime is intentionally left in the native map when it drops;
+        // no destructor frees the quarantined resource.
+        drop(buffer);
+        drop(runtime);
         assert!(!process_restart_required());
     }
 }

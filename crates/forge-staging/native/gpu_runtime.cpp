@@ -891,7 +891,12 @@ void free_resource_memory(Runtime & runtime, Resource & resource) {
     }
 }
 
+bool runtime_has_safety_quarantine_locked(const Runtime & runtime);
+
 void cleanup_deferred_locked(Runtime & runtime) {
+    if (runtime_has_safety_quarantine_locked(runtime)) {
+        return;
+    }
     bool changed = true;
     while (changed) {
         changed = false;
@@ -1014,14 +1019,14 @@ void refresh_runtime_health_locked(Runtime & runtime) {
     (void) active_ops;
 }
 
-bool runtime_has_quarantine_locked(const Runtime & runtime) {
+bool runtime_has_safety_quarantine_locked(const Runtime & runtime) {
     for (const auto & entry : runtime.devices) {
         if (entry.quarantined) {
             return true;
         }
     }
     for (const auto & entry : runtime.operations) {
-        if (entry.second.quarantined || entry.second.state == 0) {
+        if (entry.second.quarantined) {
             return true;
         }
     }
@@ -1031,6 +1036,11 @@ bool runtime_has_quarantine_locked(const Runtime & runtime) {
 bool device_can_accept_work(const Device & dev) {
     return dev.healthy && !dev.quarantined &&
             (dev.backend == FGPU_BACKEND_CPU || dev.initialized);
+}
+
+bool device_is_quarantined(const Runtime & runtime, uint32_t device_index) {
+    return device_index < runtime.devices.size() &&
+            runtime.devices[device_index].quarantined;
 }
 
 uint32_t count_quarantined_operations_locked(const Runtime & runtime) {
@@ -1088,19 +1098,25 @@ void record_runtime_quarantine_locked(Runtime & runtime, uint32_t device_index,
                 runtime.safety_counters.resources_quarantined++;
             }
         }
-        for (auto & entry : runtime.operations) {
-            Operation & op = entry.second;
-            if (op.device_index == device_index && op.state != 0 && !op.quarantined) {
-                op.quarantined = true;
-                op.fault_epoch = failure.fault_epoch;
-                op.failure_cause = cause;
-                op.failure_source = source;
-                op.failure_code = status;
-                op.failure_message = failure.message;
-                dev.safety_counters.operations_retained++;
-                runtime.safety_counters.operations_retained++;
-            }
+    }
+}
+
+void mark_operation_quarantined_locked(Runtime & runtime, Operation & op,
+        int32_t cause, int32_t source, int32_t status, const std::string & message) {
+    uint32_t device_index = op.device_index;
+    std::string bounded = bounded_safety_message(message);
+    op.state = 2;
+    op.failure_code = status;
+    op.failure_message = bounded;
+    op.failure_cause = cause;
+    op.failure_source = source;
+    if (!op.quarantined) {
+        op.quarantined = true;
+        op.fault_epoch = runtime.fault_epoch != 0 ? runtime.fault_epoch : next_safety_epoch();
+        if (device_index < runtime.devices.size()) {
+            runtime.devices[device_index].safety_counters.operations_retained++;
         }
+        runtime.safety_counters.operations_retained++;
     }
 }
 
@@ -1126,9 +1142,19 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
     if (!op.asynchronous) {
         return false;
     }
+    if (op.quarantined || device_is_quarantined(runtime, op.device_index)) {
+        return false;
+    }
     ContextGuard guard(runtime, op.device_index);
     if (!guard.ok) {
-        return false;
+        record_runtime_quarantine_locked(runtime, op.device_index,
+                FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                FGPU_DEVICE_UNAVAILABLE, "operation device context is not available");
+        mark_operation_quarantined_locked(runtime, op,
+                FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                FGPU_DEVICE_UNAVAILABLE, "operation device context is not available");
+        runtime.stats.transfer_failed++;
+        return true;
     }
     CudaApi & api = cuda_api();
     CUresult rc = api.event_query(op.end_event);
@@ -1157,26 +1183,14 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
         }
         return true;
     }
-    op.state = 2;
-    op.failure_code = rc;
-    op.failure_message = cuda_error_text(rc);
-    api.event_destroy(op.start_event);
-    api.event_destroy(op.end_event);
-    op.start_event = nullptr;
-    op.end_event = nullptr;
-    auto stream_it = runtime.streams.find(op.stream_id);
-    if (stream_it != runtime.streams.end() && stream_it->second.pending_operations > 0) {
-        stream_it->second.pending_operations--;
-    }
-    release_operation_leases_locked(runtime, op);
+    std::string message = "cuEventQuery failed: " + cuda_error_text(rc);
+    record_runtime_quarantine_locked(runtime, op.device_index,
+            FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+            static_cast<int32_t>(rc), message);
+    mark_operation_quarantined_locked(runtime, op,
+            FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+            static_cast<int32_t>(rc), message);
     runtime.stats.transfer_failed++;
-    if (runtime.stats.inflight_operations > 0) {
-        runtime.stats.inflight_operations--;
-    }
-    if (op.device_index < runtime.devices.size()) {
-        runtime.devices[op.device_index].healthy = false;
-        runtime.devices[op.device_index].last_error = op.failure_message;
-    }
     return true;
 }
 
@@ -1220,27 +1234,14 @@ int32_t query_operation_locked(Runtime & runtime, Operation & op, fgpu_transfer_
                 *out_wait_ns = waited;
             }
             if (rc != CUDA_SUCCESS) {
-                op.state = 2;
-                op.failure_code = rc;
-                op.failure_message = cuda_error_text(rc);
-                cuda_api().event_destroy(op.start_event);
-                cuda_api().event_destroy(op.end_event);
-                op.start_event = nullptr;
-                op.end_event = nullptr;
-                auto stream_it = runtime.streams.find(op.stream_id);
-                if (stream_it != runtime.streams.end() && stream_it->second.pending_operations > 0) {
-                    stream_it->second.pending_operations--;
-                }
-                release_operation_leases_locked(runtime, op);
+                std::string message = "cuEventSynchronize failed: " + cuda_error_text(rc);
+                record_runtime_quarantine_locked(runtime, op.device_index,
+                        FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                        static_cast<int32_t>(rc), message);
+                mark_operation_quarantined_locked(runtime, op,
+                        FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                        static_cast<int32_t>(rc), message);
                 runtime.stats.transfer_failed++;
-                if (runtime.stats.inflight_operations > 0) {
-                    runtime.stats.inflight_operations--;
-                }
-                if (op.device_index < runtime.devices.size()) {
-                    runtime.devices[op.device_index].healthy = false;
-                    runtime.devices[op.device_index].last_error = op.failure_message;
-                }
-                cleanup_deferred_locked(runtime);
                 return cuda_fail(rc, "cuEventSynchronize");
             }
             if (!poll_operation_locked(runtime, op) || op.state != 1) {
@@ -1340,6 +1341,10 @@ int32_t validate_runtime_device(const Runtime & runtime, uint32_t device_index, 
     }
     if (require_initialized && !dev.initialized) {
         error = fail(FGPU_DEVICE_NOT_INITIALIZED, "device has not been initialized");
+        return error;
+    }
+    if (dev.quarantined) {
+        error = fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; process restart required");
         return error;
     }
     if (!dev.available || !dev.healthy) {
@@ -1501,39 +1506,64 @@ int32_t fgpu_runtime_destroy(uint64_t runtime_handle) {
     Runtime & runtime = *it->second;
     CudaApi & api = cuda_api();
 
+    // Safety preconditions are checked before any destructive action. A
+    // quarantined runtime is never destroyed or reset in-process.
+    if (runtime_has_safety_quarantine_locked(runtime)) {
+        return fail(FGPU_BUSY, "runtime has quarantined operations or resources; process restart required");
+    }
+
+    // Phase 1: non-destructive drain/proof. Every CUDA context must synchronize
+    // successfully and no operation may remain pending or become quarantined
+    // before any event, stream, allocation or context is destroyed.
+    for (uint32_t index = 0; index < runtime.devices.size(); ++index) {
+        Device & dev = runtime.devices[index];
+        if (dev.backend != FGPU_BACKEND_CUDA || !dev.initialized || dev.context == nullptr || !api.available) {
+            continue;
+        }
+        if (api.ctx_push_current == nullptr || api.ctx_synchronize == nullptr || api.ctx_pop_current == nullptr) {
+            return fail(FGPU_DEVICE_UNAVAILABLE, "CUDA context synchronization is unavailable");
+        }
+        CUcontext previous = nullptr;
+        CUresult push_rc = api.ctx_push_current(dev.context);
+        if (push_rc != CUDA_SUCCESS) {
+            return cuda_fail(push_rc, "cuCtxPushCurrent");
+        }
+        CUresult sync_rc = api.ctx_synchronize();
+        CUcontext popped = nullptr;
+        api.ctx_pop_current(&popped);
+        if (sync_rc != CUDA_SUCCESS) {
+            std::string message = "cuCtxSynchronize failed during runtime drain: " + cuda_error_text(sync_rc);
+            record_runtime_quarantine_locked(runtime, index,
+                    FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                    static_cast<int32_t>(sync_rc), message);
+            return cuda_fail(sync_rc, "cuCtxSynchronize");
+        }
+    }
+    poll_all_locked(runtime);
+    if (runtime_has_safety_quarantine_locked(runtime)) {
+        return fail(FGPU_BUSY, "runtime drain observed an unproven operation failure; process restart required");
+    }
+    for (const auto & entry : runtime.operations) {
+        if (entry.second.state == 0) {
+            return fail(FGPU_BUSY, "runtime still has pending operations; refusing partial destruction");
+        }
+    }
+
+    // Phase 2: the contexts are proven quiescent; now destroy native objects.
     for (uint32_t index = 0; index < runtime.devices.size(); ++index) {
         Device & dev = runtime.devices[index];
         if (dev.backend != FGPU_BACKEND_CUDA || !dev.initialized || dev.context == nullptr || !api.available) {
             continue;
         }
         CUcontext previous = nullptr;
-        api.ctx_push_current(dev.context);
-        if (api.ctx_synchronize != nullptr) {
-            api.ctx_synchronize();
+        CUresult push_rc = api.ctx_push_current(dev.context);
+        if (push_rc != CUDA_SUCCESS) {
+            return cuda_fail(push_rc, "cuCtxPushCurrent");
         }
-        poll_all_locked(runtime);
         for (auto & entry : runtime.operations) {
             Operation & op = entry.second;
             if (op.device_index != index) {
                 continue;
-            }
-            if (op.state == 0) {
-                if (op.end_event != nullptr && api.event_synchronize != nullptr) {
-                    api.event_synchronize(op.end_event);
-                }
-                poll_operation_locked(runtime, op);
-                if (op.state == 0) {
-                    op.state = 2;
-                    op.failure_message = "runtime destroyed while operation pending";
-                    if (op.start_event != nullptr) {
-                        api.event_destroy(op.start_event);
-                        op.start_event = nullptr;
-                    }
-                    if (op.end_event != nullptr) {
-                        api.event_destroy(op.end_event);
-                        op.end_event = nullptr;
-                    }
-                }
             }
             if (op.start_event != nullptr) {
                 api.event_destroy(op.start_event);
@@ -1684,6 +1714,9 @@ int32_t fgpu_runtime_initialize_device(uint64_t runtime_handle, uint32_t index, 
         return fail(FGPU_INVALID_ARGUMENT, "device index is out of range");
     }
     Device & dev = runtime.devices[index];
+    if (dev.quarantined) {
+        return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; process restart required");
+    }
     if (dev.backend == FGPU_BACKEND_CPU) {
         refresh_device_memory_locked(runtime, index, dev);
         if (out != nullptr) {
@@ -1696,6 +1729,9 @@ int32_t fgpu_runtime_initialize_device(uint64_t runtime_handle, uint32_t index, 
                 runtime.driver_error.empty() ? "CUDA driver is not available" : runtime.driver_error);
     }
     if (dev.initialized) {
+        if (!dev.healthy) {
+            return fail(FGPU_DEVICE_UNAVAILABLE, "initialized device is unhealthy; process restart required");
+        }
         refresh_device_memory_locked(runtime, index, dev);
         if (out != nullptr) {
             fill_device_info(runtime, index, dev, out);
@@ -2349,6 +2385,9 @@ int32_t fgpu_buffer_release(uint64_t runtime_handle, uint64_t id, uint64_t gener
     if (resource->drop_requested) {
         return fail(FGPU_ALREADY_RELEASED, "buffer release is already pending");
     }
+    if (resource->quarantined || device_is_quarantined(*runtime, resource->device_index)) {
+        return fail(FGPU_BUSY, "buffer is quarantined; process restart required");
+    }
     if (resource->underlying_id == 0 && resource->view_count > 0) {
         return fail(FGPU_BUSY, "buffer still owns live device views");
     }
@@ -2444,6 +2483,9 @@ int32_t query_event_locked(Runtime & runtime, EventObj & event, uint32_t & state
         return fail(FGPU_INTERNAL, "event device index is invalid");
     }
     const Device & dev = runtime.devices[event.device_index];
+    if (dev.quarantined) {
+        return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; event query refused");
+    }
     if (dev.backend == FGPU_BACKEND_CPU) {
         event.completed = true;
         state = FGPU_EVENT_COMPLETE;
@@ -2466,6 +2508,10 @@ int32_t query_event_locked(Runtime & runtime, EventObj & event, uint32_t & state
         poll_all_locked(runtime);
         return FGPU_OK;
     }
+    std::string message = "cuEventQuery failed: " + cuda_error_text(rc);
+    record_runtime_quarantine_locked(runtime, event.device_index,
+            FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+            static_cast<int32_t>(rc), message);
     return cuda_fail(rc, "cuEventQuery");
 }
 
@@ -2499,6 +2545,10 @@ int32_t synchronize_stream_locked(Runtime & runtime, uint64_t stream_id, uint64_
         CUresult rc = api.stream_synchronize(stream.native);
         waited_ns = now_ns() - start;
         if (rc != CUDA_SUCCESS) {
+            std::string message = "cuStreamSynchronize failed: " + cuda_error_text(rc);
+            record_runtime_quarantine_locked(runtime, stream.device_index,
+                    FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                    static_cast<int32_t>(rc), message);
             return cuda_fail(rc, "cuStreamSynchronize");
         }
         poll_all_locked(runtime);
@@ -2644,6 +2694,10 @@ int32_t fgpu_stream_release(uint64_t runtime_handle, uint64_t stream_id) {
     if (it->second.is_default) {
         return fail(FGPU_INVALID_STATE, "default stream cannot be released");
     }
+    if (it->second.device_index < runtime->devices.size() &&
+        runtime->devices[it->second.device_index].quarantined) {
+        return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; stream destruction refused");
+    }
     if (it->second.pending_operations > 0) {
         int32_t status = synchronize_stream_locked(*runtime, stream_id, nullptr, nullptr);
         if (status != FGPU_OK) {
@@ -2770,14 +2824,24 @@ int32_t fgpu_event_record(uint64_t runtime_handle, uint64_t event_id, uint64_t s
         return fail(FGPU_INTERNAL, "event device index is invalid");
     }
     Device & dev = runtime->devices[event->device_index];
+    if (dev.quarantined) {
+        return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; event recording refused");
+    }
     if (dev.backend == FGPU_BACKEND_CUDA) {
         ContextGuard guard(*runtime, event->device_index);
         if (!guard.ok) {
+            record_runtime_quarantine_locked(*runtime, event->device_index,
+                    FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                    FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
             return fail(FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
         }
         CudaApi & api = cuda_api();
         CUresult rc = api.event_record(event->event, stream->native);
         if (rc != CUDA_SUCCESS) {
+            std::string message = "cuEventRecord failed: " + cuda_error_text(rc);
+            record_runtime_quarantine_locked(*runtime, event->device_index,
+                    FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                    static_cast<int32_t>(rc), message);
             return cuda_fail(rc, "cuEventRecord");
         }
         event->recorded = true;
@@ -2819,15 +2883,27 @@ int32_t fgpu_event_stream_wait(uint64_t runtime_handle, uint64_t event_id, uint6
     if (event->device_index != stream->device_index) {
         return fail(FGPU_INVALID_ARGUMENT, "event and stream belong to different devices");
     }
-    if (event->device_index < runtime->devices.size() &&
-        runtime->devices[event->device_index].backend == FGPU_BACKEND_CUDA) {
-        ContextGuard guard(*runtime, event->device_index);
-        if (!guard.ok) {
-            return fail(FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
+    if (event->device_index < runtime->devices.size()) {
+        Device & dev = runtime->devices[event->device_index];
+        if (dev.quarantined) {
+            return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; stream wait refused");
         }
-        CUresult rc = cuda_api().stream_wait_event(stream->native, event->event, 0);
-        if (rc != CUDA_SUCCESS) {
-            return cuda_fail(rc, "cuStreamWaitEvent");
+        if (dev.backend == FGPU_BACKEND_CUDA) {
+            ContextGuard guard(*runtime, event->device_index);
+            if (!guard.ok) {
+                record_runtime_quarantine_locked(*runtime, event->device_index,
+                        FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                        FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
+                return fail(FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
+            }
+            CUresult rc = cuda_api().stream_wait_event(stream->native, event->event, 0);
+            if (rc != CUDA_SUCCESS) {
+                std::string message = "cuStreamWaitEvent failed: " + cuda_error_text(rc);
+                record_runtime_quarantine_locked(*runtime, event->device_index,
+                        FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                        static_cast<int32_t>(rc), message);
+                return cuda_fail(rc, "cuStreamWaitEvent");
+            }
         }
     }
     if (event->has_snapshot) {
@@ -2890,15 +2966,25 @@ int32_t fgpu_event_synchronize(uint64_t runtime_handle, uint64_t event_id, uint6
         return fail(FGPU_INTERNAL, "event device index is invalid");
     }
     Device & dev = runtime->devices[event->device_index];
+    if (dev.quarantined) {
+        return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; event synchronization refused");
+    }
     if (dev.backend == FGPU_BACKEND_CUDA) {
         ContextGuard guard(*runtime, event->device_index);
         if (!guard.ok) {
+            record_runtime_quarantine_locked(*runtime, event->device_index,
+                    FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                    FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
             return fail(FGPU_DEVICE_UNAVAILABLE, "event device context is not available");
         }
         uint64_t start = now_ns();
         CUresult rc = cuda_api().event_synchronize(event->event);
         waited_ns = now_ns() - start;
         if (rc != CUDA_SUCCESS) {
+            std::string message = "cuEventSynchronize failed: " + cuda_error_text(rc);
+            record_runtime_quarantine_locked(*runtime, event->device_index,
+                    FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                    static_cast<int32_t>(rc), message);
             return cuda_fail(rc, "cuEventSynchronize");
         }
     }
@@ -3068,6 +3154,10 @@ int32_t fgpu_event_destroy(uint64_t runtime_handle, uint64_t event_id) {
     }
     EventObj event = it->second;
     if (event.device_index < runtime->devices.size() &&
+        runtime->devices[event.device_index].quarantined) {
+        return fail(FGPU_DEVICE_UNAVAILABLE, "device is quarantined; event destruction refused");
+    }
+    if (event.device_index < runtime->devices.size() &&
         runtime->devices[event.device_index].backend == FGPU_BACKEND_CUDA &&
         event.event != nullptr) {
         ContextGuard guard(*runtime, event.device_index);
@@ -3146,6 +3236,9 @@ int32_t acquire_lease_on_resource_locked(Runtime & runtime, uint64_t resource_id
     }
     if (resource->drop_requested) {
         return fail(FGPU_ALREADY_RELEASED, "resource is dropping");
+    }
+    if (resource->quarantined || device_is_quarantined(runtime, resource->device_index)) {
+        return fail(FGPU_BUSY, "resource is quarantined; process restart required");
     }
     bool allowed = mode == FGPU_LEASE_SHARED_READ
             ? can_acquire_read(runtime, *resource)
@@ -3424,6 +3517,30 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         }
         uint64_t copy_end = now_ns();
         if (status != FGPU_OK) {
+            if (status == FGPU_CUDA_ERROR || status == FGPU_DEVICE_UNAVAILABLE ||
+                status == FGPU_DEVICE_NOT_INITIALIZED) {
+                std::string message = g_last_error;
+                record_runtime_quarantine_locked(*runtime, stream_device_index,
+                        status == FGPU_DEVICE_UNAVAILABLE || status == FGPU_DEVICE_NOT_INITIALIZED
+                                ? FGPU_FAILURE_CONTEXT_UNAVAILABLE : FGPU_FAILURE_CUDA_DRIVER,
+                        FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                        g_last_cuda_result != 0 ? g_last_cuda_result : status,
+                        message);
+                op.state = 2;
+                op.failure_code = g_last_cuda_result != 0 ? g_last_cuda_result : status;
+                op.failure_message = bounded_safety_message(message);
+                op.failure_cause = status == FGPU_DEVICE_UNAVAILABLE || status == FGPU_DEVICE_NOT_INITIALIZED
+                        ? FGPU_FAILURE_CONTEXT_UNAVAILABLE : FGPU_FAILURE_CUDA_DRIVER;
+                op.failure_source = FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+                op.quarantined = true;
+                op.fault_epoch = runtime->fault_epoch;
+                uint64_t operation_id = op.id;
+                runtime->operations[operation_id] = op;
+                runtime->safety_counters.operations_retained++;
+                runtime->devices[stream_device_index].safety_counters.operations_retained++;
+                runtime->stats.transfer_failed++;
+                return status;
+            }
             release_operation_leases_locked(*runtime, op);
             runtime->stats.transfer_failed++;
             cleanup_deferred_locked(*runtime);
@@ -3448,10 +3565,23 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
     CudaApi & api = cuda_api();
     ContextGuard guard(*runtime, stream_device_index);
     if (!guard.ok) {
-        release_operation_leases_locked(*runtime, op);
+        std::string message = "async transfer device context is not available";
+        record_runtime_quarantine_locked(*runtime, stream_device_index,
+                FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+                FGPU_DEVICE_UNAVAILABLE, message);
+        op.state = 2;
+        op.failure_code = FGPU_DEVICE_UNAVAILABLE;
+        op.failure_message = message;
+        op.failure_cause = FGPU_FAILURE_CONTEXT_UNAVAILABLE;
+        op.failure_source = FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+        op.quarantined = true;
+        op.fault_epoch = runtime->fault_epoch;
+        uint64_t operation_id = op.id;
+        runtime->operations[operation_id] = op;
+        runtime->safety_counters.operations_retained++;
+        runtime->devices[stream_device_index].safety_counters.operations_retained++;
         runtime->stats.transfer_failed++;
-        cleanup_deferred_locked(*runtime);
-        return fail(FGPU_DEVICE_UNAVAILABLE, "async transfer device context is not available");
+        return fail(FGPU_DEVICE_UNAVAILABLE, message);
     }
     auto stream_native_it = runtime->streams.find(stream_id);
     if (stream_native_it == runtime->streams.end()) {
@@ -3488,15 +3618,24 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         rc = api.event_record(end_event, native_stream);
     }
     if (rc != CUDA_SUCCESS) {
-        if (start_event != nullptr) {
-            api.event_destroy(start_event);
-        }
-        if (end_event != nullptr) {
-            api.event_destroy(end_event);
-        }
-        release_operation_leases_locked(*runtime, op);
+        std::string message = "async transfer submission failed: " + cuda_error_text(rc);
+        record_runtime_quarantine_locked(*runtime, stream_device_index,
+                FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
+                static_cast<int32_t>(rc), message);
+        op.state = 2;
+        op.failure_code = static_cast<int32_t>(rc);
+        op.failure_message = bounded_safety_message(message);
+        op.failure_cause = FGPU_FAILURE_CUDA_DRIVER;
+        op.failure_source = FGPU_FAILURE_CUDA_DRIVER;
+        op.quarantined = true;
+        op.fault_epoch = runtime->fault_epoch;
+        op.start_event = start_event;
+        op.end_event = end_event;
+        uint64_t operation_id = op.id;
+        runtime->operations[operation_id] = op;
+        runtime->safety_counters.operations_retained++;
+        runtime->devices[stream_device_index].safety_counters.operations_retained++;
         runtime->stats.transfer_failed++;
-        cleanup_deferred_locked(*runtime);
         return cuda_fail(rc, "async transfer submission");
     }
     op.state = 0;
@@ -3859,7 +3998,7 @@ int32_t fgpu_runtime_safety_get(uint64_t runtime_handle, fgpu_runtime_safety_inf
     std::memset(out, 0, sizeof(*out));
     out->contract_version = FGPU_SAFETY_CONTRACT_VERSION;
     out->health = quarantined ? FGPU_SCOPE_QUARANTINED : FGPU_SCOPE_HEALTHY;
-    out->can_accept_work = (quarantined || runtime_has_quarantine_locked(*runtime)) ? 0u : 1u;
+    out->can_accept_work = (quarantined || runtime_has_safety_quarantine_locked(*runtime)) ? 0u : 1u;
     out->can_shutdown = out->can_accept_work;
     out->active_operations = count_active_operations_locked(*runtime);
     out->quarantined_operations = count_quarantined_operations_locked(*runtime);
@@ -3998,6 +4137,21 @@ int32_t fgpu_operation_safety_get(uint64_t runtime_handle, uint64_t operation_id
     } else {
         out->failure.contract_version = FGPU_SAFETY_CONTRACT_VERSION;
     }
+    return FGPU_OK;
+}
+
+int32_t fgpu_test_force_device_quarantine(uint64_t runtime_handle, uint32_t index) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    if (index >= runtime->devices.size()) {
+        return fail(FGPU_INVALID_ARGUMENT, "device index is out of range");
+    }
+    record_runtime_quarantine_locked(*runtime, index,
+            FGPU_FAILURE_UNKNOWN, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
+            FGPU_INTERNAL, "test-only forced device quarantine");
     return FGPU_OK;
 }
 

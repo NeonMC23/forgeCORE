@@ -694,6 +694,8 @@ extern "C" {
         operation: u64,
         out: *mut FgpuOperationSafetyInfo,
     ) -> c_int;
+    #[doc(hidden)]
+    pub fn fgpu_test_force_device_quarantine(runtime: u64, index: u32) -> c_int;
 }
 
 #[cfg(test)]

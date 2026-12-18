@@ -442,6 +442,8 @@ FGPU_API int32_t fgpu_runtime_safety_get(uint64_t runtime, fgpu_runtime_safety_i
 FGPU_API int32_t fgpu_device_safety_get(uint64_t runtime, uint32_t index, fgpu_device_safety_info * out);
 FGPU_API int32_t fgpu_resource_safety_get(uint64_t runtime, uint64_t id, uint64_t generation, fgpu_resource_safety_info * out);
 FGPU_API int32_t fgpu_operation_safety_get(uint64_t runtime, uint64_t operation, fgpu_operation_safety_info * out);
+// Internal test seam: forces only native per-device quarantine state; not exposed through forge-core safe APIs.
+FGPU_API int32_t fgpu_test_force_device_quarantine(uint64_t runtime, uint32_t index);
 
 #ifdef __cplusplus
 }

@@ -221,10 +221,33 @@ pub(crate) struct RuntimeInner {
     handle: u64,
     alive: RwLock<bool>,
     external_streaming_guards: AtomicUsize,
+    active_sessions: AtomicUsize,
 }
 
 impl RuntimeInner {
     fn with_handle_raw<T>(&self, call: impl FnOnce(u64) -> (i32, T)) -> Result<(i32, T), GpuError> {
+        let guard = self
+            .alive
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*guard {
+            return Err(GpuError::Shutdown);
+        }
+        if safety::process_restart_required() {
+            return Err(GpuError::DeviceUnavailable(
+                "process GPU safety state is quarantined; restart the process".to_string(),
+            ));
+        }
+        let handle = self.handle;
+        let result = call(handle);
+        drop(guard);
+        Ok(result)
+    }
+
+    fn with_observation_raw<T>(
+        &self,
+        call: impl FnOnce(u64) -> (i32, T),
+    ) -> Result<(i32, T), GpuError> {
         let guard = self
             .alive
             .read()
@@ -248,6 +271,42 @@ impl RuntimeInner {
         self.with_handle(|_| (raw::FGPU_OK, ()))
     }
 
+    fn is_uncertain_error(error: &GpuError) -> bool {
+        match error {
+            GpuError::Cuda(_)
+            | GpuError::DeviceUnavailable(_)
+            | GpuError::DeviceNotInitialized(_) => true,
+            GpuError::Internal(message) => {
+                message.contains("event synchronized but operation did not complete")
+            }
+            _ => false,
+        }
+    }
+
+    /// Record a native error that may leave GPU completion uncertain. Only
+    /// uncertain native failures latch the process; validation, timeout,
+    /// cancellation refusal and ordinary usage errors do not reach this path.
+    fn note_uncertain_error(
+        &self,
+        error: &GpuError,
+        source: safety::GpuFailureSource,
+        retained_operations: u64,
+        resources: u64,
+    ) -> bool {
+        if !Self::is_uncertain_error(error) {
+            return false;
+        }
+        // A refusal caused by the already-terminal process latch is not a new
+        // native failure and must not fabricate a second diagnostic record.
+        if safety::process_restart_required() {
+            return false;
+        }
+        let code = unsafe { raw::fgpu_last_cuda_result() };
+        let cuda_code = (code != 0).then_some(code);
+        let failure = safety::failure_from_error(error, source, cuda_code);
+        safety::latch_process(&failure, retained_operations, resources)
+    }
+
     fn shutdown(&self) -> Result<(), GpuError> {
         let mut alive = self
             .alive
@@ -256,15 +315,27 @@ impl RuntimeInner {
         if !*alive {
             return Ok(());
         }
+        if safety::process_restart_required() {
+            return Err(GpuError::Busy(
+                "process GPU safety state is quarantined; restart the process instead of destroying the runtime"
+                    .to_string(),
+            ));
+        }
         if self.external_streaming_guards.load(Ordering::Acquire) > 0 {
             return Err(GpuError::Busy(
                 "runtime has live external native streaming resources; release them before shutdown"
                     .to_string(),
             ));
         }
+        if self.active_sessions.load(Ordering::Acquire) > 0 {
+            return Err(GpuError::Busy(
+                "runtime has live ggml sessions; drop them before shutdown".to_string(),
+            ));
+        }
         let handle = self.handle;
         // SAFETY: the write lock excludes every other use of this runtime
-        // handle, and the native destroy safely drains pending work.
+        // handle; native destroy checks its own non-destructive safety
+        // preconditions before freeing anything.
         let code = unsafe { raw::fgpu_runtime_destroy(handle) };
         if code == raw::FGPU_OK || code == raw::FGPU_NOT_FOUND {
             *alive = false;
@@ -1034,6 +1105,11 @@ pub struct GpuRuntime {
 impl GpuRuntime {
     /// Create a runtime and discover available devices.
     pub fn new() -> Result<Self, GpuError> {
+        if safety::process_restart_required() {
+            return Err(GpuError::DeviceUnavailable(
+                "process GPU safety state is quarantined; restart the process".to_string(),
+            ));
+        }
         let mut handle = 0u64;
         // SAFETY: out pointer is valid for one u64 and no handles are retained
         // by this call.
@@ -1044,6 +1120,7 @@ impl GpuRuntime {
                 handle,
                 alive: RwLock::new(true),
                 external_streaming_guards: AtomicUsize::new(0),
+                active_sessions: AtomicUsize::new(0),
             }),
         })
     }
@@ -1056,6 +1133,136 @@ impl GpuRuntime {
     pub fn contract_version() -> u32 {
         // SAFETY: pure version query without runtime state.
         unsafe { raw::fgpu_runtime_contract_version() }
+    }
+
+    /// Bounded safety observation for one runtime device. Read-only; never
+    /// submits CUDA work and remains available after a safety quarantine.
+    pub fn device_safety(
+        &self,
+        device: GpuDeviceId,
+    ) -> Result<safety::GpuDeviceSafetyObservation, GpuError> {
+        let (code, info) = self.inner.with_observation_raw(|handle| {
+            let mut info = raw::FgpuDeviceSafetyInfo::default();
+            // SAFETY: out pointer is valid writable memory.
+            let code = unsafe { raw::fgpu_device_safety_get(handle, device.index(), &mut info) };
+            (code, info)
+        })?;
+        check_code(code)?;
+        let process = safety::process_safety_observation();
+        let mut health = safety::health_from_raw(info.health);
+        if process.restart_required && health == safety::GpuScopeHealth::Healthy {
+            health = safety::GpuScopeHealth::Quarantined;
+        }
+        let mut failure = safety::failure_from_raw(&info.failure);
+        if failure.is_none() && process.restart_required {
+            failure = process.failure.clone();
+        }
+        let fault_epoch = if process.restart_required {
+            info.fault_epoch.max(process.fault_epoch)
+        } else {
+            info.fault_epoch
+        };
+        Ok(safety::GpuDeviceSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            device,
+            health,
+            recovery: safety::recovery_for_health(health),
+            fault_epoch,
+            failure,
+            active_operations: info.active_operations,
+            quarantined_operations: info.quarantined_operations,
+            quarantined_resources: info.quarantined_resources,
+            can_accept_work: info.can_accept_work != 0
+                && health == safety::GpuScopeHealth::Healthy
+                && !process.restart_required,
+            can_shutdown: info.can_shutdown != 0
+                && health == safety::GpuScopeHealth::Healthy
+                && !process.restart_required,
+            counters: safety::GpuFailureCounters {
+                failures_observed: info.failures_observed,
+                operations_retained: info.operations_retained,
+                resources_quarantined: info.resources_quarantined,
+            },
+        })
+    }
+
+    /// Bounded aggregate safety observation for this runtime. Read-only and
+    /// available while a safety quarantine is active.
+    pub fn safety_observation(&self) -> Result<safety::GpuRuntimeSafetyObservation, GpuError> {
+        let (code, info) = self.inner.with_observation_raw(|handle| {
+            let mut info = raw::FgpuRuntimeSafetyInfo::default();
+            // SAFETY: out pointer is valid writable memory.
+            let code = unsafe { raw::fgpu_runtime_safety_get(handle, &mut info) };
+            (code, info)
+        })?;
+        check_code(code)?;
+        let (count_code, device_count) = self.inner.with_observation_raw(|handle| {
+            let mut count = 0u32;
+            // SAFETY: out pointer is valid.
+            let code = unsafe { raw::fgpu_runtime_device_count(handle, &mut count) };
+            (code, count)
+        })?;
+        check_code(count_code)?;
+        let mut devices_healthy = 0u32;
+        let mut devices_quarantined = 0u32;
+        for index in 0..device_count {
+            let (dcode, dinfo) = self.inner.with_observation_raw(|handle| {
+                let mut info = raw::FgpuDeviceSafetyInfo::default();
+                // SAFETY: out pointer is valid writable memory.
+                let code = unsafe { raw::fgpu_device_safety_get(handle, index, &mut info) };
+                (code, info)
+            })?;
+            check_code(dcode)?;
+            match safety::health_from_raw(dinfo.health) {
+                safety::GpuScopeHealth::Healthy => devices_healthy += 1,
+                safety::GpuScopeHealth::Quarantined => devices_quarantined += 1,
+                safety::GpuScopeHealth::Shutdown => {}
+            }
+        }
+        let process = safety::process_safety_observation();
+        let mut health = safety::health_from_raw(info.health);
+        if process.restart_required && health == safety::GpuScopeHealth::Healthy {
+            health = safety::GpuScopeHealth::Quarantined;
+        }
+        let mut failure = safety::failure_from_raw(&info.failure);
+        if failure.is_none() && process.restart_required {
+            failure = process.failure.clone();
+        }
+        let active_sessions = self.inner.active_sessions.load(Ordering::Acquire) as u32;
+        let external_guards = self.inner.external_streaming_guards.load(Ordering::Acquire) as u32;
+        Ok(safety::GpuRuntimeSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            health,
+            recovery: safety::recovery_for_health(health),
+            fault_epoch: if process.restart_required {
+                info.fault_epoch.max(process.fault_epoch)
+            } else {
+                info.fault_epoch
+            },
+            failure,
+            devices_total: device_count,
+            devices_healthy,
+            devices_quarantined,
+            active_operations: info.active_operations,
+            quarantined_operations: info.quarantined_operations,
+            quarantined_resources: info.quarantined_resources,
+            active_sessions,
+            external_streaming_guards: external_guards,
+            can_accept_work: info.can_accept_work != 0
+                && health == safety::GpuScopeHealth::Healthy
+                && active_sessions == 0
+                && !process.restart_required,
+            can_shutdown: info.can_shutdown != 0
+                && health == safety::GpuScopeHealth::Healthy
+                && active_sessions == 0
+                && external_guards == 0
+                && !process.restart_required,
+            counters: safety::GpuFailureCounters {
+                failures_observed: info.failures_observed,
+                operations_retained: info.operations_retained,
+                resources_quarantined: info.resources_quarantined,
+            },
+        })
     }
 
     /// Shut down the runtime eagerly. All outstanding operations are drained
@@ -1620,6 +1827,7 @@ impl GpuRuntime {
         Ok(GpuTransfer {
             inner: Arc::clone(&self.inner),
             operation_id,
+            device: stream.device(),
             initial_report: report,
         })
     }
@@ -2032,11 +2240,38 @@ impl GpuBuffer {
         })
     }
 
+    /// Bounded safety observation for this exact resource id/generation.
+    pub fn safety(&self) -> Result<safety::GpuResourceSafetyObservation, GpuError> {
+        self.ensure_active()?;
+        let (code, info) = self.inner.with_observation_raw(|handle| {
+            let mut info = raw::FgpuResourceSafetyInfo::default();
+            // SAFETY: out pointer is valid writable memory.
+            let code = unsafe {
+                raw::fgpu_resource_safety_get(handle, self.id, self.generation, &mut info)
+            };
+            (code, info)
+        })?;
+        check_code(code)?;
+        Ok(safety::GpuResourceSafetyObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            resource_id: info.resource_id,
+            resource_generation: info.generation,
+            quarantined: info.quarantined != 0,
+            fault_epoch: info.fault_epoch,
+            failure: safety::failure_from_raw(&info.failure),
+        })
+    }
+
     /// Strictly release the buffer. Fails with [`GpuError::Busy`] if leases,
     /// bindings, views or operations are still active; the handle stays usable
     /// for retry. On success the handle becomes inert.
     pub fn release(&mut self) -> Result<(), GpuError> {
         self.ensure_active()?;
+        if safety::process_restart_required() {
+            return Err(GpuError::Busy(
+                "buffer is quarantined by failed native work; process restart required".to_string(),
+            ));
+        }
         let result = self.inner.with_handle(|handle| {
             // SAFETY: handles and generation are checked natively.
             let code = unsafe { raw::fgpu_buffer_release(handle, self.id, self.generation) };
@@ -2203,7 +2438,7 @@ impl GpuStream {
     /// Synchronize the stream, completing queued operations in order.
     pub fn synchronize(&self) -> Result<GpuSyncReport, GpuError> {
         self.ensure_active()?;
-        let (completed_operations, wait_ns) = self.inner.with_handle(|handle| {
+        let result = self.inner.with_handle(|handle| {
             let mut completed = 0u64;
             let mut wait_ns = 0u64;
             // SAFETY: both out pointers are valid for the call.
@@ -2211,7 +2446,19 @@ impl GpuStream {
                 raw::fgpu_stream_synchronize(handle, self.id, &mut completed, &mut wait_ns)
             };
             (code, (completed, wait_ns))
-        })?;
+        });
+        let (completed_operations, wait_ns) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                return Err(error);
+            }
+        };
         Ok(GpuSyncReport {
             completed_operations,
             wait_ns,
@@ -2412,24 +2659,42 @@ impl GpuEvent {
     /// Poll event completion without blocking.
     pub fn query(&self) -> Result<GpuEventState, GpuError> {
         self.ensure_active()?;
-        let state = self.inner.with_handle(|handle| {
+        let (code, state) = self.inner.with_handle_raw(|handle| {
             let mut state = 0u32;
             // SAFETY: out pointer is valid.
             let code = unsafe { raw::fgpu_event_query(handle, self.id, &mut state) };
             (code, state)
         })?;
+        if code != raw::FGPU_OK {
+            let error = error_from_code(code);
+            self.inner
+                .note_uncertain_error(&error, safety::GpuFailureSource::StagingRuntime, 0, 1);
+            return Err(error);
+        }
         GpuEventState::from_raw(state)
     }
 
     /// Block until this event completes. Returns time waited in nanoseconds.
     pub fn synchronize(&self) -> Result<u64, GpuError> {
         self.ensure_active()?;
-        self.inner.with_handle(|handle| {
+        let result = self.inner.with_handle(|handle| {
             let mut wait_ns = 0u64;
             // SAFETY: out pointer is valid.
             let code = unsafe { raw::fgpu_event_synchronize(handle, self.id, &mut wait_ns) };
             (code, wait_ns)
-        })
+        });
+        match result {
+            Ok(wait_ns) => Ok(wait_ns),
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    0,
+                    1,
+                );
+                Err(error)
+            }
+        }
     }
 
     /// Poll until this event completes or `timeout` elapses. Returns
@@ -2587,6 +2852,7 @@ impl GpuResourceFence {
 pub struct GpuTransfer {
     inner: Arc<RuntimeInner>,
     operation_id: u64,
+    device: GpuDeviceId,
     initial_report: GpuTransferReport,
 }
 
@@ -2616,31 +2882,94 @@ impl GpuTransfer {
         self.initial_report.direction
     }
 
+    /// Bounded safety observation for this transfer operation.
+    pub fn safety(&self) -> Result<safety::GpuOperationObservation, GpuError> {
+        let (code, info) = self.inner.with_observation_raw(|handle| {
+            let mut info = raw::FgpuOperationSafetyInfo::default();
+            // SAFETY: out pointer is valid writable memory.
+            let code =
+                unsafe { raw::fgpu_operation_safety_get(handle, self.operation_id, &mut info) };
+            (code, info)
+        })?;
+        check_code(code)?;
+        let failure = safety::failure_from_raw(&info.failure);
+        let state = match info.state {
+            0 => safety::GpuOperationSafetyState::InFlight,
+            1 => safety::GpuOperationSafetyState::Completed,
+            _ => safety::GpuOperationSafetyState::FailedRetained,
+        };
+        Ok(safety::GpuOperationObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            state,
+            failure,
+            affected_resources: 2,
+            retained_operation_leases: 0,
+            retained_read_leases: 0,
+            retained_write_leases: 0,
+            retained_tensors: 0,
+            retained_transfer_operations: 1,
+            recovery: if matches!(state, safety::GpuOperationSafetyState::FailedRetained) {
+                safety::GpuRecoveryRequirement::ProcessRestart
+            } else {
+                safety::GpuRecoveryRequirement::None
+            },
+        })
+    }
+
     /// Non-blocking query. Returns `None` while the transfer is still pending.
     pub fn query(&self) -> Result<Option<GpuTransferReport>, GpuError> {
-        let (code, report) = self.inner.with_handle_raw(|handle| {
+        let result = self.inner.with_handle_raw(|handle| {
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: report is valid writable memory.
             let code = unsafe { raw::fgpu_transfer_query(handle, self.operation_id, &mut report) };
             (code, report)
-        })?;
+        });
+        let (code, report) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    1,
+                    2,
+                );
+                return Err(error);
+            }
+        };
         if code == raw::FGPU_PENDING {
             return Ok(None);
         }
-        check_code(code)?;
+        if code != raw::FGPU_OK {
+            let error = error_from_code(code);
+            self.inner
+                .note_uncertain_error(&error, safety::GpuFailureSource::StagingRuntime, 1, 2);
+            return Err(error);
+        }
+        let _ = self.device;
         Ok(Some(GpuTransferReport::from_raw(report)?))
     }
 
     /// Block until the transfer completes and return its report.
     pub fn wait(&self) -> Result<GpuTransferReport, GpuError> {
-        let report = self.inner.with_handle(|handle| {
+        let result = self.inner.with_handle(|handle| {
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: report is valid writable memory; native waits for the
             // operation and fills truthful timing fields.
             let code = unsafe { raw::fgpu_transfer_wait(handle, self.operation_id, &mut report) };
             (code, report)
-        })?;
-        GpuTransferReport::from_raw(report)
+        });
+        match result {
+            Ok(report) => GpuTransferReport::from_raw(report),
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    1,
+                    2,
+                );
+                Err(error)
+            }
+        }
     }
 
     /// Poll until the transfer completes or `timeout` elapses. Returns
@@ -2662,13 +2991,24 @@ impl GpuTransfer {
     /// and leaves the operation unchanged; completed operations return their
     /// report.
     pub fn cancel(&self) -> Result<GpuTransferReport, GpuError> {
-        let report = self.inner.with_handle(|handle| {
+        let result = self.inner.with_handle(|handle| {
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: report is valid writable memory.
             let code = unsafe { raw::fgpu_transfer_cancel(handle, self.operation_id, &mut report) };
             (code, report)
-        })?;
-        GpuTransferReport::from_raw(report)
+        });
+        match result {
+            Ok(report) => GpuTransferReport::from_raw(report),
+            Err(error) => {
+                self.inner.note_uncertain_error(
+                    &error,
+                    safety::GpuFailureSource::StagingRuntime,
+                    1,
+                    2,
+                );
+                Err(error)
+            }
+        }
     }
 }
 
