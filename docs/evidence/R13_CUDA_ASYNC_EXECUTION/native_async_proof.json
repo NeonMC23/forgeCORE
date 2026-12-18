@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "proof": "r13_cuda_async_execution",
+  "timestamp_unix_secs": 1797580432,
+  "status": "ok",
+  "executed_on_gpu": true,
+  "device": "CUDA0",
+  "explicit_cuda_event_interop": true,
+  "host_staging": {"pinned": true, "bytes_written": 8192, "chunks": 1},
+  "dense_async": {"async_vs_sync_diff": 0.000000000e0, "cpu_diff": 4.276037216e-3, "changed_from_w1": 8.404663086e0, "copied_bytes": 0, "cancel_inflight_supported": false},
+  "transfer_to_compute_ordered": true,
+  "compute_to_transfer_ordered": true,
+  "lifecycle": {"release_deferred": true, "inflight_drained": true, "destroyed_after_output_drop": true},
+  "model_context_fence": {"parity_diff": 0.000000000e0, "wait_timeout_ok": true},
+  "expert_async": {"parity_diff": 4.768371582e-7, "copied_bytes": 0},
+  "paged_kv_async": {"parity_diff": 8.940696716e-8, "copied_bytes": 0, "total_block_reads": 8, "total_token_writes": 2},
+  "leaks": false
+}

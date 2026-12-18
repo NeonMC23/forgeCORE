@@ -279,6 +279,23 @@ lockstep.
   logit parity is not claimed (see R12.4 doc). See
   [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+- **CUDA asynchronous execution foundation (R13):** root
+  `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`, `GpuAsyncOperation`,
+  `GpuAsyncTensor`, `GpuAsyncState`, `GpuHostStageReport`. Runtime:
+  `GpuRuntime::stage_host_from_file`, `GpuEvent::wait_timeout`,
+  `GpuResourceFence::wait_timeout`, `GpuTransfer::wait_timeout`,
+  `GpuGgmlResourceContract::explicit_cuda_event_interop` (per-session mapping).
+  Session/context: `GpuGgmlSession::{record_cuda_event, wait_for_cuda_event,
+  record_completion_fence, wait_for_fence}` and `Context::{cuda_record_event,
+  cuda_wait_for_event, cuda_record_completion_fence, cuda_wait_for_fence}`.
+  Async variants: `GpuDenseStreaming::matmul_bound_async`,
+  `GpuExpertStreaming::mul_mat_id_selected_async`,
+  `GpuPagedKv::{store_layer_async, attn_layer_async}`. Native patch 0012 adds
+  explicit CUDA event record/wait procs and single-CUDA-backend llama C API;
+  streams/events remain unshared, in-flight `cancel()` returns
+  `GpuError::CancellationUnsupported`, and `wait_timeout` returns
+  `GpuError::NotReady` on timeout. Host staging adds `GpuError::Io`. See
+  [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -305,8 +322,8 @@ lockstep.
   making an optional feature mandatory requires a major version.
 - **Contract versions:** `RESIDENCY_CONTRACT_VERSION = 1`,
   `EXPERT_CONTRACT_VERSION = 1`, `PAGED_KV_CONTRACT_VERSION = 1`,
-  `STREAMING_CONTRACT_VERSION = 1` and `GPU_RUNTIME_CONTRACT_VERSION = 1`
-  are checked against native (`llama_model_residency_contract_version`,
+  `STREAMING_CONTRACT_VERSION = 1`, `GPU_RUNTIME_CONTRACT_VERSION = 1` and
+  `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1` are checked against native (`llama_model_residency_contract_version`,
   `llama_model_expert_contract_version`, `llama_paged_kv_contract_version`,
   `llama_streaming_contract_version`, `fgpu_runtime_contract_version`).
   Increment these only for incompatible native semantic changes.

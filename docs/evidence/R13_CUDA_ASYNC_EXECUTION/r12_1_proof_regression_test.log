@@ -1,0 +1,11 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running tests/gpu_backend_cuda_real.rs (target/debug/build/forge-core/b8663d956ceaef91/out/gpu_backend_cuda_real-b8663d956ceaef91)
+
+running 1 test
+test native_cuda_ggml_backend_execution_proof ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+native CUDA proof OK: gpu=NVIDIA GeForce RTX 3050 Laptop GPU pci=Some("0000:01:00.0") backend=CUDA0 buffer_type=CUDA0 mapping=PciBusId shape=[16,4]x[16,8] max_abs_diff=0.00000023841858 compute_ns=321309098 sync_wait_ns=1143
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+

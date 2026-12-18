@@ -1,0 +1,186 @@
+{
+  "artifact": {
+    "is_symlink": true,
+    "ldd_error": "",
+    "ldd_found_count": 13,
+    "link_dependencies_complete": true,
+    "missing_runtime_libraries": [],
+    "mtime_unix_secs": 1797579369,
+    "mtime_utc": "2026-12-18T07:36:09Z",
+    "needed": [
+      "libc.so.6",
+      "libcublas.so.13",
+      "libcublasLt.so.13",
+      "libcuda.so.1",
+      "libcudart.so.13",
+      "libgcc_s.so.1",
+      "libggml-base.so.0",
+      "libm.so.6",
+      "libstdc++.so.6"
+    ],
+    "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so",
+    "present": true,
+    "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1",
+    "sha256": "64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192",
+    "size_bytes": 45915752
+  },
+  "artifact_discovery": {
+    "candidates": [
+      {
+        "is_symlink": true,
+        "ldd_error": "",
+        "ldd_found_count": 13,
+        "link_dependencies_complete": true,
+        "missing_runtime_libraries": [],
+        "mtime_unix_secs": 1797579369,
+        "mtime_utc": "2026-12-18T07:36:09Z",
+        "needed": [
+          "libc.so.6",
+          "libcublas.so.13",
+          "libcublasLt.so.13",
+          "libcuda.so.1",
+          "libcudart.so.13",
+          "libgcc_s.so.1",
+          "libggml-base.so.0",
+          "libm.so.6",
+          "libstdc++.so.6"
+        ],
+        "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so",
+        "present": true,
+        "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1",
+        "sha256": "64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192",
+        "size_bytes": 45915752
+      }
+    ],
+    "status": "found"
+  },
+  "build_dir": "/var/tmp/forge-toolchain/native-r1211/build-cuda",
+  "checks": {
+    "artifact_present": true,
+    "config_cuda_enabled": true,
+    "config_present": true,
+    "expected_sha256_matches": true,
+    "link_dependencies_complete": true,
+    "source_pin_verified": true,
+    "symbols_present": true
+  },
+  "command": "verify-artifact",
+  "config": {
+    "cuda_compiler_version": "13.5.37",
+    "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/CMakeCache.txt",
+    "present": true,
+    "values": {
+      "BUILD_SHARED_LIBS": "ON",
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CUDA_ARCHITECTURES": "86-real",
+      "CMAKE_CUDA_COMPILER": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin/nvcc",
+      "CMAKE_CUDA_HOST_COMPILER": "/usr/bin/g++",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CUDAToolkit_BIN_DIR": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin",
+      "CUDA_CUDART": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcudart.so",
+      "CUDA_cublasLt_LIBRARY": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublasLt.so",
+      "CUDA_cublas_LIBRARY": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublas.so",
+      "GGML_BACKEND_DL": "OFF",
+      "GGML_CPU": "ON",
+      "GGML_CPU_REPACK": "ON",
+      "GGML_CUDA": "ON",
+      "GGML_CUDA_FA": "ON",
+      "GGML_CUDA_GRAPHS": "ON",
+      "GGML_CUDA_NCCL": "OFF",
+      "GGML_CUDA_NO_PEER_COPY": "OFF",
+      "GGML_CUDA_NO_VMM": "OFF"
+    }
+  },
+  "detail": "artifact structure, symbols, config and load dependencies verified",
+  "exit_code": 0,
+  "missing_runtime_libraries": [],
+  "schema_version": 1,
+  "source_pin": {
+    "llama_dir": "/var/tmp/forge-toolchain/native-r1211",
+    "manifest_expected_commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "manifest_patch_count": 12,
+    "native_patch_hash_check": {
+      "output": "native-patches: 12 patch hashes verified",
+      "returncode": 0
+    },
+    "native_patch_verify_applied": {
+      "output": "native-patches: applied series verified: all 29 patched files match manifest hashes",
+      "returncode": 0
+    },
+    "root": "/home/neon/Documents/CODE LOCAL/forge/forgeCORE",
+    "src": "/var/tmp/forge-toolchain/native-r1211/src",
+    "src_head": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "src_present": true,
+    "status": "ok"
+  },
+  "stage": "artifact_verification",
+  "staleness": {
+    "artifact_mtime_unix_secs": 1797579369,
+    "artifact_older_than_newest_source": false,
+    "build_libraries": [
+      {
+        "mtime_unix_secs": 1797579369,
+        "name": "libggml-cuda.so",
+        "older_than_newest_source": false,
+        "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1"
+      },
+      {
+        "mtime_unix_secs": 1797579375,
+        "name": "libggml.so",
+        "older_than_newest_source": false,
+        "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml.so.0.25.1"
+      },
+      {
+        "mtime_unix_secs": 1797579460,
+        "name": "libllama.so",
+        "older_than_newest_source": false,
+        "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libllama.so.0.5.0"
+      }
+    ],
+    "newest_source_mtime_unix_secs": 1797578532,
+    "newest_source_path": "/var/tmp/forge-toolchain/native-r1211/src/src/llama-context.cpp"
+  },
+  "status": "ok",
+  "symbols": {
+    "all_present": true,
+    "available": true,
+    "error": "",
+    "export_count": 1126,
+    "present": {
+      "ggml_backend_cuda_buffer_from_device_ptr": true,
+      "ggml_backend_cuda_buffer_from_expert_ptrs": true,
+      "ggml_backend_cuda_buffer_get_expert_ptr": true,
+      "ggml_backend_cuda_buffer_type": true,
+      "ggml_backend_cuda_get_device_count": true,
+      "ggml_backend_cuda_host_buffer_type": true,
+      "ggml_backend_cuda_init": true,
+      "ggml_backend_cuda_paged_kv_attn": true,
+      "ggml_backend_cuda_paged_kv_store": true,
+      "ggml_backend_cuda_record_event": true,
+      "ggml_backend_cuda_reg": true,
+      "ggml_backend_cuda_stream_wait_event": true,
+      "ggml_backend_is_cuda": true,
+      "ggml_cuda_paged_kv_attn": true,
+      "ggml_cuda_paged_kv_store": true
+    },
+    "required": [
+      "ggml_backend_cuda_reg",
+      "ggml_backend_cuda_init",
+      "ggml_backend_cuda_buffer_type",
+      "ggml_backend_cuda_host_buffer_type",
+      "ggml_backend_cuda_buffer_from_device_ptr",
+      "ggml_backend_cuda_buffer_from_expert_ptrs",
+      "ggml_backend_cuda_buffer_get_expert_ptr",
+      "ggml_backend_cuda_paged_kv_store",
+      "ggml_backend_cuda_paged_kv_attn",
+      "ggml_cuda_paged_kv_store",
+      "ggml_cuda_paged_kv_attn",
+      "ggml_backend_cuda_record_event",
+      "ggml_backend_cuda_stream_wait_event",
+      "ggml_backend_is_cuda",
+      "ggml_backend_cuda_get_device_count"
+    ],
+    "returncode": 0
+  },
+  "timestamp_utc": "2026-12-18T07:53:25Z"
+}

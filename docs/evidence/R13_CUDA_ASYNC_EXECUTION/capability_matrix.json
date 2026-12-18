@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "matrix": "forgecore_native_streaming_capability_matrix",
+  "milestone": "R13",
+  "generated_date": "2026-12-18",
+  "state_definitions": {
+    "implemented": "API/code exists but this matrix entry is not the strongest evidence.",
+    "compiled": "Native/Rust code compiles; no execution claim.",
+    "executed": "Code ran in a test/tool but parity or full proof is not established.",
+    "validated": "Implemented and exercised with recorded repeatable execution/parity/lifecycle evidence.",
+    "unsupported": "Not implemented or not available for this domain; do not infer from API existence.",
+    "blocked": "Required dependency prevents validation."
+  },
+  "states": {
+    "cpu_dense": "validated",
+    "cuda_dense": "validated_for_f32_external_matrices",
+    "cpu_experts": "validated",
+    "cuda_experts": "validated_for_f32_external_routed_experts",
+    "cpu_paged_kv": "validated",
+    "cuda_paged_kv": "validated_for_external_device_paged_kv_attention",
+    "cuda_explicit_event_interop": "validated_for_cuda_rtx3050_patch_0012",
+    "cuda_async_dense": "validated_for_f32_external_matrices",
+    "cuda_async_experts": "validated_for_f32_external_routed_experts",
+    "cuda_async_paged_kv": "validated_for_external_device_paged_kv_attention",
+    "cuda_model_completion_fence": "validated_for_tiny_llama_single_cuda_backend",
+    "host_file_staging": "validated_for_pinned_and_pageable_host_buffers",
+    "in_flight_cancellation": "unsupported",
+    "shared_stream_or_event_adoption": "unsupported",
+    "multi_tier_storage_transitions": "unsupported",
+    "overlapped_scheduler": "unsupported"
+  },
+  "capabilities": {
+    "explicit_cuda_event_interop": {
+      "state": "validated",
+      "evidence": "cuda_async_proof, cuda_async_real 3/3, artifact symbols ggml_backend_cuda_record_event/stream_wait_event"
+    },
+    "async_native_dense": {
+      "state": "validated",
+      "scope": "F32 contiguous rank-2 external dense matrices; async_vs_sync diff 0.0; CPU diff 4.276e-3 (kernel numeric path); copied_bytes=0"
+    },
+    "async_native_experts": {
+      "state": "validated",
+      "scope": "F32 external routed experts via MUL_MAT_ID; parity diff 4.768e-7; copied_bytes=0"
+    },
+    "async_native_paged_kv": {
+      "state": "validated",
+      "scope": "F32 external-device paged KV store/attention; parity diff 8.941e-8; copied_bytes=0"
+    },
+    "model_completion_fence": {
+      "state": "validated",
+      "scope": "Single-CUDA-backend llama_context completion fence/record/wait; tiny-llama parity diff 0.0"
+    },
+    "host_file_staging": {
+      "state": "validated",
+      "scope": "Positional chunked file->pageable/pinned host staging with byte accounting; partial first chunk preserved on I/O error"
+    },
+    "leases_retained_until_completion": {
+      "state": "validated",
+      "scope": "GpuAsyncOperation/GpuAsyncTensor retain operation/read/write leases and tensors until wait/query completion or safe Drop wait; deferred release verified"
+    },
+    "targeted_wait_timeout": {
+      "state": "validated",
+      "scope": "GpuEvent/GpuResourceFence/GpuTransfer/GpuAsyncOperation/GpuAsyncTensor wait_timeout; returns NotReady on timeout and leaves pending state"
+    },
+    "transfer_to_compute_ordering": {
+      "state": "validated",
+      "scope": "GpuGgmlSession::wait_for_fence and Context::cuda_wait_for_fence order native compute after an R12.0 transfer fence; proof observed w2 change 8.404663086"
+    },
+    "compute_to_transfer_ordering": {
+      "state": "validated",
+      "scope": "Completion fence wait_on_stream orders R12.0 transfer stream after native compute; proof readback matches w2"
+    },
+    "in_flight_cancellation": {
+      "state": "unsupported",
+      "scope": "cancel() returns GpuError::CancellationUnsupported while pending and leaves operation unchanged; completed/failed returns state"
+    },
+    "shared_stream_or_event_adoption": {
+      "state": "unsupported",
+      "scope": "Streams remain independent; shared_stream=false and shared_event_or_fence=false. Ordering is explicit via event procs."
+    },
+    "multi_tier_storage_transitions": {
+      "state": "unsupported",
+      "scope": "No SSD/storage placement enum or unified RAM/VRAM transition API in R13; only file->host staging plus R12.0 H2D/D2H."
+    },
+    "overlapped_scheduler": {
+      "state": "unsupported",
+      "scope": "R13 supplies ordering/completion primitives only. Manual concurrent submission measured overlap ratio 1.0507 on one run; no scheduler or general speedup claim (R14)."
+    }
+  },
+  "notes": {
+    "r13_scope": "Native asynchronous execution foundation: patch 0012 explicit CUDA event interop, async operation/tensor handles with leases and targeted waits, host file staging, async dense/expert/paged-KV variants, model-level completion fence. No RAMforge changes.",
+    "benchmark": "cuda_async_benchmark.json is a single measured run on RTX 3050; async targeted wait includes event creation/record/polling overhead and was slower than sync in this run; no speedup claim is made.",
+    "non_claims": "No shared stream/event adoption, no in-flight CUDA cancellation, no multi-tier/SSD placement, no overlapped scheduler, no quantized async expert/paged-KV parity, no full arbitrary-model GPU async inference."
+  },
+  "evidence": {
+    "r13_proof": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/native_async_proof.json",
+    "r13_benchmark": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/cuda_async_benchmark.json",
+    "r13_real_tests": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/native_async_test.log",
+    "r13_cpu_contract_tests": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/cuda_async_cpu_contract.log",
+    "r13_capability_doc": "docs/R13_CUDA_ASYNC_EXECUTION.md",
+    "r12_4_capability_matrix": "docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/capability_matrix.json"
+  }
+}

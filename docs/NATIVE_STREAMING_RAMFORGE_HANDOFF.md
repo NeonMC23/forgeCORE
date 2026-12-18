@@ -1,6 +1,6 @@
-# Native Streaming Execution API — RAMforge handoff (R12.4)
+# Native Streaming Execution API — RAMforge handoff (R13)
 
-Status: **current handoff for R12.4** (2026-12-17). Read-only for RAMforge; no
+Status: **current handoff for R13** (2026-12-18). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -32,12 +32,24 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   observations, deferred release and prefill/decode/incremental append.
 - **Usable CPU paths already integrated:** R11.8/R11.9 `Context::streaming_*`
   dense/expert API and R11.7 paged-KV CPU API remain unchanged.
+- **Usable now for asynchronous native execution (R13):** explicit R12.0↔ggml
+  CUDA event interop (patch 0012), targeted completion fences/`wait_timeout`,
+  `GpuAsyncOperation`/`GpuAsyncTensor` with leases retained until completion,
+  async variants `GpuDenseStreaming::matmul_bound_async`,
+  `GpuExpertStreaming::mul_mat_id_selected_async`,
+  `GpuPagedKv::store_layer_async`/`attn_layer_async`, model-level
+  `Context::cuda_record_event`/`cuda_wait_for_event`/
+  `cuda_record_completion_fence`/`cuda_wait_for_fence`, and
+  `GpuRuntime::stage_host_from_file` (file/SSD→RAM staging). Ordering is
+  explicit event-based; streams/events are not shared/adopted and in-flight
+  cancellation returns `CancellationUnsupported`.
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
-  architectures, asynchronous dense/expert/paged-KV completion/cancellation
-  tokens, quantized external expert or quantized KV CUDA parity claims,
-  mutable external expert resources, MLA/SWA/PLE/multi-position or mixed
-  CPU/CUDA paged placement, shared stream/event adoption, and foreign raw CUDA
-  pointers outside R12.0 allocation/view ownership.
+  architectures, in-flight CUDA cancellation, quantized external expert or
+  quantized KV CUDA parity claims, mutable external expert resources,
+  MLA/SWA/PLE/multi-position or mixed CPU/CUDA paged placement, shared
+  stream/event adoption, multi-tier SSD/RAM/VRAM transition APIs or an
+  overlapped scheduler (R14/R15), and foreign raw CUDA pointers outside R12.0
+  allocation/view ownership.
 - All three native CUDA mechanisms (dense, dynamic routed experts, external
   paged KV/attention) now have executed RTX 3050 evidence and validated
   capability-matrix columns for their documented scopes. RAMforge may integrate
@@ -354,6 +366,200 @@ Model-level usage:
 - Do not replace these with `GpuDenseStreaming`/`GpuExpertStreaming` for CPU
   models; use the appropriate placement-specific API and expose
   capability/placement explicitly in RAMforge policy.
+
+### 2.5 R13 asynchronous execution handoff (10 items)
+
+**1. Capability.** Explicit R12.0↔ggml CUDA event record/wait for single-CUDA
+backend sessions and model contexts; targeted completion fences with
+`query`/`wait`/`wait_timeout`; asynchronous native dense/expert/paged-KV
+operations that retain operation/read/write leases and input/output tensors
+until completion is observed; host file→pageable/pinned RAM staging. Validated
+on RTX 3050 for F32 dense external matrices, F32 routed experts, F32
+external-device paged KV store/attention, and tiny-llama model completion
+fences. No shared stream/event adoption, no in-flight cancellation, no
+overlapped scheduler, no multi-tier/SSD placement API.
+
+**2. Exact API** (re-exported at `forge_core` root; module
+`forge_core::gpu::async_exec`):
+
+```rust
+pub const GPU_ASYNC_EXECUTION_CONTRACT_VERSION: u32 = 1;
+pub enum GpuAsyncState { Pending, Completed, Failed }
+pub struct GpuAsyncOperation { /* completion_fence, device, submitted_ns, state,
+    query, wait, wait_timeout, cancel */ }
+pub struct GpuAsyncTensor { /* output, operation, operation_mut,
+    completion_fence, query, wait_timeout, cancel, wait -> Result<Tensor, GpuError> */ }
+
+// R12.0 runtime additions
+pub struct GpuHostStageReport { /* buffer_id, generation, buffer_offset,
+    file_offset, byte_length, bytes_written, chunks, pinned, duration_ns */ }
+impl GpuRuntime {
+    pub fn stage_host_from_file(&self, buffer: &GpuBuffer, buffer_offset: u64,
+        file: &std::fs::File, file_offset: u64, byte_length: u64)
+        -> Result<GpuHostStageReport, GpuError>;
+}
+impl GpuEvent { pub fn wait_timeout(&self, timeout: Duration) -> Result<(), GpuError>; }
+impl GpuResourceFence { pub fn wait_timeout(&self, timeout: Duration) -> Result<(), GpuError>; }
+impl GpuTransfer { pub fn wait_timeout(&self, timeout: Duration) -> Result<GpuTransferReport, GpuError>; }
+// GpuGgmlResourceContract::explicit_cuda_event_interop: bool (per session mapping)
+
+// GpuGgmlSession
+pub fn record_cuda_event(&self, event: &GpuEvent) -> Result<(), GpuError>;
+pub fn wait_for_cuda_event(&self, event: &GpuEvent) -> Result<(), GpuError>;
+pub fn record_completion_fence(&self) -> Result<GpuResourceFence, GpuError>;
+pub fn wait_for_fence(&self, fence: &GpuResourceFence) -> Result<(), GpuError>;
+
+// Async native variants
+impl GpuDenseStreaming {
+    pub fn matmul_bound_async(&self, resource_id: u64, resource_generation: u64,
+        activation: &Tensor) -> Result<GpuAsyncTensor, GpuError>;
+}
+impl GpuExpertStreaming {
+    pub fn mul_mat_id_selected_async(&mut self, tensor_name: &str,
+        activation: &Tensor, ids: &[i32], n_expert_used: usize)
+        -> Result<GpuAsyncTensor, GpuError>;
+}
+impl GpuPagedKv {
+    pub fn store_layer_async(&mut self, sequence: SeqId, layer: u32,
+        positions: &[i32], k: &Tensor, v: &Tensor)
+        -> Result<GpuAsyncOperation, GpuError>;
+    pub fn attn_layer_async(&mut self, layer: u32, q: &Tensor,
+        positions: &[i32], seq_ids: &[i32], causal: bool, scale: f32)
+        -> Result<GpuAsyncTensor, GpuError>;
+}
+
+// Model-level Context fences
+impl Context {
+    pub fn cuda_record_event(&self, event: &GpuEvent) -> Result<(), GpuError>;
+    pub fn cuda_wait_for_event(&self, event: &GpuEvent) -> Result<(), GpuError>;
+    pub fn cuda_record_completion_fence(&self, runtime: &GpuRuntime,
+        device: GpuDeviceId) -> Result<GpuResourceFence, GpuError>;
+    pub fn cuda_wait_for_fence(&self, fence: &GpuResourceFence) -> Result<(), GpuError>;
+}
+```
+
+**3. Rust example (async dense with ordered H2D transfer):**
+
+```rust
+use forge_core::{
+    GpuAsyncState, GpuDenseStreaming, GpuEventState, GpuMemoryAccess, GpuRuntime,
+    GpuStreamKind, GpuTransferRequest, Tensor,
+};
+let (runtime, device) = /* initialized R12.0 CUDA runtime + mapped device */;
+let mut dense = GpuDenseStreaming::open(&runtime, device)?;
+let stream = runtime.create_stream(device, GpuStreamKind::Transfer)?;
+let host = runtime.allocate_host_pinned(device, weight_len)?;
+let owner = runtime.allocate_device(device, weight_len)?;
+let view = owner.device_view(0, weight_len, GpuMemoryAccess::ReadOnly)?;
+dense.register_dense_buffer(view, descriptor)?;
+dense.bind_dense_resource(1, 1, 0)?;
+// Stage weights from SSD/file into pinned RAM, then submit H2D asynchronously.
+let report = runtime.stage_host_from_file(&host, 0, &file, 0, weight_len)?;
+let transfer = runtime.submit_transfer(
+    &stream,
+    GpuTransferRequest::between(&host, 0, &owner, 0, weight_len),
+)?;
+let transfer_fence = stream.record_fence()?;
+// Native compute waits for the transfer fence without a global sync.
+dense.session().wait_for_fence(&transfer_fence)?;
+let mut op = dense.matmul_bound_async(1, 1, &activation)?;
+op.wait_timeout(std::time::Duration::from_secs(10))?;
+let output = op.wait()?;                 // leases released after completion
+let _ = transfer.wait()?;                // or wait_timeout
+// Order an R12.0 transfer after native completion:
+let mut op2 = dense.matmul_bound_async(1, 1, &activation)?;
+op2.completion_fence().wait_on_stream(&stream)?;
+// ... submit D2H transfer on `stream` ...
+let out2 = op2.wait()?; // or op2.wait_timeout(Duration::from_secs(10))
+let _ = GpuEventState::Complete;
+```
+
+Model-level fence example: `context.decode(&batch)?; let fence =
+context.cuda_record_completion_fence(&runtime, device)?;
+fence.wait_timeout(Duration::from_secs(10))?;` then read logits (which still
+uses upstream's own synchronization path) or order R12.0 work after the fence
+with `fence.wait_on_stream(&stream)?`.
+
+**4. Lifecycle.** `GpuAsyncOperation`/`GpuAsyncTensor` own the completion fence,
+operation leases, read/write leases and retained input/output tensors. On
+`query`/`wait`/`wait_timeout` completion, leases and retentions are released so
+`release_*`/`shutdown` can destroy deferred resources; until then release
+reports `deferred=true` and `inflight_operations` stays nonzero. Dropping a
+pending handle waits on its own completion fence before releasing retentions.
+`GpuAsyncTensor::wait` consumes the handle and returns the output tensor.
+Sessions/contexts remain single-threaded handles; `Context::Drop` still
+synchronizes before freeing.
+
+**5. Errors.** Validation failures before submission return typed errors
+(`InvalidArgument`, `InvalidState`, `Unsupported`, `NotFound`, `StaleGeneration`,
+`SizeMismatch`, ...), create no operation, and release any leases acquired
+during submission. Missing patch-0012 procs or non-CUDA mappings return
+`GpuError::Unsupported`. Multi-CUDA-backend model contexts return
+`Unsupported`; backend CUDA failures return `GpuError::Cuda`. `wait_timeout`
+returns `GpuError::NotReady` on timeout and leaves the operation pending; an
+unrecorded event returns `InvalidState`. `cancel()` while pending returns
+`GpuError::CancellationUnsupported` and leaves the operation pending; completed/
+failed operations return their state. Host staging returns `InvalidArgument`
+for bad ranges/foreign runtime, `NotHostAccessible` for device buffers, and
+`GpuError::Io` for read/EOF errors with already-completed chunks retained. If
+event recording fails after a kernel is queued, the backend is drained before
+returning the error.
+
+**6. Sync guarantees.** Patch 0012 makes explicit ordering only:
+`GpuGgmlSession::wait_for_cuda_event`/`wait_for_fence` and
+`Context::cuda_wait_for_event`/`cuda_wait_for_fence` make subsequent native
+compute wait for the event; `record_cuda_event`/`record_completion_fence`
+capture previously queued native compute; `GpuResourceFence::wait_on_stream`/
+`GpuEvent::wait_on_stream` order an R12.0 stream after native completion. No
+global `Backend::synchronize`/`llama_synchronize` is issued by these paths.
+Streams/events are still independent (`shared_stream=false`,
+`shared_event_or_fence=false`); event handles must be created on the same CUDA
+primary context/device. `wait_timeout`/`query` observe the real CUevent state
+after external recording. No overlap/scheduling guarantee is implied by
+submission order; R14 owns that.
+
+**7. Transfer/copy accounting.** Async dense/expert/paged-KV operations perform
+zero payload copies (`copied_bytes=0`, paged `payload_copy_bytes=0`); metadata
+transfer bytes for paged KV remain accounted in `metadata_transfer_bytes`.
+Host staging writes through the R12.0 host buffer API so `host_write_bytes` and
+chunk/byte counts are truthful. R12.0 transfer reports remain the source of
+H2D/D2H/D2D byte/time accounting. Event/fence operations create R12.0 events
+tracked by `events_created`/`events_destroyed`; runtime stats/leaks return to
+zero after cleanup.
+
+**8. Validated formats/placements.** RTX 3050: F32 contiguous rank-2 external
+dense matrices (dense async), F32 immutable external routed expert slices
+(`MUL_MAT_ID` async), F32 external-device paged KV blocks/attention (store/attn
+async), single-CUDA-backend tiny-llama model context completion fence, and
+file→pinned/pageable host staging. Placements remain R12.0
+`HostPageable`/`HostPinned`/`DeviceLocal` and `NativeStreamingPlacement::
+ExternalDevice` for streaming resources; no SSD/storage placement tier exists.
+
+**9. Limitations.** No in-flight CUDA cancellation, no shared stream/event
+adoption, no multi-CUDA-backend model event API, no overlapped scheduler or
+general speedup claim (R14), no unified SSD/RAM/VRAM transition or per-tier
+residency accounting (R15), no cross-resource coordination beyond the existing
+shared registry/leases (R16), no quantized async expert/paged-KV parity claim,
+and no arbitrary-model full GPU async inference. The R13 benchmark's async
+targeted-wait path was slower than synchronous in the measured run due to
+event/polling overhead; R13 does not claim a performance win.
+
+**10. RAMforge integration/validation criteria.** Integrate only through
+`forge_core` public APIs. Use `stage_host_from_file` for file→host staging,
+then R12.0 async transfers plus `GpuGgmlSession::wait_for_fence` before native
+compute when data readiness must be ordered; use async variants when RAMforge
+wants to overlap CPU-side work or order other streams, retain handles until
+`wait`/`query` completion, and observe `GpuAsyncState`/`GpuResourceFence`
+rather than assuming completion from submission. Treat
+`CancellationUnsupported` as a hard contract, never retry by force-destroying
+resources. Before RAMforge claims integration: (a) run
+`cuda_async_cpu_contract` 3/3 and `cuda_async_real` 3/3 on the target GPU,
+(b) run proof `status=ok` and verify `copied_bytes=0`/zero leaks, (c) validate
+its own placement/policy does not rely on unsupported cancellation/shared
+streams/multi-tier APIs, and (d) preserve truthful evidence for any overlap
+claim (R14 scheduler required for scheduling claims). Evidence:
+`docs/evidence/R13_CUDA_ASYNC_EXECUTION/` and
+`docs/R13_CUDA_ASYNC_EXECUTION.md`.
 
 ## 3. Ownership and lifetime rules
 

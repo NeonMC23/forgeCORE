@@ -1,0 +1,5 @@
+cuda-backend inspect: status=ready stage=inspect
+  ready_to_build=True
+  driver_api_available=True version=13.5 devices=1 gpu_count=1
+  GPU: NVIDIA GeForce RTX 3050 Laptop GPU pci=00000000:01:00.0 cc=8.6 vram=4096 MiB driver=620.85.02
+  existing_artifact: /var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1 sha256=64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192 missing_libs=[]

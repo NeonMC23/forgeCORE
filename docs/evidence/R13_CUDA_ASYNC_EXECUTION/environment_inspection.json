@@ -1,0 +1,252 @@
+{
+  "command": "inspect",
+  "driver": {
+    "cu_init_status": 0,
+    "device_count": 1,
+    "driver_api_available": true,
+    "driver_api_error": null,
+    "driver_api_version": 13050,
+    "driver_api_version_text": "13.5",
+    "driver_library": "libcuda.so.1",
+    "driver_library_paths": [
+      "/usr/lib/libcuda.so.1",
+      "/usr/lib64/libcuda.so.1"
+    ],
+    "nvidia_smi": [
+      {
+        "compute_capability": "8.6",
+        "driver_version": "620.85.02",
+        "memory_free": "3669 MiB",
+        "memory_total": "4096 MiB",
+        "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+        "pci_bus_id": "00000000:01:00.0"
+      }
+    ],
+    "nvidia_smi_error": null
+  },
+  "environment": {
+    "CUDAToolkit_ROOT": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda",
+    "CUDA_DISABLE_PERF_BOOST": "1",
+    "CUDA_HOME": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda",
+    "CUDA_PATH": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda",
+    "FORGE_LLAMA_BUILD_DIR": "build-cuda",
+    "FORGE_LLAMA_DIR": "/var/tmp/forge-toolchain/native-r1211",
+    "LD_LIBRARY_PATH": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64:/home/neon/.cache/ramforge-toolchain/root/opt/cuda/targets/x86_64-linux/lib:/home/neon/.cache/ramforge-toolchain/root/usr/lib:/var/tmp/forge-toolchain/native-r1211/build-cuda/bin",
+    "PATH": "/home/neon/.cache/ramforge-toolchain/root/usr/bin:/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin:/home/neon/.local/share/nuqo-tools/node/bin:/home/neon/.local/share/nuqo-tools/jdk-17/bin:/home/neon/Android/Sdk/platform-tools:/home/neon/Android/Sdk/emulator:/home/neon/Android/Sdk/cmdline-tools/latest/bin:/home/neon/.local/share/SLSsteam/path:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/usr/lib/rustup/bin:/usr/bin",
+    "VSSCRIPT_PATH": "/usr/lib/python3.14/site-packages/vapoursynth/libvsscript.so",
+    "XDG_SEAT_PATH": "/org/freedesktop/DisplayManager/Seat0",
+    "XDG_SESSION_PATH": "/org/freedesktop/DisplayManager/Session1"
+  },
+  "existing_build_dir": {
+    "artifacts": [
+      {
+        "is_symlink": true,
+        "ldd_error": "",
+        "ldd_found_count": 13,
+        "link_dependencies_complete": true,
+        "missing_runtime_libraries": [],
+        "mtime_unix_secs": 1797579369,
+        "mtime_utc": "2026-12-18T07:36:09Z",
+        "needed": [
+          "libc.so.6",
+          "libcublas.so.13",
+          "libcublasLt.so.13",
+          "libcuda.so.1",
+          "libcudart.so.13",
+          "libgcc_s.so.1",
+          "libggml-base.so.0",
+          "libm.so.6",
+          "libstdc++.so.6"
+        ],
+        "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so",
+        "present": true,
+        "real_path": "/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1",
+        "sha256": "64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192",
+        "size_bytes": 45915752
+      }
+    ],
+    "exists": true,
+    "path": "/var/tmp/forge-toolchain/native-r1211/build-cuda"
+  },
+  "prerequisites": {
+    "existing_artifact_load_dependencies_complete": true,
+    "missing": [],
+    "ready_to_build": true,
+    "ready_to_configure": true
+  },
+  "schema_version": 1,
+  "source_pin": {
+    "llama_dir": "/var/tmp/forge-toolchain/native-r1211",
+    "manifest_expected_commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "manifest_patch_count": 12,
+    "native_patch_hash_check": {
+      "output": "native-patches: 12 patch hashes verified",
+      "returncode": 0
+    },
+    "native_patch_verify_applied": {
+      "output": "native-patches: applied series verified: all 29 patched files match manifest hashes",
+      "returncode": 0
+    },
+    "root": "/home/neon/Documents/CODE LOCAL/forge/forgeCORE",
+    "src": "/var/tmp/forge-toolchain/native-r1211/src",
+    "src_head": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "src_present": true,
+    "status": "ok"
+  },
+  "status": "ready",
+  "suggested_command": "sh scripts/setup-native-cuda.sh",
+  "timestamp_utc": "2026-12-18T07:53:25Z",
+  "toolkit": {
+    "candidate_roots": [
+      "/home/neon/.cache/ramforge-toolchain/root/opt/cuda"
+    ],
+    "environment": {
+      "CUDA_HOME": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda",
+      "CUDA_PATH": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda"
+    },
+    "headers": {
+      "cuda.h": [
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/include/cuda.h"
+      ],
+      "cuda_runtime.h": [
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/include/cuda_runtime.h"
+      ]
+    },
+    "libraries": {
+      "libcublas": [
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcublas.so",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcublas.so.13",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcublas.so.13.10.0.20",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublas.so",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublas.so.13",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublas.so.13.10.0.20"
+      ],
+      "libcublasLt": [
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcublasLt.so",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcublasLt.so.13",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcublasLt.so.13.10.0.20",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublasLt.so",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublasLt.so.13",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcublasLt.so.13.10.0.20"
+      ],
+      "libcuda": [
+        "/usr/lib/libcuda.so",
+        "/usr/lib/libcuda.so.1",
+        "/usr/lib/libcuda.so.620.85.02",
+        "/usr/lib32/libcuda.so",
+        "/usr/lib32/libcuda.so.1",
+        "/usr/lib64/libcuda.so",
+        "/usr/lib64/libcuda.so.1",
+        "/usr/lib64/libcuda.so.620.85.02"
+      ],
+      "libcudart": [
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcudart.so",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcudart.so.13",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib64/libcudart.so.13.5.37",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcudart.so",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcudart.so.13",
+        "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/lib/libcudart.so.13.5.37"
+      ]
+    },
+    "missing": [],
+    "nvcc_path": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin/nvcc",
+    "nvcc_release": "13.5"
+  },
+  "tools": {
+    "c++": {
+      "available": true,
+      "path": "/usr/bin/c++",
+      "version": "c++ (GCC) 16.2.1 20261122"
+    },
+    "cargo": {
+      "available": true,
+      "path": "/usr/bin/cargo",
+      "version": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+    },
+    "cc": {
+      "available": true,
+      "path": "/usr/bin/cc",
+      "version": "cc (GCC) 16.2.1 20261122"
+    },
+    "clang": {
+      "available": true,
+      "path": "/usr/bin/clang",
+      "version": "clang version 23.1.7"
+    },
+    "clang++": {
+      "available": true,
+      "path": "/usr/bin/clang++",
+      "version": "clang version 23.1.7"
+    },
+    "cmake": {
+      "available": true,
+      "path": "/home/neon/.cache/ramforge-toolchain/root/usr/bin/cmake",
+      "version": "cmake version 4.5.1"
+    },
+    "g++": {
+      "available": true,
+      "path": "/usr/bin/g++",
+      "version": "g++ (GCC) 16.2.1 20261122"
+    },
+    "gcc": {
+      "available": true,
+      "path": "/usr/bin/gcc",
+      "version": "gcc (GCC) 16.2.1 20261122"
+    },
+    "git": {
+      "available": true,
+      "path": "/usr/bin/git",
+      "version": "git version 2.56.1"
+    },
+    "ldd": {
+      "available": true,
+      "path": "/usr/bin/ldd",
+      "version": "ldd (GNU libc) 2.44"
+    },
+    "make": {
+      "available": true,
+      "path": "/usr/bin/make",
+      "version": "GNU Make 4.4.1"
+    },
+    "ninja": {
+      "available": false,
+      "path": null
+    },
+    "nm": {
+      "available": true,
+      "path": "/usr/bin/nm",
+      "version": "GNU nm (GNU Binutils) 2.47"
+    },
+    "nvcc": {
+      "available": true,
+      "path": "/home/neon/.cache/ramforge-toolchain/root/opt/cuda/bin/nvcc",
+      "release": "13.5",
+      "version": "nvcc: NVIDIA (R) Cuda compiler driver",
+      "version_output": [
+        "nvcc: NVIDIA (R) Cuda compiler driver",
+        "Copyright (c) 2005-2026 NVIDIA Corporation",
+        "Built on Mon_Oct_12_19:25:48_PDT_2026",
+        "Cuda compilation tools, release 13.5, V13.5.37"
+      ]
+    },
+    "nvidia-smi": {
+      "available": true,
+      "path": "/usr/bin/nvidia-smi"
+    },
+    "python3": {
+      "available": true,
+      "path": "/usr/bin/python3",
+      "version": "Python 3.14.10"
+    },
+    "readelf": {
+      "available": true,
+      "path": "/usr/bin/readelf",
+      "version": "GNU readelf (GNU Binutils) 2.47"
+    },
+    "rustc": {
+      "available": true,
+      "path": "/usr/bin/rustc",
+      "version": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "benchmark": "r13_cuda_async_execution",
+  "timestamp_unix_secs": 1797580456,
+  "status": "ok",
+  "executed_on_gpu": true,
+  "device": "CUDA0",
+  "dense_matmul_512x512x512": {"sync_p50_ns": 1236232, "sync_p95_ns": 13195494, "async_targeted_wait_p50_ns": 3984781, "async_targeted_wait_p95_ns": 8924404},
+  "completion_fence_idle": {"p50_ns": 121657, "p95_ns": 560744},
+  "host_file_staging_16mib": {"bytes": 16777216, "chunks": 16, "duration_ns": 34087532, "throughput_mib_s": 469.38},
+  "transfer_compute_concurrency": {
+    "compute_only_p50_ns": 2246559,
+    "transfer_32mib_only_p50_ns": 26515142,
+    "sequential_p50_ns": 27519462,
+    "concurrent_p50_ns": 26192427,
+    "event_timeline_compute_end_p50_ns": 2192320,
+    "event_timeline_transfer_end_p50_ns": 24892160,
+    "observed_overlap_this_run": true,
+    "sequential_over_concurrent_ratio_this_run": 1.0507,
+    "note": "measured on one run only; not a general speedup claim"
+  },
+  "leaks": false
+}

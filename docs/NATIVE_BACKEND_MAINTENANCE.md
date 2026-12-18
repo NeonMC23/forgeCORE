@@ -1,6 +1,6 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4, 2026-12-17). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13, 2026-12-18). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -19,7 +19,9 @@ R12.1.1 toolkit enablement and native GPU proof are in
 0010 (external CUDA expert pointer-table streaming), see
 [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md); R12.4 adds
 patch 0011 (CUDA native paged KV/attention), see
-[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
+[`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md); R13 adds
+patch 0012 (CUDA async event interop), see
+[`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Pin and source-of-truth layout
@@ -28,7 +30,7 @@ patch 0011 (CUDA native paged KV/attention), see
 - Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0011-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0012-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -54,6 +56,7 @@ with ordered subsystem patches:
 | 9 | `0009-cuda-non-owning-external-device-buffer.patch` | R12.2 non-owning CUDA device buffer wrapper `ggml_backend_cuda_buffer_from_device_ptr`, `owns_device_ptr` flag in the CUDA buffer context and registry proc exposure for external dense-device consumption |
 | 10 | `0010-cuda-external-expert-streaming.patch` | R12.3 external CUDA expert streaming: non-owning expert-pointer-table wrapper (`ggml_backend_cuda_buffer_from_expert_ptrs`, `ggml_backend_cuda_buffer_get_expert_ptr`), `MUL_MAT_ID` external pointer consumption/counters and graph/fusion bypass, llama-model external-device placement validation/reporting |
 | 11 | `0011-cuda-native-paged-kv-attention.patch` | R12.4 CUDA paged KV and native attention: optional CUDA custom-op callback (`ggml_custom_4d_cuda`), paged-KV descriptor/exported procs (`ggml_cuda_paged_kv_store/attn`, `ggml_backend_cuda_paged_kv_store/attn`), metadata-only direct external-page store/attention kernels, `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE`, llama `paged_cuda` cache mode/graph emission/`EXTERNAL_DEVICE` placement |
+| 12 | `0012-cuda-async-event-interop.patch` | R13 CUDA asynchronous execution foundation: backend event record/wait procs (`ggml_backend_cuda_record_event`, `ggml_backend_cuda_stream_wait_event`) exposed through the CUDA registry proc table and `llama_context_cuda_record_event`/`llama_context_cuda_stream_wait_event` C API for single-CUDA-backend contexts; explicit R12.0↔ggml ordering and targeted completion fences without global synchronization |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -75,7 +78,7 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full 11-patch series in order, and compares the result
+  archive`, applies the full 12-patch series in order, and compares the result
   byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
   `*.pyc`).
 
@@ -177,11 +180,27 @@ causal mask, partial pages, F32/F16/BF16, no payload copy), adds
 `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE` and llama `paged_cuda` mode with
 block/geometry validation, metadata builder, counters and `EXTERNAL_DEVICE`
 placement, and emits CUDA custom paged store/attn callbacks in the llama graph
-while leaving CPU paged execution unchanged. The series is now **11 patches /
-29 changed files** (patches 0009/0010/0011 overlap CUDA/llama files as an
-ordered series). Rebase guidance is in
+while leaving CPU paged execution unchanged. At R12.4 the series was
+**11 patches / 29 changed files** (patches 0009/0010/0011 overlap CUDA/llama
+files as an ordered series); R13 adds patch 0012 on the same 29 files
+(**12 patches / 29 changed files**). Rebase guidance is in
 [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md)
 section 10. `scripts/cuda_backend_check.py` now requires all four new procs.
+
+### R13 CUDA asynchronous execution foundation (patch 0012)
+
+R13 adds patch `0012-cuda-async-event-interop.patch` touching four already
+patched files: `ggml/include/ggml-cuda.h`, `ggml/src/ggml-cuda/ggml-cuda.cu`,
+`include/llama.h`, `src/llama-context.cpp`. It adds
+`ggml_backend_cuda_record_event` / `ggml_backend_cuda_stream_wait_event`
+(CUDA backend current-stream `cudaEventRecord` / `cudaStreamWaitEvent`, no
+global synchronization, registry proc exposure) and
+`llama_context_cuda_record_event` / `llama_context_cuda_stream_wait_event`
+(single-CUDA-backend scheduler lookup with explicit status codes for
+invalid/no-CUDA/multi-CUDA/backend errors). The series is now **12 patches /
+29 changed files**; the artifact verification script requires both new
+symbols. Rebase guidance is in
+[`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md) section 8.
 
 ### R12.3 external CUDA expert streaming (patch 0010)
 

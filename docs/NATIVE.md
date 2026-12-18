@@ -255,6 +255,39 @@ cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --noca
 cargo run --quiet -p forge-core --example gpu_foundation_bench --locked
 ```
 
+### R13 CUDA asynchronous execution foundation (patch 0012, 2026-12-18)
+
+R13 adds explicit R12.0↔ggml CUDA event interop and targeted completion
+fences. Native patch `0012-cuda-async-event-interop.patch` adds
+`ggml_backend_cuda_record_event`/`ggml_backend_cuda_stream_wait_event` and
+`llama_context_cuda_record_event`/`llama_context_cuda_stream_wait_event` for
+single-CUDA-backend contexts, without sharing stream/event objects. Rust adds
+`GpuRuntime::stage_host_from_file`, `wait_timeout` on events/fences/transfers,
+`GpuGgmlSession` CUDA event/fence methods, `GpuAsyncOperation`/`GpuAsyncTensor`
+(leases and tensors retained until completion; `cancel` returns
+`CancellationUnsupported` in flight), async variants for dense/expert/paged-KV,
+and `Context::cuda_record_event`/`cuda_wait_for_event`/
+`cuda_record_completion_fence`/`cuda_wait_for_fence`. Series is now
+**12 patches / 29 changed files**; upstream pin unchanged `v0.5.0`
+(`7fe450e19305b828c199d602c23a8337aaa1f03b`). Clean CUDA artifact
+`libggml-cuda.so.0.25.1` SHA-256
+`64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192`. Real
+RTX 3050 validation: `cuda_async_real` 3/3, proof `status=ok` (async dense
+vs sync diff `0.0`, expert parity `4.768e-7`, paged-KV parity `8.941e-8`,
+model fence parity `0.0`, zero copies/leaks), CPU contract 3/3; no shared
+streams/events, no in-flight cancellation, no multi-tier or overlapped
+scheduler claim. See [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md),
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+and `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`.
+
+```sh
+cargo test -p forge-core --test cuda_async_cpu_contract --locked
+FORGE_LLAMA_BUILD_DIR=build-cuda \
+  cargo test -p forge-core --test cuda_async_real --locked -- --ignored --nocapture --test-threads=1
+cargo run --quiet -p forge-core --example cuda_async_proof --locked
+cargo run --quiet -p forge-core --example cuda_async_bench --locked
+```
+
 ### R12.4 CUDA paged KV and native attention (patch 0011, 2026-12-17)
 
 R12.4 reuses the shared `forge_core::native_streaming` registry for externally

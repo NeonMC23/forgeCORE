@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "milestone": "R13",
+  "upstream_pin": {
+    "repository": "https://github.com/ggml-org/llama.cpp",
+    "tag": "v0.5.0",
+    "commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "version": "v0.5.0"
+  },
+  "patch_series": {
+    "count": 12,
+    "changed_files": 29,
+    "patch_0011_sha256": "3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3",
+    "patch_0012_sha256": "a540f7eb9880f8d1b97b6d442f4dba65a844ea4f32ef5467d8065fbc00750fb3"
+  },
+  "toolchain": {
+    "cuda": "13.5.37",
+    "cmake": "4.5.1",
+    "host_compiler": "GCC 16.2.1",
+    "driver_version_note": "CUDA UMD/driver API 13050"
+  },
+  "build": {
+    "checkout": "/var/tmp/forge-toolchain/native-r1211/src",
+    "cuda_build_dir": "/var/tmp/forge-toolchain/native-r1211/build-cuda",
+    "artifact": "libggml-cuda.so.0.25.1",
+    "artifact_sha256": "64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192",
+    "cuda_build_log": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/native_cuda_build.log",
+    "cuda_build_log_sha256": "dcac0c22446278a8d90abd022ac937cf041188bf298b8e5885fbee21ecbc3fa8",
+    "cpu_build_log": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/native_cpu_build.log",
+    "cpu_build_log_sha256": "663c2642fa6044af4d2a2a2861a0f45bd46d86798c66b648b58521474ccabbe2"
+  },
+  "native_proof": {
+    "path": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/native_async_proof.json",
+    "sha256": "1eceb262c7e66d7c6e4f103122372c7cd847ae1f29f459f50e5fb60b3a1c9eec"
+  },
+  "benchmark": {
+    "path": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/cuda_async_benchmark.json",
+    "sha256": "32722066fc54744f4cece030896d5ea0269f0f7abfab8e90d3a7a173313360b8"
+  },
+  "validation": {
+    "r13_real_async_tests_passed": 3,
+    "r13_real_async_tests_total": 3,
+    "r13_cpu_contract_tests_passed": 3,
+    "workspace_default_suite": {
+      "passed": 514,
+      "failed": 0,
+      "ignored": 62
+    },
+    "cpu_full_verify": {
+      "passed": 514,
+      "failed": 0,
+      "ignored": 62
+    },
+    "r12_4_paged_kv_regression": {
+      "passed": 5,
+      "failed": 0
+    },
+    "r12_3_expert_regression": {
+      "passed": 3,
+      "failed": 0
+    },
+    "r12_2_dense_regression": {
+      "passed": 2,
+      "failed": 0
+    },
+    "r12_1_proof_regression": {
+      "passed": 1,
+      "failed": 0
+    },
+    "r12_0_driver_regression": {
+      "passed": 7,
+      "failed": 0
+    },
+    "r12_0_staging_regression": {
+      "passed": 9,
+      "failed": 0,
+      "filtered": 2
+    },
+    "msrv_1_88_check": "passed",
+    "rustdoc": "passed"
+  },
+  "capability_matrix": "docs/evidence/R13_CUDA_ASYNC_EXECUTION/capability_matrix.json"
+}

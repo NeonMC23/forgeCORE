@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-10-30 (with later dated sections through 2026-12-17; R12.4 latest)<br>
+**As of:** 2026-10-30 (with later dated sections through 2026-12-18; R13 latest)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,67 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## R13 CUDA native asynchronous execution foundation (2026-12-18)
+
+R13 builds on the shared `forge_core::native_streaming` registry and adds
+additive native patch `0012-cuda-async-event-interop.patch` (full series
+**12 patches / 29 changed files**; upstream pin unchanged
+`7fe450e19305b828c199d602c23a8337aaa1f03b`; patch 0012 SHA-256
+`a540f7eb9880f8d1b97b6d442f4dba65a844ea4f32ef5467d8065fbc00750fb3`). Existing
+R11.4–R12.4 APIs, C ABI layouts, contract versions and evidence are preserved;
+new `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1`.
+
+- **Native patch 0012:** `ggml_backend_cuda_record_event` /
+  `ggml_backend_cuda_stream_wait_event` record/wait an R12.0 `CUevent` on the
+  CUDA backend compute stream via registry procs without global
+  synchronization; `llama_context_cuda_record_event` /
+  `llama_context_cuda_stream_wait_event` expose the same for
+  single-CUDA-backend model contexts with explicit status codes (invalid,
+  no-CUDA, multi-CUDA, backend error). Streams/events remain independent
+  (`shared_stream=false`, `shared_event_or_fence=false`).
+- **Runtime/API additions:** `GpuHostStageReport` +
+  `GpuRuntime::stage_host_from_file` (chunked positional file→pageable/pinned
+  host staging with truthful `host_write_bytes` accounting and partial-chunk
+  I/O errors); `wait_timeout` on `GpuEvent`/`GpuResourceFence`/`GpuTransfer`;
+  `GpuGgmlResourceContract::explicit_cuda_event_interop` (per-session mapping);
+  `GpuGgmlSession::{record_cuda_event, wait_for_cuda_event,
+  record_completion_fence, wait_for_fence}`; `Context::{cuda_record_event,
+  cuda_wait_for_event, cuda_record_completion_fence, cuda_wait_for_fence}`.
+- **Async execution handles:** `gpu::async_exec::{GpuAsyncOperation,
+  GpuAsyncTensor, GpuAsyncState}` retain completion fence, operation/read/write
+  leases and input/output tensors until completion is observed; `query`,
+  `wait`, `wait_timeout` are targeted (no global backend synchronization),
+  `Drop` waits on the operation's own fence, `cancel` returns
+  `CancellationUnsupported` while pending. Async variants:
+  `GpuDenseStreaming::matmul_bound_async`,
+  `GpuExpertStreaming::mul_mat_id_selected_async`,
+  `GpuPagedKv::{store_layer_async, attn_layer_async}`; zero payload copies.
+- **Real RTX 3050 proof/validation:** proof `status=ok` with explicit event
+  interop, dense async-vs-sync diff `0.0` (CPU diff `4.276e-3`, change from
+  previous weights `8.404663086`), transfer→compute and compute→transfer
+  ordering verified, deferred release/lifecycle, model fence parity `0.0`,
+  expert parity `4.768e-7`, paged-KV parity `8.941e-8`, `copied_bytes=0`,
+  zero leaks. `cuda_async_real` **3/3**, CPU contract **3/3**, CUDA workspace
+  and CPU `scripts/verify.sh` **514 passed, 0 failed, 62 ignored**;
+  regressions R12.4 5/5, R12.3 3/3, R12.2 2/2, R12.1 1/1, R12.0 driver 7/7,
+  staging 9/9; MSRV 1.88 and rustdoc pass. Artifact SHA-256
+  `64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192` with
+  15 required symbols present.
+- **Benchmark (one measured run, no speedup claim):** dense 512³ sync p50
+  `1,236,232 ns`, async targeted wait p50 `3,984,781 ns` (includes event
+  creation/record/polling overhead); 16 MiB host staging ~469 MiB/s; manual
+  concurrent compute+32 MiB H2D submission measured overlap ratio `1.0507`
+  this run only. Evidence under `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`.
+- **Non-claims:** no shared stream/event adoption, no in-flight cancellation,
+  no overlapped scheduler or general speedup claim (R14), no unified
+  SSD/RAM/VRAM tier transitions or per-tier residency manager (R15), no
+  cross-resource coordination beyond the shared registry/leases (R16), no
+  multi-CUDA-backend model event API, no quantized async expert/paged-KV parity
+  claim, no arbitrary-model GPU async inference and no RAMforge changes. See
+  [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md),
+  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
+  and [`roadmap/R13_R17_NATIVE_EXECUTION_ROADMAP.md`](roadmap/R13_R17_NATIVE_EXECUTION_ROADMAP.md).
 
 ## R12.4 CUDA paged KV and native attention (2026-12-17)
 
