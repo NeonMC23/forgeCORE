@@ -290,6 +290,184 @@ pub struct FgpuBindingInfo {
     pub release_deferred: u32,
 }
 
+pub const FGPU_SAFETY_CONTRACT_VERSION: u32 = 1;
+pub const FGPU_FAILURE_MESSAGE_MAX_BYTES: usize = 256;
+
+pub const FGPU_SCOPE_HEALTHY: u32 = 0;
+pub const FGPU_SCOPE_QUARANTINED: u32 = 1;
+pub const FGPU_SCOPE_SHUTDOWN: u32 = 2;
+
+pub const FGPU_FAILURE_UNKNOWN: u32 = 0;
+pub const FGPU_FAILURE_EVENT_NOT_RECORDED: u32 = 1;
+pub const FGPU_FAILURE_CUDA_DRIVER: u32 = 2;
+pub const FGPU_FAILURE_DEVICE_UNAVAILABLE: u32 = 3;
+pub const FGPU_FAILURE_CONTEXT_UNAVAILABLE: u32 = 4;
+pub const FGPU_FAILURE_NATIVE_STATUS: u32 = 5;
+
+pub const FGPU_FAILURE_SOURCE_UNKNOWN: u32 = 0;
+pub const FGPU_FAILURE_SOURCE_STAGING_RUNTIME: u32 = 1;
+pub const FGPU_FAILURE_SOURCE_CUDA_DRIVER: u32 = 2;
+pub const FGPU_FAILURE_SOURCE_GGML_BACKEND: u32 = 3;
+pub const FGPU_FAILURE_SOURCE_CONTEXT_GRAPH: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FgpuFailureInfo {
+    pub contract_version: u32,
+    pub cause: u32,
+    pub source: u32,
+    pub status: i32,
+    pub fault_epoch: u64,
+    pub observed_ns: u64,
+    pub message: [c_char; FGPU_FAILURE_MESSAGE_MAX_BYTES],
+}
+
+impl Default for FgpuFailureInfo {
+    fn default() -> Self {
+        Self {
+            contract_version: 0,
+            cause: 0,
+            source: 0,
+            status: 0,
+            fault_epoch: 0,
+            observed_ns: 0,
+            message: [0; FGPU_FAILURE_MESSAGE_MAX_BYTES],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FgpuRuntimeSafetyInfo {
+    pub contract_version: u32,
+    pub health: u32,
+    pub can_accept_work: u32,
+    pub can_shutdown: u32,
+    pub active_operations: u32,
+    pub quarantined_operations: u32,
+    pub quarantined_resources: u32,
+    pub reserved: u32,
+    pub fault_epoch: u64,
+    pub failures_observed: u64,
+    pub operations_retained: u64,
+    pub resources_quarantined: u64,
+    pub failure: FgpuFailureInfo,
+}
+
+impl Default for FgpuRuntimeSafetyInfo {
+    fn default() -> Self {
+        Self {
+            contract_version: 0,
+            health: 0,
+            can_accept_work: 0,
+            can_shutdown: 0,
+            active_operations: 0,
+            quarantined_operations: 0,
+            quarantined_resources: 0,
+            reserved: 0,
+            fault_epoch: 0,
+            failures_observed: 0,
+            operations_retained: 0,
+            resources_quarantined: 0,
+            failure: FgpuFailureInfo::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FgpuDeviceSafetyInfo {
+    pub contract_version: u32,
+    pub device_index: u32,
+    pub health: u32,
+    pub can_accept_work: u32,
+    pub can_shutdown: u32,
+    pub active_operations: u32,
+    pub quarantined_operations: u32,
+    pub quarantined_resources: u32,
+    pub fault_epoch: u64,
+    pub failures_observed: u64,
+    pub operations_retained: u64,
+    pub resources_quarantined: u64,
+    pub failure: FgpuFailureInfo,
+}
+
+impl Default for FgpuDeviceSafetyInfo {
+    fn default() -> Self {
+        Self {
+            contract_version: 0,
+            device_index: 0,
+            health: 0,
+            can_accept_work: 0,
+            can_shutdown: 0,
+            active_operations: 0,
+            quarantined_operations: 0,
+            quarantined_resources: 0,
+            fault_epoch: 0,
+            failures_observed: 0,
+            operations_retained: 0,
+            resources_quarantined: 0,
+            failure: FgpuFailureInfo::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FgpuResourceSafetyInfo {
+    pub contract_version: u32,
+    pub quarantined: u32,
+    pub device_index: u32,
+    pub reserved: u32,
+    pub resource_id: u64,
+    pub generation: u64,
+    pub fault_epoch: u64,
+    pub failure: FgpuFailureInfo,
+}
+
+impl Default for FgpuResourceSafetyInfo {
+    fn default() -> Self {
+        Self {
+            contract_version: 0,
+            quarantined: 0,
+            device_index: 0,
+            reserved: 0,
+            resource_id: 0,
+            generation: 0,
+            fault_epoch: 0,
+            failure: FgpuFailureInfo::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FgpuOperationSafetyInfo {
+    pub contract_version: u32,
+    pub state: u32,
+    pub device_index: u32,
+    pub reserved: u32,
+    pub operation_id: u64,
+    pub stream_id: u64,
+    pub fault_epoch: u64,
+    pub failure: FgpuFailureInfo,
+}
+
+impl Default for FgpuOperationSafetyInfo {
+    fn default() -> Self {
+        Self {
+            contract_version: 0,
+            state: 0,
+            device_index: 0,
+            reserved: 0,
+            operation_id: 0,
+            stream_id: 0,
+            fault_epoch: 0,
+            failure: FgpuFailureInfo::default(),
+        }
+    }
+}
+
 extern "C" {
     pub fn fgpu_runtime_contract_version() -> u32;
     pub fn fgpu_runtime_create(out_runtime: *mut u64) -> c_int;
@@ -497,6 +675,25 @@ extern "C" {
     ) -> c_int;
 
     pub fn fgpu_last_error(out: *mut c_char, size: u64) -> c_int;
+    pub fn fgpu_runtime_safety_contract_version() -> u32;
+    pub fn fgpu_last_cuda_result() -> i32;
+    pub fn fgpu_runtime_safety_get(runtime: u64, out: *mut FgpuRuntimeSafetyInfo) -> c_int;
+    pub fn fgpu_device_safety_get(
+        runtime: u64,
+        index: u32,
+        out: *mut FgpuDeviceSafetyInfo,
+    ) -> c_int;
+    pub fn fgpu_resource_safety_get(
+        runtime: u64,
+        id: u64,
+        generation: u64,
+        out: *mut FgpuResourceSafetyInfo,
+    ) -> c_int;
+    pub fn fgpu_operation_safety_get(
+        runtime: u64,
+        operation: u64,
+        out: *mut FgpuOperationSafetyInfo,
+    ) -> c_int;
 }
 
 #[cfg(test)]
@@ -563,10 +760,29 @@ mod tests {
         assert_eq!(offset_of!(FgpuBindingInfo, pending_operations), 44);
         assert_eq!(offset_of!(FgpuBindingInfo, state), 48);
         assert_eq!(offset_of!(FgpuBindingInfo, release_deferred), 52);
+
+        assert_eq!(size_of::<FgpuFailureInfo>(), 288);
+        assert_eq!(offset_of!(FgpuFailureInfo, fault_epoch), 16);
+        assert_eq!(offset_of!(FgpuFailureInfo, observed_ns), 24);
+        assert_eq!(offset_of!(FgpuFailureInfo, message), 32);
+        assert_eq!(size_of::<FgpuRuntimeSafetyInfo>(), 352);
+        assert_eq!(offset_of!(FgpuRuntimeSafetyInfo, fault_epoch), 32);
+        assert_eq!(offset_of!(FgpuRuntimeSafetyInfo, failure), 64);
+        assert_eq!(size_of::<FgpuDeviceSafetyInfo>(), 352);
+        assert_eq!(offset_of!(FgpuDeviceSafetyInfo, fault_epoch), 32);
+        assert_eq!(offset_of!(FgpuDeviceSafetyInfo, failure), 64);
+        assert_eq!(size_of::<FgpuResourceSafetyInfo>(), 328);
+        assert_eq!(offset_of!(FgpuResourceSafetyInfo, generation), 24);
+        assert_eq!(offset_of!(FgpuResourceSafetyInfo, failure), 40);
+        assert_eq!(size_of::<FgpuOperationSafetyInfo>(), 328);
+        assert_eq!(offset_of!(FgpuOperationSafetyInfo, operation_id), 16);
+        assert_eq!(offset_of!(FgpuOperationSafetyInfo, failure), 40);
     }
 
     #[test]
     fn contract_version_is_available_from_cpu_only_runtime() {
         assert_eq!(unsafe { fgpu_runtime_contract_version() }, 1);
+        assert_eq!(unsafe { fgpu_runtime_safety_contract_version() }, 1);
+        assert_eq!(unsafe { fgpu_last_cuda_result() }, 0);
     }
 }

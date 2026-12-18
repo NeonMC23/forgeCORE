@@ -346,6 +346,103 @@ FGPU_API int32_t fgpu_runtime_binding_at(uint64_t runtime, uint32_t index, uint6
 
 FGPU_API int32_t fgpu_last_error(char * out, uint64_t size);
 
+#define FGPU_SAFETY_CONTRACT_VERSION 1
+#define FGPU_FAILURE_MESSAGE_MAX_BYTES 256
+
+typedef enum fgpu_scope_health {
+    FGPU_SCOPE_HEALTHY = 0,
+    FGPU_SCOPE_QUARANTINED = 1,
+    FGPU_SCOPE_SHUTDOWN = 2,
+} fgpu_scope_health;
+
+typedef enum fgpu_failure_cause {
+    FGPU_FAILURE_EVENT_NOT_RECORDED = 1,
+    FGPU_FAILURE_CUDA_DRIVER = 2,
+    FGPU_FAILURE_DEVICE_UNAVAILABLE = 3,
+    FGPU_FAILURE_CONTEXT_UNAVAILABLE = 4,
+    FGPU_FAILURE_NATIVE_STATUS = 5,
+    FGPU_FAILURE_UNKNOWN = 0,
+} fgpu_failure_cause;
+
+typedef enum fgpu_failure_source {
+    FGPU_FAILURE_SOURCE_UNKNOWN = 0,
+    FGPU_FAILURE_SOURCE_STAGING_RUNTIME = 1,
+    FGPU_FAILURE_SOURCE_CUDA_DRIVER = 2,
+    FGPU_FAILURE_SOURCE_GGML_BACKEND = 3,
+    FGPU_FAILURE_SOURCE_CONTEXT_GRAPH = 4,
+} fgpu_failure_source;
+
+typedef struct fgpu_failure_info {
+    uint32_t contract_version;
+    uint32_t cause;
+    uint32_t source;
+    int32_t status;
+    uint64_t fault_epoch;
+    uint64_t observed_ns;
+    char message[FGPU_FAILURE_MESSAGE_MAX_BYTES];
+} fgpu_failure_info;
+
+typedef struct fgpu_runtime_safety_info {
+    uint32_t contract_version;
+    uint32_t health;
+    uint32_t can_accept_work;
+    uint32_t can_shutdown;
+    uint32_t active_operations;
+    uint32_t quarantined_operations;
+    uint32_t quarantined_resources;
+    uint32_t reserved;
+    uint64_t fault_epoch;
+    uint64_t failures_observed;
+    uint64_t operations_retained;
+    uint64_t resources_quarantined;
+    fgpu_failure_info failure;
+} fgpu_runtime_safety_info;
+
+typedef struct fgpu_device_safety_info {
+    uint32_t contract_version;
+    uint32_t device_index;
+    uint32_t health;
+    uint32_t can_accept_work;
+    uint32_t can_shutdown;
+    uint32_t active_operations;
+    uint32_t quarantined_operations;
+    uint32_t quarantined_resources;
+    uint64_t fault_epoch;
+    uint64_t failures_observed;
+    uint64_t operations_retained;
+    uint64_t resources_quarantined;
+    fgpu_failure_info failure;
+} fgpu_device_safety_info;
+
+typedef struct fgpu_resource_safety_info {
+    uint32_t contract_version;
+    uint32_t quarantined;
+    uint32_t device_index;
+    uint32_t reserved;
+    uint64_t resource_id;
+    uint64_t generation;
+    uint64_t fault_epoch;
+    fgpu_failure_info failure;
+} fgpu_resource_safety_info;
+
+typedef struct fgpu_operation_safety_info {
+    uint32_t contract_version;
+    uint32_t state;
+    uint32_t device_index;
+    uint32_t reserved;
+    uint64_t operation_id;
+    uint64_t stream_id;
+    uint64_t fault_epoch;
+    fgpu_failure_info failure;
+} fgpu_operation_safety_info;
+
+FGPU_API uint32_t fgpu_runtime_safety_contract_version(void);
+FGPU_API int32_t fgpu_last_cuda_result(void);
+FGPU_API int32_t fgpu_runtime_safety_get(uint64_t runtime, fgpu_runtime_safety_info * out);
+FGPU_API int32_t fgpu_device_safety_get(uint64_t runtime, uint32_t index, fgpu_device_safety_info * out);
+FGPU_API int32_t fgpu_resource_safety_get(uint64_t runtime, uint64_t id, uint64_t generation, fgpu_resource_safety_info * out);
+FGPU_API int32_t fgpu_operation_safety_get(uint64_t runtime, uint64_t operation, fgpu_operation_safety_info * out);
+
 #ifdef __cplusplus
 }
 #endif

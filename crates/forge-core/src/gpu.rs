@@ -31,6 +31,7 @@ pub mod async_exec;
 pub mod backend;
 pub mod expert;
 pub mod paged_kv;
+pub mod safety;
 pub mod streaming;
 
 /// Version of the provider-neutral GPU runtime contract.

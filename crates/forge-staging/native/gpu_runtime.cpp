@@ -164,9 +164,17 @@ CudaApi & cuda_api() {
 }
 
 thread_local std::string g_last_error;
+thread_local int32_t g_last_cuda_result = 0;
 
 int32_t fail(int32_t code, const std::string & message) {
     g_last_error = message;
+    g_last_cuda_result = 0;
+    return code;
+}
+
+int32_t fail_cuda(CUresult rc, int32_t code, const std::string & message) {
+    g_last_error = message;
+    g_last_cuda_result = static_cast<int32_t>(rc);
     return code;
 }
 
@@ -199,7 +207,70 @@ int32_t cuda_fail(CUresult rc, const char * operation) {
         case 801: status = FGPU_UNSUPPORTED; break;
         default: status = FGPU_CUDA_ERROR; break;
     }
-    return fail(status, std::string(operation) + " failed: " + cuda_error_text(rc));
+    return fail_cuda(rc, status, std::string(operation) + " failed: " + cuda_error_text(rc));
+}
+
+void copy_string(char * destination, size_t size, const std::string & value);
+
+struct SafetyFailure {
+    int32_t cause = FGPU_FAILURE_UNKNOWN;
+    int32_t source = FGPU_FAILURE_SOURCE_UNKNOWN;
+    int32_t status = 0;
+    uint64_t fault_epoch = 0;
+    uint64_t observed_ns = 0;
+    std::string message;
+
+    bool recorded() const { return fault_epoch != 0; }
+};
+
+struct SafetyCounters {
+    uint64_t failures_observed = 0;
+    uint64_t operations_retained = 0;
+    uint64_t resources_quarantined = 0;
+};
+
+uint64_t next_safety_epoch() {
+    static uint64_t counter = 1;
+    return counter++;
+}
+
+std::string bounded_safety_message(const std::string & text) {
+    if (text.size() <= FGPU_FAILURE_MESSAGE_MAX_BYTES) {
+        return text;
+    }
+    size_t end = FGPU_FAILURE_MESSAGE_MAX_BYTES;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) {
+        --end;
+    }
+    return text.substr(0, end);
+}
+
+SafetyFailure make_safety_failure(int32_t cause, int32_t source, int32_t status,
+        const std::string & message) {
+    SafetyFailure failure;
+    failure.cause = cause;
+    failure.source = source;
+    failure.status = status;
+    failure.fault_epoch = next_safety_epoch();
+    failure.observed_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+    failure.message = bounded_safety_message(message);
+    return failure;
+}
+
+void copy_failure_info(const SafetyFailure & failure, fgpu_failure_info * out) {
+    if (out == nullptr) {
+        return;
+    }
+    std::memset(out, 0, sizeof(*out));
+    out->contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    out->cause = static_cast<uint32_t>(failure.cause);
+    out->source = static_cast<uint32_t>(failure.source);
+    out->status = failure.status;
+    out->fault_epoch = failure.fault_epoch;
+    out->observed_ns = failure.observed_ns;
+    copy_string(out->message, sizeof(out->message), failure.message);
 }
 
 uint64_t now_ns() {
@@ -279,6 +350,10 @@ struct Device {
     uint64_t total_bytes = 0;
     uint64_t free_bytes = 0;
     uint64_t default_stream_id = 0;
+    bool quarantined = false;
+    uint64_t fault_epoch = 0;
+    SafetyFailure safety_failure;
+    SafetyCounters safety_counters;
 };
 
 struct OpAccess {
@@ -318,6 +393,8 @@ struct Resource {
     uint64_t backend_token = 0;
     uint64_t backend_generation = 1;
     bool drop_requested = false;
+    bool quarantined = false;
+    uint64_t quarantine_epoch = 0;
 };
 
 struct StreamObj {
@@ -369,6 +446,10 @@ struct Operation {
     CUevent end_event = nullptr;
     int32_t failure_code = 0;
     std::string failure_message;
+    int32_t failure_cause = FGPU_FAILURE_UNKNOWN;
+    int32_t failure_source = FGPU_FAILURE_SOURCE_STAGING_RUNTIME;
+    uint64_t fault_epoch = 0;
+    bool quarantined = false;
 };
 
 struct Lease {
@@ -408,6 +489,9 @@ struct Runtime {
     uint64_t next_binding_generation = 1;
     uint64_t next_backend_token = 1;
     fgpu_runtime_stats stats{};
+    uint64_t fault_epoch = 0;
+    SafetyFailure safety_failure;
+    SafetyCounters safety_counters;
 };
 
 std::mutex g_mutex;
@@ -911,6 +995,113 @@ void fill_transfer_report(const Operation & op, fgpu_transfer_report * out) {
     out->asynchronous = op.asynchronous ? 1u : 0u;
     out->pinned_host = op.pinned_host ? 1u : 0u;
     out->completed = op.state == 1 ? 1u : 0u;
+}
+
+void refresh_runtime_health_locked(Runtime & runtime) {
+    uint32_t quarantined_devices = 0;
+    uint64_t active_ops = 0;
+    for (const auto & entry : runtime.devices) {
+        if (entry.quarantined) {
+            ++quarantined_devices;
+        }
+    }
+    for (const auto & entry : runtime.operations) {
+        if (entry.second.state == 0) {
+            ++active_ops;
+        }
+    }
+    (void) quarantined_devices;
+    (void) active_ops;
+}
+
+bool runtime_has_quarantine_locked(const Runtime & runtime) {
+    for (const auto & entry : runtime.devices) {
+        if (entry.quarantined) {
+            return true;
+        }
+    }
+    for (const auto & entry : runtime.operations) {
+        if (entry.second.quarantined || entry.second.state == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool device_can_accept_work(const Device & dev) {
+    return dev.healthy && !dev.quarantined &&
+            (dev.backend == FGPU_BACKEND_CPU || dev.initialized);
+}
+
+uint32_t count_quarantined_operations_locked(const Runtime & runtime) {
+    uint32_t count = 0;
+    for (const auto & entry : runtime.operations) {
+        if (entry.second.quarantined) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+uint32_t count_quarantined_resources_locked(const Runtime & runtime) {
+    uint32_t count = 0;
+    for (const auto & entry : runtime.resources) {
+        if (entry.second.quarantined) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+uint32_t count_active_operations_locked(const Runtime & runtime) {
+    uint32_t count = 0;
+    for (const auto & entry : runtime.operations) {
+        if (entry.second.state == 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void record_runtime_quarantine_locked(Runtime & runtime, uint32_t device_index,
+        int32_t cause, int32_t source, int32_t status, const std::string & message) {
+    SafetyFailure failure = make_safety_failure(cause, source, status, message);
+    runtime.fault_epoch = failure.fault_epoch;
+    runtime.safety_failure = failure;
+    runtime.safety_counters.failures_observed++;
+    if (device_index < runtime.devices.size()) {
+        Device & dev = runtime.devices[device_index];
+        dev.quarantined = true;
+        dev.healthy = false;
+        dev.available = false;
+        dev.state = FGPU_DEVICE_STATE_FAULTED;
+        dev.fault_epoch = failure.fault_epoch;
+        dev.safety_failure = failure;
+        dev.last_error = failure.message;
+        dev.safety_counters.failures_observed++;
+        for (auto & entry : runtime.resources) {
+            Resource & resource = entry.second;
+            if (resource.device_index == device_index && !resource.quarantined) {
+                resource.quarantined = true;
+                resource.quarantine_epoch = failure.fault_epoch;
+                dev.safety_counters.resources_quarantined++;
+                runtime.safety_counters.resources_quarantined++;
+            }
+        }
+        for (auto & entry : runtime.operations) {
+            Operation & op = entry.second;
+            if (op.device_index == device_index && op.state != 0 && !op.quarantined) {
+                op.quarantined = true;
+                op.fault_epoch = failure.fault_epoch;
+                op.failure_cause = cause;
+                op.failure_source = source;
+                op.failure_code = status;
+                op.failure_message = failure.message;
+                dev.safety_counters.operations_retained++;
+                runtime.safety_counters.operations_retained++;
+            }
+        }
+    }
 }
 
 void release_operation_leases_locked(Runtime & runtime, Operation & op) {
@@ -3629,6 +3820,184 @@ int32_t fgpu_runtime_binding_at(uint64_t runtime_handle, uint32_t index,
     std::advance(it, index);
     *out_binding = it->second.id;
     *out_generation = it->second.generation;
+    return FGPU_OK;
+}
+
+uint32_t fgpu_runtime_safety_contract_version(void) {
+    return FGPU_SAFETY_CONTRACT_VERSION;
+}
+
+int32_t fgpu_last_cuda_result(void) {
+    return g_last_cuda_result;
+}
+
+int32_t fgpu_runtime_safety_get(uint64_t runtime_handle, fgpu_runtime_safety_info * out) {
+    if (out == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "runtime safety output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    bool quarantined = false;
+    uint64_t fault_epoch = runtime->fault_epoch;
+    const SafetyFailure * latest_failure = runtime->safety_failure.recorded()
+            ? &runtime->safety_failure : nullptr;
+    for (const auto & entry : runtime->devices) {
+        if (entry.quarantined) {
+            quarantined = true;
+            if (entry.fault_epoch > fault_epoch) {
+                fault_epoch = entry.fault_epoch;
+            }
+            if (entry.safety_failure.recorded() &&
+                (latest_failure == nullptr || entry.safety_failure.fault_epoch > latest_failure->fault_epoch)) {
+                latest_failure = &entry.safety_failure;
+            }
+        }
+    }
+    std::memset(out, 0, sizeof(*out));
+    out->contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    out->health = quarantined ? FGPU_SCOPE_QUARANTINED : FGPU_SCOPE_HEALTHY;
+    out->can_accept_work = (quarantined || runtime_has_quarantine_locked(*runtime)) ? 0u : 1u;
+    out->can_shutdown = out->can_accept_work;
+    out->active_operations = count_active_operations_locked(*runtime);
+    out->quarantined_operations = count_quarantined_operations_locked(*runtime);
+    out->quarantined_resources = count_quarantined_resources_locked(*runtime);
+    out->fault_epoch = fault_epoch;
+    out->failures_observed = runtime->safety_counters.failures_observed;
+    out->operations_retained = runtime->safety_counters.operations_retained;
+    out->resources_quarantined = runtime->safety_counters.resources_quarantined;
+    if (latest_failure != nullptr) {
+        copy_failure_info(*latest_failure, &out->failure);
+    } else {
+        out->failure.contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    }
+    return FGPU_OK;
+}
+
+int32_t fgpu_device_safety_get(uint64_t runtime_handle, uint32_t index,
+        fgpu_device_safety_info * out) {
+    if (out == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "device safety output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    if (index >= runtime->devices.size()) {
+        return fail(FGPU_INVALID_ARGUMENT, "device index is out of range");
+    }
+    const Device & dev = runtime->devices[index];
+    std::memset(out, 0, sizeof(*out));
+    out->contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    out->device_index = index;
+    out->health = dev.quarantined ? FGPU_SCOPE_QUARANTINED : FGPU_SCOPE_HEALTHY;
+    out->can_accept_work = device_can_accept_work(dev) && !dev.quarantined ? 1u : 0u;
+    out->can_shutdown = out->can_accept_work;
+    uint32_t active_ops = 0;
+    uint32_t quarantined_ops = 0;
+    uint32_t quarantined_resources = 0;
+    for (const auto & entry : runtime->operations) {
+        if (entry.second.device_index != index) {
+            continue;
+        }
+        if (entry.second.state == 0) {
+            ++active_ops;
+        }
+        if (entry.second.quarantined) {
+            ++quarantined_ops;
+        }
+    }
+    for (const auto & entry : runtime->resources) {
+        if (entry.second.device_index == index && entry.second.quarantined) {
+            ++quarantined_resources;
+        }
+    }
+    out->active_operations = active_ops;
+    out->quarantined_operations = quarantined_ops;
+    out->quarantined_resources = quarantined_resources;
+    out->fault_epoch = dev.fault_epoch;
+    out->failures_observed = dev.safety_counters.failures_observed;
+    out->operations_retained = dev.safety_counters.operations_retained;
+    out->resources_quarantined = dev.safety_counters.resources_quarantined;
+    if (dev.safety_failure.recorded()) {
+        copy_failure_info(dev.safety_failure, &out->failure);
+    } else {
+        out->failure.contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    }
+    return FGPU_OK;
+}
+
+int32_t fgpu_resource_safety_get(uint64_t runtime_handle, uint64_t id, uint64_t generation,
+        fgpu_resource_safety_info * out) {
+    if (out == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "resource safety output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    Resource * resource = find_resource_locked(*runtime, id, generation, error);
+    if (resource == nullptr) {
+        return error;
+    }
+    const Device & dev = runtime->devices[resource->device_index];
+    bool quarantined = resource->quarantined || dev.quarantined;
+    std::memset(out, 0, sizeof(*out));
+    out->contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    out->quarantined = quarantined ? 1u : 0u;
+    out->device_index = resource->device_index;
+    out->resource_id = resource->id;
+    out->generation = resource->generation;
+    out->fault_epoch = resource->quarantine_epoch != 0
+            ? resource->quarantine_epoch : dev.fault_epoch;
+    if (resource->quarantined || dev.quarantined) {
+        copy_failure_info(dev.safety_failure.recorded() ? dev.safety_failure : runtime->safety_failure,
+                &out->failure);
+    } else {
+        out->failure.contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    }
+    return FGPU_OK;
+}
+
+int32_t fgpu_operation_safety_get(uint64_t runtime_handle, uint64_t operation_id,
+        fgpu_operation_safety_info * out) {
+    if (out == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "operation safety output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    auto it = runtime->operations.find(operation_id);
+    if (it == runtime->operations.end()) {
+        return fail(FGPU_NOT_FOUND, "operation id is not live");
+    }
+    const Operation & op = it->second;
+    std::memset(out, 0, sizeof(*out));
+    out->contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    out->state = op.state == 0 ? 0u : (op.state == 1 ? 1u : 2u);
+    out->device_index = op.device_index;
+    out->operation_id = op.id;
+    out->stream_id = op.stream_id;
+    out->fault_epoch = op.fault_epoch;
+    if (op.state == 2 || op.quarantined) {
+        SafetyFailure failure;
+        failure.cause = op.failure_cause != 0 ? op.failure_cause : FGPU_FAILURE_CUDA_DRIVER;
+        failure.source = op.failure_source;
+        failure.status = op.failure_code;
+        failure.fault_epoch = op.fault_epoch;
+        failure.observed_ns = op.submit_ns;
+        failure.message = op.failure_message;
+        copy_failure_info(failure, &out->failure);
+    } else {
+        out->failure.contract_version = FGPU_SAFETY_CONTRACT_VERSION;
+    }
     return FGPU_OK;
 }
 

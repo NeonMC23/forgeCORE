@@ -1,0 +1,408 @@
+//! R15 native operation safety contract.
+//!
+//! This module defines bounded failure records, health observations and the
+//! process-wide terminal GPU safety latch. The latch is an admission gate and
+//! diagnostic state only; it never owns resources. Native resources and leases
+//! remain owned by their existing R12.0 staging runtime or
+//! `NativeStreamingRegistry` owners.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::{GpuDeviceId, GpuError};
+
+/// Version of the R15 native operation safety contract.
+pub const GPU_SAFETY_CONTRACT_VERSION: u32 = 1;
+
+/// Maximum UTF-8 byte length of a bounded failure message.
+pub const GPU_FAILURE_MESSAGE_MAX_BYTES: usize = 256;
+
+/// Classification of a native safety failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GpuFailureCause {
+    EventNotRecorded,
+    CudaDriver { code: i32 },
+    DeviceUnavailable,
+    ContextUnavailable,
+    NativeStatus { status: i32 },
+    Unknown,
+}
+
+/// Native boundary that produced a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuFailureSource {
+    StagingRuntime,
+    CudaDriver,
+    GgmlBackend,
+    ContextGraph,
+    Unknown,
+}
+
+/// Bounded diagnostic record for one safety failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuFailure {
+    pub contract_version: u32,
+    pub cause: GpuFailureCause,
+    pub source: GpuFailureSource,
+    /// Human-readable detail, bounded to `GPU_FAILURE_MESSAGE_MAX_BYTES`.
+    pub message: String,
+    pub observed_at_ns: u64,
+    pub fault_epoch: u64,
+}
+
+/// Health of a safety scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuScopeHealth {
+    Healthy,
+    Quarantined,
+    Shutdown,
+}
+
+/// Recovery required after a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuRecoveryRequirement {
+    None,
+    ProcessRestart,
+}
+
+/// Monotonic saturating safety counters for one scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct GpuFailureCounters {
+    pub failures_observed: u64,
+    pub operations_retained: u64,
+    pub resources_quarantined: u64,
+}
+
+/// Safety state of one asynchronous operation handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuOperationSafetyState {
+    InFlight,
+    Completed,
+    FailedRetained,
+}
+
+/// Bounded safety observation for one asynchronous operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuOperationObservation {
+    pub contract_version: u32,
+    pub state: GpuOperationSafetyState,
+    pub failure: Option<GpuFailure>,
+    pub affected_resources: u32,
+    pub retained_operation_leases: u32,
+    pub retained_read_leases: u32,
+    pub retained_write_leases: u32,
+    pub retained_tensors: u32,
+    pub retained_transfer_operations: u32,
+    pub recovery: GpuRecoveryRequirement,
+}
+
+/// Safety observation for one resource id/generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuResourceSafetyObservation {
+    pub contract_version: u32,
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub quarantined: bool,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+}
+
+/// Safety observation for one runtime device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuDeviceSafetyObservation {
+    pub contract_version: u32,
+    pub device: GpuDeviceId,
+    pub health: GpuScopeHealth,
+    pub recovery: GpuRecoveryRequirement,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub active_operations: u32,
+    pub quarantined_operations: u32,
+    pub quarantined_resources: u32,
+    pub can_accept_work: bool,
+    pub can_shutdown: bool,
+    pub counters: GpuFailureCounters,
+}
+
+/// Aggregate safety observation for one runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuRuntimeSafetyObservation {
+    pub contract_version: u32,
+    pub health: GpuScopeHealth,
+    pub recovery: GpuRecoveryRequirement,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub devices_total: u32,
+    pub devices_healthy: u32,
+    pub devices_quarantined: u32,
+    pub active_operations: u32,
+    pub quarantined_operations: u32,
+    pub quarantined_resources: u32,
+    pub active_sessions: u32,
+    pub external_streaming_guards: u32,
+    pub can_accept_work: bool,
+    pub can_shutdown: bool,
+    pub counters: GpuFailureCounters,
+}
+
+/// Safety observation for one ggml backend session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuGgmlSessionSafetyObservation {
+    pub contract_version: u32,
+    pub device: GpuDeviceId,
+    pub health: GpuScopeHealth,
+    pub recovery: GpuRecoveryRequirement,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub active_operations: u32,
+    pub quarantined_operations: u32,
+    pub can_accept_work: bool,
+    pub can_synchronize: bool,
+    pub can_drop_cleanly: bool,
+    pub counters: GpuFailureCounters,
+}
+
+/// Safety observation for one native streaming store/session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuStreamingSafetyObservation {
+    pub contract_version: u32,
+    pub health: GpuScopeHealth,
+    pub recovery: GpuRecoveryRequirement,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub live_resources: u32,
+    pub quarantined_resources: u32,
+    pub retained_operations: u32,
+    pub can_accept_work: bool,
+    pub can_shutdown: bool,
+    pub counters: GpuFailureCounters,
+}
+
+/// Safety observation for one native context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuContextSafetyObservation {
+    pub contract_version: u32,
+    pub context_id: u64,
+    pub health: GpuScopeHealth,
+    pub recovery: GpuRecoveryRequirement,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub quarantined_gpu_scopes: u32,
+    pub can_decode: bool,
+    pub can_destroy_cleanly: bool,
+    pub counters: GpuFailureCounters,
+}
+
+/// Safety observation for one model instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuModelSafetyObservation {
+    pub contract_version: u32,
+    pub instance_id: u64,
+    pub health: GpuScopeHealth,
+    pub recovery: GpuRecoveryRequirement,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub quarantined_contexts: u32,
+    pub can_open_context: bool,
+    pub can_mutate_mappings: bool,
+    pub can_destroy_cleanly: bool,
+    pub counters: GpuFailureCounters,
+}
+
+/// Process-wide terminal GPU safety observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuProcessSafetyObservation {
+    pub contract_version: u32,
+    pub restart_required: bool,
+    pub fault_epoch: u64,
+    pub failure: Option<GpuFailure>,
+    pub counters: GpuFailureCounters,
+}
+
+/// Truncate a message to at most [`GPU_FAILURE_MESSAGE_MAX_BYTES`] bytes on
+/// a valid UTF-8 character boundary.
+pub(crate) fn bounded_message(message: &str) -> String {
+    if message.len() <= GPU_FAILURE_MESSAGE_MAX_BYTES {
+        return message.to_string();
+    }
+    let mut end = GPU_FAILURE_MESSAGE_MAX_BYTES;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message[..end].to_string()
+}
+
+fn now_unix_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+static NEXT_FAULT_EPOCH: AtomicU64 = AtomicU64::new(1);
+static PROCESS_LATCHED: AtomicBool = AtomicBool::new(false);
+static PROCESS_FAILURES: AtomicU64 = AtomicU64::new(0);
+static PROCESS_RETAINED_OPERATIONS: AtomicU64 = AtomicU64::new(0);
+static PROCESS_QUARANTINED_RESOURCES: AtomicU64 = AtomicU64::new(0);
+static PROCESS_LAST_FAILURE: Mutex<Option<GpuFailure>> = Mutex::new(None);
+
+fn next_epoch() -> u64 {
+    NEXT_FAULT_EPOCH.fetch_add(1, Ordering::AcqRel)
+}
+
+fn saturating_add(counter: &AtomicU64, amount: u64) {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let next = current.saturating_add(amount);
+        match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+/// Build one bounded failure record with a fresh monotonic fault epoch.
+#[allow(dead_code)]
+pub(crate) fn new_failure(
+    cause: GpuFailureCause,
+    source: GpuFailureSource,
+    message: &str,
+) -> GpuFailure {
+    GpuFailure {
+        contract_version: GPU_SAFETY_CONTRACT_VERSION,
+        cause,
+        source,
+        message: bounded_message(message),
+        observed_at_ns: now_unix_ns(),
+        fault_epoch: next_epoch(),
+    }
+}
+
+/// Classify a Rust GPU error without losing its source and bounded message.
+#[allow(dead_code)]
+pub(crate) fn failure_from_error(
+    error: &GpuError,
+    source: GpuFailureSource,
+    cuda_code: Option<i32>,
+) -> GpuFailure {
+    let cause = match error {
+        GpuError::Cuda(_) => match cuda_code {
+            Some(code) => GpuFailureCause::CudaDriver { code },
+            None => GpuFailureCause::NativeStatus {
+                status: error.status_code(),
+            },
+        },
+        GpuError::DeviceUnavailable(_) => GpuFailureCause::DeviceUnavailable,
+        GpuError::DeviceNotInitialized(_) => GpuFailureCause::ContextUnavailable,
+        GpuError::InvalidState(message)
+            if message.contains("event was not recorded")
+                || message.contains("event has not been recorded") =>
+        {
+            GpuFailureCause::EventNotRecorded
+        }
+        _ => GpuFailureCause::Unknown,
+    };
+    new_failure(cause, source, &error.to_string())
+}
+
+/// Latch the terminal process-wide GPU safety state. The latch has no reset.
+/// Repeated latches preserve the first failure record but keep counters
+/// monotonic and saturating.
+#[allow(dead_code)]
+pub(crate) fn latch_process(failure: &GpuFailure, retained_operations: u64, resources: u64) {
+    PROCESS_LATCHED.store(true, Ordering::Release);
+    saturating_add(&PROCESS_FAILURES, 1);
+    saturating_add(&PROCESS_RETAINED_OPERATIONS, retained_operations);
+    saturating_add(&PROCESS_QUARANTINED_RESOURCES, resources);
+    let mut last = PROCESS_LAST_FAILURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if last.is_none() {
+        *last = Some(failure.clone());
+    }
+}
+
+pub(crate) fn process_restart_required() -> bool {
+    PROCESS_LATCHED.load(Ordering::Acquire)
+}
+
+#[allow(dead_code)]
+pub(crate) fn process_failure_recovery() -> GpuRecoveryRequirement {
+    if process_restart_required() {
+        GpuRecoveryRequirement::ProcessRestart
+    } else {
+        GpuRecoveryRequirement::None
+    }
+}
+
+/// Bounded process-wide safety snapshot. Read-only and never blocks on CUDA.
+pub fn process_safety_observation() -> GpuProcessSafetyObservation {
+    let last = PROCESS_LAST_FAILURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let restart_required = process_restart_required();
+    let epoch = last
+        .as_ref()
+        .map(|failure| failure.fault_epoch)
+        .unwrap_or(0);
+    GpuProcessSafetyObservation {
+        contract_version: GPU_SAFETY_CONTRACT_VERSION,
+        restart_required,
+        fault_epoch: epoch,
+        failure: last,
+        counters: GpuFailureCounters {
+            failures_observed: PROCESS_FAILURES.load(Ordering::Acquire),
+            operations_retained: PROCESS_RETAINED_OPERATIONS.load(Ordering::Acquire),
+            resources_quarantined: PROCESS_QUARANTINED_RESOURCES.load(Ordering::Acquire),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_message_respects_byte_limit_and_utf8_boundaries() {
+        let ascii = "x".repeat(GPU_FAILURE_MESSAGE_MAX_BYTES + 20);
+        assert_eq!(bounded_message(&ascii).len(), GPU_FAILURE_MESSAGE_MAX_BYTES);
+
+        let mut text = "a".repeat(GPU_FAILURE_MESSAGE_MAX_BYTES - 1);
+        text.push('é'); // two-byte character that would cross the limit
+        let bounded = bounded_message(&text);
+        assert!(bounded.len() <= GPU_FAILURE_MESSAGE_MAX_BYTES);
+        assert!(bounded.is_char_boundary(bounded.len()));
+        assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn failure_epochs_are_monotonic_without_latching_process() {
+        let first = new_failure(GpuFailureCause::Unknown, GpuFailureSource::Unknown, "first");
+        let second = new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::Unknown,
+            "second",
+        );
+        assert!(second.fault_epoch > first.fault_epoch);
+        assert_eq!(first.contract_version, GPU_SAFETY_CONTRACT_VERSION);
+        assert!(!process_restart_required());
+    }
+}

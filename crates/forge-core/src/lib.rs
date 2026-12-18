@@ -100,6 +100,14 @@ pub use gpu::paged_kv::{
     GpuPagedKvSequenceObservation, GpuPagedKvState, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
     CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
 };
+pub use gpu::safety::{
+    process_safety_observation, GpuContextSafetyObservation, GpuDeviceSafetyObservation,
+    GpuFailure, GpuFailureCause, GpuFailureCounters, GpuFailureSource,
+    GpuGgmlSessionSafetyObservation, GpuModelSafetyObservation, GpuOperationObservation,
+    GpuOperationSafetyState, GpuProcessSafetyObservation, GpuRecoveryRequirement,
+    GpuResourceSafetyObservation, GpuRuntimeSafetyObservation, GpuScopeHealth,
+    GpuStreamingSafetyObservation, GPU_FAILURE_MESSAGE_MAX_BYTES, GPU_SAFETY_CONTRACT_VERSION,
+};
 pub use gpu::streaming::{GpuDenseBufferDescriptor, GpuDenseStreaming};
 pub use gpu::{
     GpuBackend, GpuBindingInfo, GpuBindingState, GpuBuffer, GpuBufferInfo, GpuCapability,
