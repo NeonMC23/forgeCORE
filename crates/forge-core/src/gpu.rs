@@ -30,6 +30,7 @@ use crate::streaming::StreamingResourceKind;
 pub mod async_exec;
 pub mod backend;
 pub mod expert;
+pub mod expert_demand;
 pub mod paged_kv;
 pub mod safety;
 pub mod streaming;
@@ -1188,6 +1189,11 @@ pub struct GpuObservation {
 /// Provider-neutral GPU runtime.
 pub struct GpuRuntime {
     inner: Arc<RuntimeInner>,
+    /// Only the original public runtime handle shuts down the shared native
+    /// runtime on drop. Internal views created with `from_inner` borrow the
+    /// lifetime of the owner (for example a model-level expert store) and must
+    /// never shut the runtime down when a temporary view is dropped.
+    owns_shutdown: bool,
 }
 
 impl GpuRuntime {
@@ -1210,11 +1216,19 @@ impl GpuRuntime {
                 external_streaming_guards: AtomicUsize::new(0),
                 active_sessions: AtomicUsize::new(0),
             }),
+            owns_shutdown: true,
         })
     }
 
     pub(crate) fn from_inner(inner: Arc<RuntimeInner>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            owns_shutdown: false,
+        }
+    }
+
+    pub(crate) fn owner_inner(&self) -> Arc<RuntimeInner> {
+        Arc::clone(&self.inner)
     }
 
     /// Native runtime contract version.
@@ -2029,7 +2043,9 @@ impl GpuRuntime {
 
 impl Drop for GpuRuntime {
     fn drop(&mut self) {
-        let _ = self.inner.shutdown();
+        if self.owns_shutdown {
+            let _ = self.inner.shutdown();
+        }
     }
 }
 
