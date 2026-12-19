@@ -1446,3 +1446,91 @@ fn native_cuda_model_paged_kv_qwen25_real_prefill_decode_append() {
         state.metadata_transfer_bytes
     );
 }
+
+#[test]
+#[ignore = "requires R12.4 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_standalone_sync_store_and_attn_hold_leases_until_sync() {
+    let (runtime, device) = mapped_cuda();
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: 1,
+        n_head_kv: 1,
+        head_dim_k: 4,
+        head_dim_v: 4,
+        block_tokens: 2,
+        dtype_k: DType::F32,
+        dtype_v: DType::F32,
+    };
+    let derived = layout.validate().unwrap();
+    for phase in 0..2 {
+        let mut gpu = GpuPagedKv::open(&runtime, device, layout).expect("open standalone paged KV");
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let resource_id = 6001 + phase as u64;
+        gpu.register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(resource_id, 1, 60 + phase as u64, 1, false),
+        )
+        .expect("register block");
+        gpu.bind_sequence(0, 1, 0, &[60 + phase as u64], 2)
+            .expect("bind sequence");
+        let backend = gpu.session().backend().clone();
+        let k = forge_core::Tensor::from_f32(&backend, &[4, 1, 2], &[1.0; 8]).unwrap();
+        let v = forge_core::Tensor::from_f32(&backend, &[4, 1, 2], &[2.0; 8]).unwrap();
+        if phase == 0 {
+            gpu.store_layer(0, 0, &[0, 1], &k, &v)
+                .expect("sync store submission");
+            drop(k);
+            drop(v);
+        } else {
+            gpu.store_layer(0, 0, &[0, 1], &k, &v)
+                .expect("store before attention");
+            gpu.synchronize().unwrap();
+            let q = forge_core::Tensor::from_f32(&backend, &[4, 1, 1], &[0.5; 4]).unwrap();
+            let out = gpu
+                .attn_layer(0, &q, &[1], &[0], true, 0.5)
+                .expect("sync attention submission");
+            drop(q);
+            drop(out);
+        }
+        gpu.unbind_sequence(0, 1).expect("unbind sequence");
+        let release = gpu.release_block(resource_id, 1).expect("release block");
+        assert!(
+            release.deferred,
+            "synchronous store/attn must hold block leases until synchronize"
+        );
+        assert!(
+            !release.was_bound,
+            "paged KV block release is not a binding unbind"
+        );
+        gpu.synchronize().unwrap();
+        assert_eq!(
+            gpu.state().unwrap().registry.destroyed_resources,
+            1,
+            "deferred payload must be destroyed after synchronize clears leases"
+        );
+        drop(gpu);
+        let mut owner_k = owner_k;
+        let mut owner_v = owner_v;
+        assert_eq!(owner_k.info().unwrap().view_count, 0);
+        assert_eq!(owner_v.info().unwrap().view_count, 0);
+        owner_k.release().unwrap();
+        owner_v.release().unwrap();
+    }
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}

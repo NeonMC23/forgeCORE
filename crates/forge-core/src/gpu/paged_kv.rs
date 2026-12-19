@@ -978,6 +978,18 @@ impl PagedKvStore {
         counts
     }
 
+    pub(crate) fn sync_sequence_committed_tokens(
+        &mut self,
+        sequence: SeqId,
+        committed_tokens: u32,
+    ) -> Result<(), GpuError> {
+        let state = self.sequences.get_mut(&sequence).ok_or_else(|| {
+            GpuError::NotFound(format!("paged KV sequence {sequence} is not mapped"))
+        })?;
+        state.committed_tokens = committed_tokens;
+        Ok(())
+    }
+
     pub(crate) fn sequence_state(
         &self,
         sequence: SeqId,
@@ -1651,6 +1663,59 @@ impl PagedKvStore {
     }
 }
 
+fn abort_submitted_copy(
+    transfers: &[&GpuTransfer],
+    operation_lease: Option<NativeStreamingOperationLease>,
+    leases: Vec<NativeStreamingLease>,
+    error: GpuError,
+) -> GpuError {
+    let mut wait_failure: Option<GpuError> = None;
+    for transfer in transfers {
+        match transfer.wait() {
+            Ok(report) if report.completed => {}
+            Ok(_) => {
+                wait_failure = Some(GpuError::Internal(
+                    "paged KV copy wait returned an incomplete report".to_string(),
+                ));
+                break;
+            }
+            Err(wait_error) => {
+                wait_failure = Some(wait_error);
+                break;
+            }
+        }
+    }
+    if let Some(wait_error) = wait_failure {
+        let message =
+            format!("paged KV D2D copy failed and completion could not be proven: {wait_error}");
+        let failure = safety::new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::StagingRuntime,
+            &message,
+        );
+        if let Some(operation) = &operation_lease {
+            operation.quarantine(failure.clone());
+        }
+        let mut resources = BTreeSet::new();
+        if let Some(operation) = &operation_lease {
+            for reference in operation.resources() {
+                resources.insert(reference.resource_id);
+            }
+        }
+        for lease in &leases {
+            resources.insert(lease.resource_id());
+        }
+        safety::latch_process(&failure, 1, resources.len() as u64);
+        if let Some(operation) = operation_lease {
+            std::mem::forget(operation);
+        }
+        for lease in leases {
+            std::mem::forget(lease);
+        }
+    }
+    error
+}
+
 pub(crate) fn submit_paged_kv_block_copy(
     store: &PagedKvStore,
     runtime: &GpuRuntime,
@@ -1696,14 +1761,24 @@ pub(crate) fn submit_paged_kv_block_copy(
         destination.k_byte_offset,
         source.k_bytes,
     );
-    let k_transfer = runtime.submit_transfer(stream, k_request)?;
+    let k_transfer = match runtime.submit_transfer(stream, k_request) {
+        Ok(transfer) => transfer,
+        Err(error) => {
+            drop(leases);
+            return Err(error);
+        }
+    };
     if k_transfer.direction() != GpuTransferDirection::DeviceToDevice
         || !k_transfer.initial_report().asynchronous
         || k_transfer.initial_report().pinned_host
     {
-        let _ = k_transfer.wait();
-        return Err(GpuError::Unsupported(
-            "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
+        return Err(abort_submitted_copy(
+            &[&k_transfer],
+            Some(operation_lease),
+            leases,
+            GpuError::Unsupported(
+                "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
+            ),
         ));
     }
     let v_request = GpuTransferRequest::between(
@@ -1716,26 +1791,36 @@ pub(crate) fn submit_paged_kv_block_copy(
     let v_transfer = match runtime.submit_transfer(stream, v_request) {
         Ok(transfer) => transfer,
         Err(error) => {
-            let _ = k_transfer.wait();
-            return Err(error);
+            return Err(abort_submitted_copy(
+                &[&k_transfer],
+                Some(operation_lease),
+                leases,
+                error,
+            ));
         }
     };
     if v_transfer.direction() != GpuTransferDirection::DeviceToDevice
         || !v_transfer.initial_report().asynchronous
         || v_transfer.initial_report().pinned_host
     {
-        let _ = k_transfer.wait();
-        let _ = v_transfer.wait();
-        return Err(GpuError::Unsupported(
-            "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
+        return Err(abort_submitted_copy(
+            &[&k_transfer, &v_transfer],
+            Some(operation_lease),
+            leases,
+            GpuError::Unsupported(
+                "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
+            ),
         ));
     }
     let completion_fence = match stream.record_fence() {
         Ok(fence) => fence,
         Err(error) => {
-            let _ = k_transfer.wait();
-            let _ = v_transfer.wait();
-            return Err(error);
+            return Err(abort_submitted_copy(
+                &[&k_transfer, &v_transfer],
+                Some(operation_lease),
+                leases,
+                error,
+            ));
         }
     };
     let observation = GpuPagedKvCopyObservation {
@@ -2072,6 +2157,7 @@ pub struct GpuPagedKv {
     store: PagedKvStore,
     procs: CudaPagedKvProcs,
     pending_tensors: ManuallyDrop<Vec<Tensor>>,
+    pending_operations: ManuallyDrop<Vec<NativeStreamingOperationLease>>,
     last_metadata_transfer_bytes: u64,
 }
 
@@ -2124,6 +2210,7 @@ impl GpuPagedKv {
             store,
             procs,
             pending_tensors: ManuallyDrop::new(Vec::new()),
+            pending_operations: ManuallyDrop::new(Vec::new()),
             last_metadata_transfer_bytes: 0,
         })
     }
@@ -2152,10 +2239,42 @@ impl GpuPagedKv {
         self.procs.cuda_ordinal
     }
 
-    /// Synchronize queued native work and release input-tensor retentions.
+    fn clear_pending_retentions(&mut self) {
+        self.pending_tensors.clear();
+        self.pending_operations.clear();
+    }
+
+    fn acquire_block_operation(
+        &self,
+        block_ids: &[u64],
+    ) -> Result<Option<NativeStreamingOperationLease>, GpuError> {
+        let mut refs = BTreeMap::new();
+        for &block_id in block_ids {
+            let meta = self
+                .store
+                .block_by_id(block_id)
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            refs.insert(
+                block_id,
+                NativeStreamingResourceRef::new(meta.resource_id, meta.resource_generation),
+            );
+        }
+        if refs.is_empty() {
+            return Ok(None);
+        }
+        let refs: Vec<NativeStreamingResourceRef> = refs.into_values().collect();
+        self.store
+            .registry
+            .begin_operation(&refs)
+            .map(Some)
+            .map_err(map_streaming_error)
+    }
+
+    /// Synchronize queued native work and release input-tensor/block
+    /// retentions and operation leases only after completion is proven.
     pub fn synchronize(&mut self) -> Result<GpuGgmlSynchronization, GpuError> {
         let result = self.session.synchronize()?;
-        self.pending_tensors.clear();
+        self.clear_pending_retentions();
         Ok(result)
     }
 
@@ -2502,7 +2621,8 @@ impl GpuPagedKv {
                 expected_v
             )));
         }
-        let _block_ids = self.validate_append_blocks(sequence, positions)?;
+        let block_ids = self.validate_append_blocks(sequence, positions)?;
+        let operation_lease = self.acquire_block_operation(&block_ids)?;
         let meta = self.store.build_cuda_meta(layer, false, 0.0, 0.0, 0.0)?;
         let seq_ids = vec![sequence as i32; n_tokens];
         let backend = self.session.backend();
@@ -2535,6 +2655,16 @@ impl GpuPagedKv {
                 .saturating_add(bytes),
         );
         self.last_metadata_transfer_bytes = bytes;
+        // Retain all inputs and block leases before any post-submission work
+        // that may fail; completion remains required before releasing them.
+        self.pending_tensors.push(k.clone_handle());
+        self.pending_tensors.push(v.clone_handle());
+        self.pending_tensors.push(positions_tensor);
+        self.pending_tensors.push(seq_tensor);
+        self.pending_tensors.push(out);
+        if let Some(operation_lease) = operation_lease {
+            self.pending_operations.push(operation_lease);
+        }
         // Native write counters are updated per token per layer, matching the
         // CPU paged-KV contract; completion still requires synchronize().
         for &pos in positions {
@@ -2550,9 +2680,6 @@ impl GpuPagedKv {
                 .record_io(block.resource_id, block.resource_generation, 0, 1)
                 .map_err(map_streaming_error)?;
         }
-        self.pending_tensors.push(positions_tensor);
-        self.pending_tensors.push(seq_tensor);
-        self.pending_tensors.push(out);
         Ok(GpuPagedKvOpObservation {
             layer,
             n_tokens: n_tokens as u32,
@@ -2631,6 +2758,25 @@ impl GpuPagedKv {
                 )));
             }
         }
+        let mut touched_blocks = BTreeSet::new();
+        for token in 0..n_tokens {
+            let seq = seq_ids[token] as u32;
+            let pos = positions[token] as u32;
+            let state = self.store.sequence_state(seq)?;
+            let active = state.committed_tokens;
+            for pk in 0..active {
+                if causal && pk > pos {
+                    continue;
+                }
+                let logical = pk / self.store.layout.block_tokens;
+                if logical as usize >= state.block_ids.len() {
+                    continue;
+                }
+                touched_blocks.insert(state.block_ids[logical as usize]);
+            }
+        }
+        let block_ids: Vec<u64> = touched_blocks.into_iter().collect();
+        let operation_lease = self.acquire_block_operation(&block_ids)?;
         let meta = self.store.build_cuda_meta(layer, causal, scale, 0.0, 0.0)?;
         let backend = self.session.backend();
         let positions_tensor = Tensor::from_i32(backend, &[n_tokens], positions)
@@ -2669,6 +2815,13 @@ impl GpuPagedKv {
                 .saturating_add(bytes),
         );
         self.last_metadata_transfer_bytes = bytes;
+        self.pending_tensors.push(q.clone_handle());
+        self.pending_tensors.push(positions_tensor);
+        self.pending_tensors.push(seq_tensor);
+        self.pending_tensors.push(out.clone_handle());
+        if let Some(operation_lease) = operation_lease {
+            self.pending_operations.push(operation_lease);
+        }
         // Update per-block read/consumption counters for the submitted native
         // attention operation (one per query head per active key, matching the
         // CPU paged-KV native counter contract).
@@ -2700,8 +2853,6 @@ impl GpuPagedKv {
                     .map_err(map_streaming_error)?;
             }
         }
-        self.pending_tensors.push(positions_tensor);
-        self.pending_tensors.push(seq_tensor);
         Ok(out)
     }
 
@@ -3200,8 +3351,8 @@ impl GpuPagedKv {
             ));
         }
         self.session.ensure_session_open()?;
-        let _ = self.session.synchronize();
-        self.pending_tensors.clear();
+        self.session.synchronize()?;
+        self.clear_pending_retentions();
         let mut total_reads = 0u64;
         let mut total_writes = 0u64;
         for observation in self.store.registry.observations() {
@@ -3231,9 +3382,10 @@ impl Drop for GpuPagedKv {
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             return;
         }
-        let _ = self.session.synchronize();
-        self.pending_tensors.clear();
-        let _ = self.store.registry.request_shutdown();
+        if self.session.synchronize().is_ok() {
+            self.clear_pending_retentions();
+            let _ = self.store.registry.request_shutdown();
+        }
     }
 }
 

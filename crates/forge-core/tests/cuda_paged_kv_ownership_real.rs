@@ -489,16 +489,16 @@ fn native_cuda_paged_kv_fork_cow_transaction_and_ownership() {
     let scale = 1.0f32 / 8.0f32.sqrt();
     let q_values = vec![0.25f32; 2 * 8];
     let q_tensor = Tensor::from_f32(&backend, &[8, 2, 1], &q_values).unwrap();
-    let attn0 = gpu
+    let attn0_tensor = gpu
         .attn_layer(0, &q_tensor, &[2], &[0], true, scale)
-        .unwrap()
-        .to_vec_f32()
         .unwrap();
-    let attn1 = gpu
+    gpu.synchronize().unwrap();
+    let attn0 = attn0_tensor.to_vec_f32().unwrap();
+    let attn1_tensor = gpu
         .attn_layer(0, &q_tensor, &[2], &[1], true, scale)
-        .unwrap()
-        .to_vec_f32()
         .unwrap();
+    gpu.synchronize().unwrap();
+    let attn1 = attn1_tensor.to_vec_f32().unwrap();
     let diff = attn0
         .iter()
         .zip(attn1.iter())
@@ -554,11 +554,11 @@ fn native_cuda_paged_kv_fork_cow_transaction_and_ownership() {
     gpu.store_layer(1, 0, &[0], &new_k, &new_v)
         .expect("store private block");
     gpu.synchronize().unwrap();
-    let attn1_after = gpu
+    let attn1_after_tensor = gpu
         .attn_layer(0, &q_tensor, &[2], &[1], true, scale)
-        .unwrap()
-        .to_vec_f32()
         .unwrap();
+    gpu.synchronize().unwrap();
+    let attn1_after = attn1_after_tensor.to_vec_f32().unwrap();
     let changed = attn0
         .iter()
         .zip(attn1_after.iter())
@@ -568,11 +568,11 @@ fn native_cuda_paged_kv_fork_cow_transaction_and_ownership() {
         changed > 1e-3,
         "COW private write did not change sequence 1: {changed}"
     );
-    let attn0_again = gpu
+    let attn0_again_tensor = gpu
         .attn_layer(0, &q_tensor, &[2], &[0], true, scale)
-        .unwrap()
-        .to_vec_f32()
         .unwrap();
+    gpu.synchronize().unwrap();
+    let attn0_again = attn0_again_tensor.to_vec_f32().unwrap();
     let original_diff = attn0
         .iter()
         .zip(attn0_again.iter())

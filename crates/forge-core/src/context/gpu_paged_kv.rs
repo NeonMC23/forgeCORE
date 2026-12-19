@@ -101,7 +101,7 @@ impl ContextGpuPagedKv {
         let backend_name = format!("CUDA{}", device.index());
         Ok(Self {
             store,
-            runtime_owner: None,
+            runtime_owner: Some(runtime.owner_inner()),
             device,
             backend_name,
         })
@@ -410,7 +410,18 @@ impl ContextGpuPagedKv {
         let runtime = self.runtime_handle()?;
         let seq_id = i32::try_from(sequence)
             .map_err(|_| GpuError::InvalidArgument("paged KV sequence exceeds i32".to_string()))?;
-        let committed_tokens = self.store.sequence_state(sequence)?.committed_tokens;
+        // Decode advances native committed positions without touching the
+        // Rust mirror; query and synchronize the exact committed token count
+        // before planning/committing COW.
+        let mut raw = forge_sys::llama_paged_kv_sequence_info::default();
+        let status =
+            unsafe { forge_sys::llama_context_paged_kv_sequence_info(raw_ctx, seq_id, &mut raw) };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(map_paged_status("sequence_info", status));
+        }
+        self.store
+            .sync_sequence_committed_tokens(sequence, raw.committed_tokens)?;
+        let committed_tokens = raw.committed_tokens;
         prepare_cow_write_transaction(
             &mut self.store,
             &runtime,
@@ -630,16 +641,19 @@ impl Context {
                 layout.n_head
             )));
         }
-        let state = self
+        // Build the Rust-side session before mutating native configure state so
+        // a failed session construction leaves the context unconfigured and
+        // retryable with another layout.
+        let state = ContextGpuPagedKv::new(runtime, device, layout)?;
+        let native_state = self
             .paged_kv_configure(&paged_layout)
             .map_err(map_paged_error)?;
-        if state.n_head != layout.n_head {
+        if native_state.n_head != layout.n_head {
             return Err(GpuError::InvalidArgument(format!(
                 "native paged KV head count {} does not match layout {}",
-                state.n_head, layout.n_head
+                native_state.n_head, layout.n_head
             )));
         }
-        let state = ContextGpuPagedKv::new(runtime, device, layout)?;
         self.gpu_paged_kv = Some(Box::new(state));
         Ok(())
     }

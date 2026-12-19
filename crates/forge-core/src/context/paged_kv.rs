@@ -887,6 +887,26 @@ impl Context {
             }
             return self.paged_kv_execution_state();
         }
+        // Validate model-known geometry before the native configure mutation;
+        // an invalid request must leave the context unconfigured and retryable.
+        let model_layers = model_layer_count(self)?;
+        let model_kv_heads = model_kv_head_count(self)?;
+        let model_heads = model_head_count(self)?;
+        if layout.n_layer() != model_layers
+            || layout.n_kv_head() != model_kv_heads
+            || layout.head_dim_k() == 0
+            || layout.head_dim_v() == 0
+        {
+            return Err(PagedKvError::InvalidLayout(format!(
+                "layout (layer {}, kv_head {}, head_dim {} x {}) does not match model (layer {}, kv_head {})",
+                layout.n_layer(),
+                layout.n_kv_head(),
+                layout.head_dim_k(),
+                layout.head_dim_v(),
+                model_layers,
+                model_kv_heads
+            )));
+        }
         // SAFETY: raw is a live context; pure config call validated by native.
         let status =
             unsafe { forge_sys::llama_context_paged_kv_configure(self.raw, layout.block_tokens()) };
@@ -895,9 +915,6 @@ impl Context {
         }
         let raw = self.paged_kv_state_raw()?;
         let state = Self::paged_kv_map_state(&raw)?;
-        let model_layers = model_layer_count(self)?;
-        let model_kv_heads = model_kv_head_count(self)?;
-        let model_heads = model_head_count(self)?;
         if state.contract_version != crate::paged_kv::PAGED_KV_CONTRACT_VERSION {
             return Err(PagedKvError::Unsupported(format!(
                 "native paged KV contract version {} is not supported",
