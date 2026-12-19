@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace {
 
@@ -186,6 +187,7 @@ struct Buffer {
     CUdeviceptr device = 0;
     bool inflight = false;
     bool host_pinned = false;
+    bool drop_requested = false;
     uint32_t device_index = 0;
 };
 
@@ -229,6 +231,56 @@ void update_buffer_state(Buffer & buffer) {
     buffer.state = buffer.inflight ? FSTAGE_BUFFER_IN_FLIGHT : FSTAGE_BUFFER_ALLOCATED;
 }
 
+int32_t release_buffer_storage_locked(Buffer & buffer) {
+    Engine * engine = find_engine(buffer.engine);
+    if (engine != nullptr) {
+        if (buffer.memory_type == FSTAGE_MEMORY_PAGEABLE_HOST) {
+            std::free(buffer.host);
+        } else {
+            ContextGuard guard(*engine);
+            if (!guard.ok) {
+                return fail(FSTAGE_CUDA_ERROR, "cannot make the staging context current");
+            }
+            CUresult rc = CUDA_SUCCESS;
+            if (buffer.memory_type == FSTAGE_MEMORY_PINNED_HOST) {
+                rc = api().mem_free_host(buffer.host);
+            } else {
+                rc = api().mem_free(buffer.device);
+            }
+            if (rc != CUDA_SUCCESS) {
+                engine->usable = false;
+                return cuda_fail(rc, buffer.memory_type == FSTAGE_MEMORY_PINNED_HOST
+                        ? "cuMemFreeHost" : "cuMemFree");
+            }
+        }
+        engine->buffers.erase(buffer.id);
+        engine->stats.released++;
+        engine->stats.current_bytes =
+                engine->stats.current_bytes > buffer.allocated
+                ? engine->stats.current_bytes - buffer.allocated
+                : 0;
+    }
+    buffer.host = nullptr;
+    buffer.device = 0;
+    buffer.state = FSTAGE_BUFFER_RELEASED;
+    buffer.inflight = false;
+    buffer.drop_requested = false;
+    return FSTAGE_OK;
+}
+
+void finish_deferred_drops_locked(Engine & engine) {
+    std::vector<uint64_t> ids(engine.buffers.begin(), engine.buffers.end());
+    for (uint64_t id : ids) {
+        Buffer * buffer = find_buffer(id);
+        if (buffer == nullptr || !buffer->drop_requested || buffer->inflight) {
+            continue;
+        }
+        if (release_buffer_storage_locked(*buffer) != FSTAGE_OK) {
+            engine.usable = false;
+        }
+    }
+}
+
 void clear_inflight_buffers(Engine & engine) {
     Buffer * src = find_buffer(engine.src);
     Buffer * dst = find_buffer(engine.dst);
@@ -240,6 +292,7 @@ void clear_inflight_buffers(Engine & engine) {
         dst->inflight = false;
         update_buffer_state(*dst);
     }
+    finish_deferred_drops_locked(engine);
 }
 
 void complete_transfer(Engine & engine, float elapsed_ms) {
@@ -253,6 +306,30 @@ void complete_transfer(Engine & engine, float elapsed_ms) {
     engine.stats.last_duration_ns =
             static_cast<uint64_t>(static_cast<double>(elapsed_ms) * 1e6);
     engine.stats.total_duration_ns += engine.stats.last_duration_ns;
+}
+
+// Report a failure that occurred while a transfer may be queued. Never clear
+// the in-flight ownership state unless completion is proven by an explicit
+// quiescence check (synchronous completion or a successful stream sync). If
+// quiescence cannot be proven, buffers remain in-flight and unreleasable.
+int32_t fail_transfer_locked(Engine & engine, CUresult rc, const char * operation,
+        bool completion_proven) {
+    bool quiescent = completion_proven;
+    const CudaApi & a = api();
+    if (!quiescent && a.stream_synchronize != nullptr && engine.stream != nullptr) {
+        quiescent = a.stream_synchronize(engine.stream) == CUDA_SUCCESS;
+    }
+    engine.usable = false;
+    engine.stats.transfer_failed++;
+    if (quiescent) {
+        clear_inflight_buffers(engine);
+        engine.inflight = false;
+        engine.src = 0;
+        engine.dst = 0;
+        engine.bytes = 0;
+        engine.direction = 0;
+    }
+    return cuda_fail(rc, operation);
 }
 
 } // namespace
@@ -359,21 +436,49 @@ int32_t fstage_engine_destroy(uint64_t engine_handle) {
         if (engine->inflight) {
             return fail(FSTAGE_BUSY, "engine has an in-flight transfer");
         }
+        finish_deferred_drops_locked(*engine);
         if (!engine->buffers.empty()) {
             return fail(FSTAGE_BUSY, "engine still owns allocated buffers");
         }
         const CudaApi & a = api();
-        CUcontext context = engine->context;
         {
             ContextGuard guard(*engine);
             if (!guard.ok) {
                 return fail(FSTAGE_CUDA_ERROR, "cannot make the staging context current");
             }
-            a.event_destroy(engine->end);
-            a.event_destroy(engine->start);
-            a.stream_destroy(engine->stream);
+            if (engine->end != nullptr) {
+                CUresult rc = a.event_destroy(engine->end);
+                if (rc != CUDA_SUCCESS) {
+                    engine->usable = false;
+                    return cuda_fail(rc, "cuEventDestroy(end)");
+                }
+                engine->end = nullptr;
+            }
+            if (engine->start != nullptr) {
+                CUresult rc = a.event_destroy(engine->start);
+                if (rc != CUDA_SUCCESS) {
+                    engine->usable = false;
+                    return cuda_fail(rc, "cuEventDestroy(start)");
+                }
+                engine->start = nullptr;
+            }
+            if (engine->stream != nullptr) {
+                CUresult rc = a.stream_destroy(engine->stream);
+                if (rc != CUDA_SUCCESS) {
+                    engine->usable = false;
+                    return cuda_fail(rc, "cuStreamDestroy");
+                }
+                engine->stream = nullptr;
+            }
         }
-        a.ctx_destroy(context);
+        // The context was retained through cuDevicePrimaryCtxRetain; release
+        // that retain instead of destroying a potentially shared primary context.
+        CUresult rc = a.primary_ctx_release(engine->device);
+        if (rc != CUDA_SUCCESS) {
+            engine->usable = false;
+            return cuda_fail(rc, "cuDevicePrimaryCtxRelease");
+        }
+        engine->context = nullptr;
         g_engines.erase(engine_handle);
         return FSTAGE_OK;
     } catch (const std::exception & error) {
@@ -496,33 +601,35 @@ int32_t fstage_buffer_release(uint64_t buffer_handle) {
         if (buffer->inflight) {
             return fail(FSTAGE_BUSY, "buffer is referenced by an in-flight transfer");
         }
+        return release_buffer_storage_locked(*buffer);
+    } catch (const std::exception & error) {
+        return fail(FSTAGE_INTERNAL, error.what());
+    } catch (...) {
+        return fail(FSTAGE_INTERNAL, "unknown native exception");
+    }
+}
+
+// Safe-Rust Drop path: defer release while an in-flight DMA still reads this
+// buffer; completion drains dropped buffers before returning to the caller.
+int32_t fstage_buffer_drop(uint64_t buffer_handle) {
+    try {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        Buffer * buffer = find_buffer(buffer_handle);
+        if (buffer == nullptr) {
+            return fail(FSTAGE_INVALID_HANDLE, "buffer handle is unknown");
+        }
+        if (buffer->state == FSTAGE_BUFFER_RELEASED) {
+            return FSTAGE_OK;
+        }
+        buffer->drop_requested = true;
+        if (buffer->inflight) {
+            return FSTAGE_OK;
+        }
         Engine * engine = find_engine(buffer->engine);
         if (engine != nullptr) {
-            if (buffer->memory_type == FSTAGE_MEMORY_PAGEABLE_HOST) {
-                std::free(buffer->host);
-            } else {
-                ContextGuard guard(*engine);
-                if (!guard.ok) {
-                    return fail(FSTAGE_CUDA_ERROR, "cannot make the staging context current");
-                }
-                if (buffer->memory_type == FSTAGE_MEMORY_PINNED_HOST) {
-                    api().mem_free_host(buffer->host);
-                } else {
-                    api().mem_free(buffer->device);
-                }
-            }
-            engine->buffers.erase(buffer_handle);
-            engine->stats.released++;
-            engine->stats.current_bytes =
-                    engine->stats.current_bytes > buffer->allocated
-                    ? engine->stats.current_bytes - buffer->allocated
-                    : 0;
+            engine->usable = false;
         }
-        buffer->host = nullptr;
-        buffer->device = 0;
-        buffer->state = FSTAGE_BUFFER_RELEASED;
-        buffer->inflight = false;
-        return FSTAGE_OK;
+        return release_buffer_storage_locked(*buffer);
     } catch (const std::exception & error) {
         return fail(FSTAGE_INTERNAL, error.what());
     } catch (...) {
@@ -717,10 +824,20 @@ int32_t fstage_transfer_submit(
             return fail(FSTAGE_CUDA_ERROR, "cannot make the staging context current");
         }
         const uint64_t submit_started = now_ns();
+        // Mark ownership before any submission call so every error path below
+        // can retain the buffers until quiescence is proven.
+        engine->inflight = true;
+        engine->src = src_handle;
+        engine->dst = dst_handle;
+        engine->bytes = bytes;
+        engine->direction = direction;
+        src->inflight = true;
+        dst->inflight = true;
+        update_buffer_state(*src);
+        update_buffer_state(*dst);
         CUresult rc = api().event_record(engine->start, engine->stream);
         if (rc != CUDA_SUCCESS) {
-            engine->usable = false;
-            return cuda_fail(rc, "cuEventRecord(start)");
+            return fail_transfer_locked(*engine, rc, "cuEventRecord(start)", false);
         }
         if (direction == FSTAGE_DIRECTION_HOST_TO_DEVICE) {
             const char * source = static_cast<const char *>(src->host) + src_offset;
@@ -732,31 +849,16 @@ int32_t fstage_transfer_submit(
                     destination, src->device + src_offset, static_cast<size_t>(bytes), engine->stream);
         }
         if (rc != CUDA_SUCCESS) {
-            engine->stats.transfer_requests++;
-            engine->stats.transfer_failed++;
-            engine->usable = false;
-            return cuda_fail(rc, "CUDA async copy submission");
+            return fail_transfer_locked(*engine, rc, "CUDA async copy submission", false);
         }
         rc = api().event_record(engine->end, engine->stream);
         if (rc != CUDA_SUCCESS) {
-            engine->stats.transfer_requests++;
-            engine->stats.transfer_failed++;
-            engine->usable = false;
-            return cuda_fail(rc, "cuEventRecord(end)");
+            return fail_transfer_locked(*engine, rc, "cuEventRecord(end)", false);
         }
         engine->stats.transfer_requests++;
         engine->stats.transfer_bytes += bytes;
         engine->last_submit_ns = now_ns() - submit_started;
         engine->stats.submit_ns += engine->last_submit_ns;
-        engine->inflight = true;
-        engine->src = src_handle;
-        engine->dst = dst_handle;
-        engine->bytes = bytes;
-        engine->direction = direction;
-        src->inflight = true;
-        dst->inflight = true;
-        update_buffer_state(*src);
-        update_buffer_state(*dst);
         return FSTAGE_OK;
     } catch (const std::exception & error) {
         return fail(FSTAGE_INTERNAL, error.what());
@@ -801,32 +903,6 @@ int32_t fstage_transfer_submit_to_ptr(
             return fail(FSTAGE_CUDA_ERROR, "cannot make the staging context current");
         }
         const uint64_t submit_started = now_ns();
-        CUresult rc = api().event_record(engine->start, engine->stream);
-        if (rc != CUDA_SUCCESS) {
-            engine->usable = false;
-            return cuda_fail(rc, "cuEventRecord(start)");
-        }
-        const char * source = static_cast<const char *>(src->host) + src_offset;
-        rc = api().memcpy_htod_async(
-                static_cast<CUdeviceptr>(device_ptr), source,
-                static_cast<size_t>(bytes), engine->stream);
-        if (rc != CUDA_SUCCESS) {
-            engine->stats.transfer_requests++;
-            engine->stats.transfer_failed++;
-            engine->usable = false;
-            return cuda_fail(rc, "external-pointer H2D submission");
-        }
-        rc = api().event_record(engine->end, engine->stream);
-        if (rc != CUDA_SUCCESS) {
-            engine->stats.transfer_requests++;
-            engine->stats.transfer_failed++;
-            engine->usable = false;
-            return cuda_fail(rc, "cuEventRecord(end)");
-        }
-        engine->stats.transfer_requests++;
-        engine->stats.transfer_bytes += bytes;
-        engine->last_submit_ns = now_ns() - submit_started;
-        engine->stats.submit_ns += engine->last_submit_ns;
         engine->inflight = true;
         engine->src = src_handle;
         engine->dst = 0;
@@ -834,6 +910,25 @@ int32_t fstage_transfer_submit_to_ptr(
         engine->direction = FSTAGE_DIRECTION_HOST_TO_DEVICE;
         src->inflight = true;
         update_buffer_state(*src);
+        CUresult rc = api().event_record(engine->start, engine->stream);
+        if (rc != CUDA_SUCCESS) {
+            return fail_transfer_locked(*engine, rc, "cuEventRecord(start)", false);
+        }
+        const char * source = static_cast<const char *>(src->host) + src_offset;
+        rc = api().memcpy_htod_async(
+                static_cast<CUdeviceptr>(device_ptr), source,
+                static_cast<size_t>(bytes), engine->stream);
+        if (rc != CUDA_SUCCESS) {
+            return fail_transfer_locked(*engine, rc, "external-pointer H2D submission", false);
+        }
+        rc = api().event_record(engine->end, engine->stream);
+        if (rc != CUDA_SUCCESS) {
+            return fail_transfer_locked(*engine, rc, "cuEventRecord(end)", false);
+        }
+        engine->stats.transfer_requests++;
+        engine->stats.transfer_bytes += bytes;
+        engine->last_submit_ns = now_ns() - submit_started;
+        engine->stats.submit_ns += engine->last_submit_ns;
         return FSTAGE_OK;
     } catch (const std::exception & error) {
         return fail(FSTAGE_INTERNAL, error.what());
@@ -889,34 +984,6 @@ int32_t fstage_transfer_submit_batch_to_ptr(
             return fail(FSTAGE_CUDA_ERROR, "cannot make the staging context current");
         }
         const uint64_t submit_started = now_ns();
-        CUresult rc = api().event_record(engine->start, engine->stream);
-        if (rc != CUDA_SUCCESS) {
-            engine->usable = false;
-            return cuda_fail(rc, "cuEventRecord(start)");
-        }
-        for (uint64_t i = 0; i < count; ++i) {
-            const char * source = static_cast<const char *>(src->host) + src_offsets[i];
-            rc = api().memcpy_htod_async(
-                    static_cast<CUdeviceptr>(device_ptrs[i]), source,
-                    static_cast<size_t>(sizes[i]), engine->stream);
-            if (rc != CUDA_SUCCESS) {
-                engine->stats.transfer_requests++;
-                engine->stats.transfer_failed++;
-                engine->usable = false;
-                return cuda_fail(rc, "batch H2D submission");
-            }
-        }
-        rc = api().event_record(engine->end, engine->stream);
-        if (rc != CUDA_SUCCESS) {
-            engine->stats.transfer_requests++;
-            engine->stats.transfer_failed++;
-            engine->usable = false;
-            return cuda_fail(rc, "cuEventRecord(end)");
-        }
-        engine->stats.transfer_requests += count;
-        engine->stats.transfer_bytes += total;
-        engine->last_submit_ns = now_ns() - submit_started;
-        engine->stats.submit_ns += engine->last_submit_ns;
         engine->inflight = true;
         engine->src = src_handle;
         engine->dst = 0;
@@ -924,6 +991,27 @@ int32_t fstage_transfer_submit_batch_to_ptr(
         engine->direction = FSTAGE_DIRECTION_HOST_TO_DEVICE;
         src->inflight = true;
         update_buffer_state(*src);
+        CUresult rc = api().event_record(engine->start, engine->stream);
+        if (rc != CUDA_SUCCESS) {
+            return fail_transfer_locked(*engine, rc, "cuEventRecord(start)", false);
+        }
+        for (uint64_t i = 0; i < count; ++i) {
+            const char * source = static_cast<const char *>(src->host) + src_offsets[i];
+            rc = api().memcpy_htod_async(
+                    static_cast<CUdeviceptr>(device_ptrs[i]), source,
+                    static_cast<size_t>(sizes[i]), engine->stream);
+            if (rc != CUDA_SUCCESS) {
+                return fail_transfer_locked(*engine, rc, "batch H2D submission", false);
+            }
+        }
+        rc = api().event_record(engine->end, engine->stream);
+        if (rc != CUDA_SUCCESS) {
+            return fail_transfer_locked(*engine, rc, "cuEventRecord(end)", false);
+        }
+        engine->stats.transfer_requests += count;
+        engine->stats.transfer_bytes += total;
+        engine->last_submit_ns = now_ns() - submit_started;
+        engine->stats.submit_ns += engine->last_submit_ns;
         return FSTAGE_OK;
     } catch (const std::exception & error) {
         return fail(FSTAGE_INTERNAL, error.what());
@@ -978,20 +1066,12 @@ int32_t fstage_transfer_query(uint64_t engine_handle, fstage_transfer_report * o
         return FSTAGE_OK;
     }
     if (rc != CUDA_SUCCESS) {
-        engine->inflight = false;
-        engine->stats.transfer_failed++;
-        Buffer * src = find_buffer(engine->src);
-        Buffer * dst = find_buffer(engine->dst);
-        if (src != nullptr) { src->inflight = false; update_buffer_state(*src); }
-        if (dst != nullptr) { dst->inflight = false; update_buffer_state(*dst); }
-        engine->usable = false;
-        return cuda_fail(rc, "cuEventQuery");
+        return fail_transfer_locked(*engine, rc, "cuEventQuery", false);
     }
     float elapsed_ms = 0.0f;
     rc = api().event_elapsed(&elapsed_ms, engine->start, engine->end);
     if (rc != CUDA_SUCCESS) {
-        engine->usable = false;
-        return cuda_fail(rc, "cuEventElapsedTime");
+        return fail_transfer_locked(*engine, rc, "cuEventElapsedTime", true);
     }
     const uint64_t bytes = engine->bytes;
     const uint64_t submit = engine->last_submit_ns;
@@ -1030,20 +1110,12 @@ int32_t fstage_transfer_wait(uint64_t engine_handle, fstage_transfer_report * ou
     CUresult rc = api().event_synchronize(engine->end);
     const uint64_t wait_ns = now_ns() - wait_started;
     if (rc != CUDA_SUCCESS) {
-        engine->inflight = false;
-        engine->stats.transfer_failed++;
-        Buffer * src = find_buffer(engine->src);
-        Buffer * dst = find_buffer(engine->dst);
-        if (src != nullptr) { src->inflight = false; update_buffer_state(*src); }
-        if (dst != nullptr) { dst->inflight = false; update_buffer_state(*dst); }
-        engine->usable = false;
-        return cuda_fail(rc, "cuEventSynchronize");
+        return fail_transfer_locked(*engine, rc, "cuEventSynchronize", false);
     }
     float elapsed_ms = 0.0f;
     rc = api().event_elapsed(&elapsed_ms, engine->start, engine->end);
     if (rc != CUDA_SUCCESS) {
-        engine->usable = false;
-        return cuda_fail(rc, "cuEventElapsedTime");
+        return fail_transfer_locked(*engine, rc, "cuEventElapsedTime", true);
     }
     const uint64_t bytes = engine->bytes;
     const uint64_t submit = engine->last_submit_ns;

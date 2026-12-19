@@ -100,6 +100,7 @@ FSTAGE_API int32_t fstage_engine_stats(uint64_t engine, fstage_stats * out);
 FSTAGE_API int32_t fstage_buffer_create(
         uint64_t engine, uint32_t memory_type, uint64_t bytes, uint64_t * out_buffer);
 FSTAGE_API int32_t fstage_buffer_release(uint64_t buffer);
+FSTAGE_API int32_t fstage_buffer_drop(uint64_t buffer);
 FSTAGE_API int32_t fstage_buffer_get_info(uint64_t buffer, fstage_buffer_info * out);
 FSTAGE_API int32_t fstage_buffer_write(
         uint64_t buffer, uint64_t offset, const void * data, uint64_t size);

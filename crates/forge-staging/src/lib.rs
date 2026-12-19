@@ -163,6 +163,7 @@ mod ffi {
             out_buffer: *mut u64,
         ) -> c_int;
         pub fn fstage_buffer_release(buffer: u64) -> c_int;
+        pub fn fstage_buffer_drop(buffer: u64) -> c_int;
         pub fn fstage_buffer_get_info(buffer: u64, out: *mut BufferInfo) -> c_int;
         pub fn fstage_buffer_write(
             buffer: u64,
@@ -262,6 +263,10 @@ impl Drop for EngineInner {
         if self.handle == 0 {
             return;
         }
+        // Deferred-drop buffers may still be waiting on the engine's final
+        // in-flight transfer. Best-effort wait drains them before destroy.
+        let mut report = TransferReport::default();
+        let _ = unsafe { ffi::fstage_transfer_wait(self.handle, &mut report) };
         let code = unsafe { ffi::fstage_engine_destroy(self.handle) };
         if code != 0 {
             eprintln!(
@@ -477,15 +482,18 @@ impl Drop for StagingBuffer {
         if self.handle == 0 {
             return;
         }
-        let code = unsafe { ffi::fstage_buffer_release(self.handle) };
+        // Deferred drop: while a transfer is in flight the native buffer stays
+        // owned and is released as soon as completion is proven. This never
+        // frees memory that an enqueued DMA may still reference.
+        let code = unsafe { ffi::fstage_buffer_drop(self.handle) };
         if code != 0 {
-            // Fail closed: never free/reuse memory that may still be referenced.
+            // Fail closed: an invalid/stuck native buffer is not reused.
             eprintln!(
-                "forge-staging: buffer release failed ({}); leaking handle rather than reusing it",
+                "forge-staging: buffer drop failed ({}); leaking handle rather than reusing it",
                 last_error()
             );
-            self.handle = 0;
         }
+        self.handle = 0;
         // Keep the engine Arc alive until after this drop.
         let _ = &self.engine;
     }
@@ -578,6 +586,63 @@ mod tests {
         assert!(engine.cancel().is_err());
         host.release().unwrap();
         device.release().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
+    fn drop_while_in_flight_defers_release_until_wait() {
+        let engine = test_engine();
+        let bytes = 4 * 1024 * 1024u64;
+        let host = engine.allocate(MemoryType::PinnedHost, bytes).unwrap();
+        let device = engine.allocate(MemoryType::Device, bytes).unwrap();
+        host.write_host(0, &vec![2u8; bytes as usize]).unwrap();
+        engine
+            .submit(&host, 0, &device, 0, bytes, Direction::HostToDevice)
+            .unwrap();
+        // Dropping both handles while the DMA is in flight must defer native
+        // release until completion rather than leaking and wedging the engine.
+        drop(host);
+        drop(device);
+        let report = engine.wait().unwrap();
+        assert_eq!(report.bytes, bytes);
+        assert_eq!(
+            engine.stats().unwrap().current_bytes,
+            0,
+            "dropped in-flight buffers must be released on completion"
+        );
+        let code = unsafe { ffi::fstage_engine_destroy(engine.raw_handle()) };
+        assert_eq!(code, 0, "engine destroy must succeed after deferred drop");
+        std::mem::forget(engine);
+    }
+
+    #[test]
+    #[ignore = "requires CUDA driver (libcuda.so)"]
+    fn multiple_engines_share_primary_context_retain_safely() {
+        let engine_a = test_engine();
+        let engine_b = test_engine();
+        let bytes = 1024u64;
+        let mut buf_a = engine_a.allocate(MemoryType::Device, bytes).unwrap();
+        let mut buf_b = engine_b.allocate(MemoryType::Device, bytes).unwrap();
+        let payload = vec![7u8; bytes as usize];
+        let mut host_a = engine_a.allocate(MemoryType::PinnedHost, bytes).unwrap();
+        host_a.write_host(0, &payload).unwrap();
+        engine_a
+            .submit(&host_a, 0, &buf_a, 0, bytes, Direction::HostToDevice)
+            .unwrap();
+        engine_a.wait().unwrap();
+        host_a.release().unwrap();
+        buf_a.release().unwrap();
+        drop(engine_a);
+        // Engine B must remain usable after A releases its primary-context retain.
+        let mut host_b = engine_b.allocate(MemoryType::PinnedHost, bytes).unwrap();
+        host_b.write_host(0, &payload).unwrap();
+        engine_b
+            .submit(&host_b, 0, &buf_b, 0, bytes, Direction::HostToDevice)
+            .unwrap();
+        engine_b.wait().unwrap();
+        host_b.release().unwrap();
+        buf_b.release().unwrap();
+        assert_eq!(engine_b.stats().unwrap().current_bytes, 0);
     }
 
     #[test]
