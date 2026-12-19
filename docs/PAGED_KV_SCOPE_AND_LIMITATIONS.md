@@ -1,0 +1,132 @@
+# Paged-KV scope and limitations for the first async pipeline
+
+**Status:** **PROPOSAL / INITIAL-SCOPE DECISION — design only, not implementation authorization.** Decisions below are forgeCORE's proposed initial pipeline scope and remain subject to RAMforge convergence through the Hub; excluding an item does **not** resolve the underlying limitation.  
+**Baseline:** forgeCORE public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f9`; native series 14 patches/29 files at `635cc40`, 13/29 at RAMforge pin `55166f9`); prior stabilization audit/remediation records at `docs/ENGINEERING_STABILIZATION_AUDIT.md`, `docs/ENGINEERING_STABILIZATION_REMEDIATION.md`, and RAMforge reconciliation `CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19` (public RAMforge `main` `49b2521`). **Manual validation:** **NOT TESTED**.
+
+The mandate requires three explicit decisions for the first asynchronous expert-transfer pipeline, each using one of: **Required before first pipeline**, **Explicitly excluded from first pipeline**, **Requires a separate prerequisite milestone**. For each item below we give current implementation state, evidence, failure/consistency implications, pipeline dependency analysis, initial-scope decision, follow-up and owner.
+
+## B1. Populated model-level GPU paged-KV fork
+
+### Current implementation state
+
+- **Rust model-level API:** `Context::gpu_paged_kv_fork_sequence(source_sequence, destination_sequence, destination_generation, expected_destination_generation)` (`crates/forge-core/src/context/gpu_paged_kv.rs`, `ContextGpuPagedKv::fork_sequence`) calls `PagedKvStore::prepare_fork_sequence` then native `llama_context_paged_kv_set_sequence` with source `block_ids` and source `committed_tokens`, then commits the Rust mirror (`commit_sequence_binding`) only if native returns OK.
+- **Native requirement:** `llama_kv_cache::paged_kv_set_sequence` (llama.cpp `v0.5.0` + forgeCORE patch series; inspected at `/var/tmp/forge-toolchain/native-r1211/src/src/llama-kv-cache.cpp`) validates sequence/generation/capacity/blocks, then computes existing destination committed cells as `seq_pos_max(seq_id) + 1` and **rejects with `LLAMA_PAGED_KV_INVALID_STATE` unless `committed == token_count`**. A fresh destination sequence has `seq_pos_max == -1` → committed `0`; therefore `gpu_paged_kv_fork_sequence` succeeds only when source `committed_tokens == 0` (empty sequence). It does not copy or publish native KV cell contents for populated sequences.
+- **What validation covers:** `native_cuda_model_paged_kv_fork_copy_cow` (RTX 3050 test in `crates/forge-core/tests/cuda_paged_kv_ownership_real.rs`) binds sequence 0 with `committed_tokens = 0`, forks to sequence 1, observes shared block references, performs D2D copy/COW; it does **not** test a populated model-level fork. Standalone `PagedKvStore`/`GpuPagedKv::fork_sequence` tests (`cuda_paged_kv_ownership_real::native_cuda_paged_kv_fork_cow_transaction_and_ownership`) exercise standalone block fork/COW metadata, not native model-level populated KV cell transfer.
+- **RAMforge workaround outside provider guarantee:** RAMforge's populated model-level paged-KV fork validation uses a public-API sequence (`gpu_paged_kv_bind_sequence` placeholder → generic `Memory::copy_seq` → `gpu_paged_kv_fork_sequence`), i.e. it relies on generic native memory mutation whose interaction with the Rust mirror is the separate B2 blocker. The RAMforge reconciliation report (`XR-02` / prior proposal) already records this as outside the agreed provider guarantee for initial async scope. It is not a forgeCORE native cell-copy/fork contract and is not accepted here as proof of populated model-level fork.
+
+### Evidence
+
+- Stabilization baseline `FC-STAB-D01`: model-level `gpu_paged_kv_fork_sequence` cannot fork populated sequences because native `paged_kv_set_sequence` requires destination committed count == cells and native paged-cell copy is not exposed; only empty-sequence fork validated.
+- Source trace: `context/gpu_paged_kv.rs` lines ~356–396; `gpu/paged_kv.rs::prepare_fork_sequence`/`fork_sequence` (lines ~1465–1509); native `llama-kv-cache.cpp::paged_kv_set_sequence` (~3039+); native test `cuda_paged_kv_ownership_real.rs::native_cuda_model_paged_kv_fork_copy_cow` (~625–760).
+- Evidence class: populated model-level fork is **UNSUPPORTED** by the provider contract; empty-sequence fork/metadata sharing and standalone block fork/COW are validated only for documented test scope (`HARDWARE-VALIDATED` on RTX 3050 tiny fixture). No populated model fork hardware evidence exists in forgeCORE; no native cell-copy implementation exists.
+- Reconciliation evidence: RAMforge `docs/research/CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19/CONTRACT_RECONCILIATION.md` and `UNRESOLVED_ISSUES_REGISTER.md` (`XR-02`) classify populated model fork as outside the agreed guarantee and a scope exclusion/prerequisite decision.
+
+### Failure or consistency implications
+
+- Publishing populated destination metadata without copying native KV cells would leave destination committed-token state mismatched (`paged_kv_set_sequence` rejects) or, if bypassed, destination attention could read uninitialized/stale cells — silent model correctness corruption.
+- Sharing populated source blocks without a native cell-sharing/copy contract affects native sequence refcounts, Rust mirror retentions, COW detection, block release eligibility and failure atomicity; a Rust-only alias cannot populate native cell data and cannot provide native rollback/OOM safety.
+- The RAMforge placeholder+`Memory::copy_seq` workaround mutates native KV state without updating Rust `PagedKvStore` sequence mirror/retentions (B2), risking mismatched refcounts/release behavior and is not a safe reusable provider guarantee.
+
+### Pipeline dependency analysis
+
+The first asynchronous **expert-data** transfer pipeline loads expert weights/slices from host staging into device memory and publishes/binds them through the CUDA external-expert contract. It does not require populated model-level KV sequence fork or shared-prefix KV blocks. A pipeline may run one active sequence with ordinary model decode/paged-KV lifecycle methods; if it does not call `gpu_paged_kv_fork_sequence` on a populated sequence, B1 is not on its critical path. Conversely, any future async pipeline that prefetches/forked shared-prefix KV states, schedules concurrent sequences with shared KV blocks, or uses populated model-level KV fork as a residency/publication mechanism would require B1.
+
+### Initial-scope decision
+
+**Explicitly excluded from first pipeline.**
+
+- Initial async pipeline scope **excludes** populated model-level GPU paged-KV fork, shared-prefix paged-KV sequences, and any consumer reliance on the RAMforge `Memory::copy_seq` placeholder workaround.
+- If an initial pipeline opens GPU paged-KV at all, it may use only documented single-sequence bind/decode/COW lifecycle methods on the owner thread with no populated model fork; populated fork is marked unsupported/out-of-scope and must not be surfaced as a provider capability. Consumers must not test/claim it.
+- Exclusion is **not resolution**: the underlying provider API remains blocked for populated sequences and must not be treated as agreed or implemented.
+
+### Required follow-up, if any, and owner
+
+- **Owner:** forgeCORE native/Rust provider. **Consumer coordination:** RAMforge removes reliance on the workaround for any future pipeline scope and documents the exclusion.
+- **Future prerequisite milestone (not authorized now):** design and implement a native populated paged-KV fork/cell-copy-or-shared-cell contract with exact block/sequence generations, refcounts, cell visibility, OOM/rollback atomicity, integration with Rust mirror/retentions, failure/quarantine accounting and hardware validation (RTX 3050 tiny fixture and real model if feasible), plus removal/guard for generic `Memory` surgery. It must be separately prioritized/authorized; not part of the first async transfer contract.
+
+## B2. Generic `Context::memory()` surgery while GPU paged-KV is active
+
+### Current implementation state
+
+- `Context::memory()` returns a borrowed `Memory<'_>` over the native `llama_memory_t` (`crates/forge-core/src/memory.rs`). Methods `clear(bool)`, `remove_range(seq,start,end)`, `copy_seq(src,dst)`, `keep_seq(seq)`, `shift_positions`, `scale_positions` validate sequence/range/model limits then call `llama_memory_clear`/`llama_memory_seq_rm`/`llama_memory_seq_cp`/`llama_memory_seq_keep`/`llama_memory_seq_add`/`llama_memory_seq_div` directly. They do **not** check whether a GPU paged-KV session is open on the context and do not update `ContextGpuPagedKv::store` (`PagedKvStore`).
+- GPU paged-KV model state is mirrored in Rust `PagedKvStore`: `blocks` metadata (`resource_id`/generation, block id/generation, K/V `GpuBuffer`s, `NativeStreamingRetention`/registry refs), `by_resource`, `sequences: BTreeMap<SeqId, PagedKvSequenceState>` with `generation`, `block_ids`, `committed_tokens`, and `_retentions`; native paged-KV table/refcounts and sequence positions are separate native state. Model-level `Context::gpu_paged_kv_*` methods update both native and mirror (with checked rollback); `gpu_paged_kv_cow_prepare_write` at `635cc40` explicitly queries native `sequence_info` and syncs committed tokens before planning (fix `9a0ec47`).
+- Decode itself may advance native committed positions; the mirror is not continuously synchronized for every native mutation. Sync coverage is limited to explicit observations/COW paths; other generic `Memory` mutations can change native sequence/block mappings or positions without touching the mirror at all.
+- Stabilization baseline `FC-STAB-D02`: generic `Context::memory()` sequence surgery diverges from GPU paged-KV mirror; recommended to reject while GPU paged-KV active or route through mirror-aware wrappers. No such guard exists at `635cc40` (source inspection confirms `Memory` has no `gpu_paged_kv` awareness).
+
+### Evidence
+
+- Source: `memory.rs` lines 160–323 for direct native calls; `context/gpu_paged_kv.rs` lines 185–277 (`bind_sequence`/`unbind_sequence` native+mirror updates), 356–451 (`fork_sequence`, `cow_prepare_write`), 517–543 (`sequence_observation` reads native info + mirror block_ids); `gpu/paged_kv.rs` `PagedKvStore` fields/methods and `validate_sequence_binding`/`commit_sequence_binding` (~861–1158); stabilization audit/remediation `FC-STAB-D02`; RAMforge reconciliation report `XR-02` / `CONTRACT_RECONCILIATION.md` notes RAMforge populated fork uses `Memory::copy_seq` workaround.
+- Evidence class: divergence/risk is **IMPLEMENTED/SOURCE-INSPECTED** behavior + **TESTED** for normal non-paged `Memory` tests; there is no hardware test validating generic `Memory` surgery combined with active GPU paged-KV mirror consistency. Cross-repository real-model paged-KV workaround evidence does not validate mirror consistency; it is outside forgeCORE contract.
+
+### Failure or consistency implications
+
+- If `Memory::clear`/`remove_range`/`copy_seq`/`keep_seq`/shifts mutate native paged tables/sequence positions/refcounts without updating `PagedKvStore`:
+  - Rust `sequence_ref_counts`/`block_observations` can disagree with native refcounts; `release_block` or COW planning may believe a block is unreferenced while native references it, or believe it is shared when it is not.
+  - `block_ids`/`committed_tokens`/generations may be stale; subsequent `store_layer`/`attn_layer`/COW/validation may use wrong active tokens or block mappings, and native `paged_kv_set_sequence`/observations can return stale-generation/missing/invalid-state or silently operate on unintended cells.
+  - Rust `_retentions` may be dropped or retained incorrectly; native blocks could be freed while still referenced by a native sequence (or retained forever), risking native UAF/corruption or leak.
+  - Combined with an async expert transfer job targeting decoded/paged state, there is no provider bookkeeping to prevent concurrent unsafe mutation; single-thread borrowing of `Context` prevents simultaneous safe Rust calls, but ordering/mirror divergence remains across sequential calls and raw FFI.
+- The RAMforge workaround demonstrates exactly this unsynchronized mutation path; correctness depends on incidental ordering/absence of later mirror-dependent operations and is not a provider guarantee.
+
+### Pipeline dependency analysis
+
+The first async **expert transfer** pipeline does not need generic `Context::memory()` sequence surgery: KV management uses model decode and explicit documented paged-KV lifecycle methods if paged-KV is enabled. However, if a first pipeline runs with GPU paged-KV open in the same context or relies on generic memory mutation across steps/windows, this gap is a safety hazard and must be guarded. An expert-only initial pipeline that either does not open GPU paged-KV or never uses generic `Memory` mutations while it is open can avoid dependence, but provider-level fail-closed protection is still strongly justified because it is a correctness trap for any consumer.
+
+### Initial-scope decision
+
+**Explicitly excluded from first pipeline** (generic `Context::memory()` sequence mutation while GPU paged-KV/async pipeline resources are active is prohibited), **with an independent provider safety guard required as a separate prerequisite milestone before the first pipeline implementation enables GPU paged-KV alongside async jobs**.
+
+- Initial scope forbids `clear`, `remove_range`, `copy_seq`, `keep_seq`, `shift_positions`, `scale_positions` (and any future generic memory mutator) while a model-level GPU paged-KV session is open or async transfer jobs may be outstanding; pipeline uses only explicit model decode/paged-KV lifecycle methods on the sole owner thread.
+- For an initial expert-only pipeline with GPU paged-KV remained closed/disabled, this does not block Stage 1 expert transfer validation; however **before any implementation combines GPU paged-KV with async transfer jobs (or claims general paged-KV pipeline safety)**, forgeCORE must add a fail-closed guard rejecting generic sequence mutations when GPU paged-KV is active (and/or provide mirror-aware wrappers), with configurable/checked tests. This guard is a separate provider prerequisite milestone; it is not implemented here and does not count as resolving B2.
+- Do not treat this exclusion as validation that the current `Memory` APIs are safe to use together with GPU paged-KV; they remain an open blocker (`FC-STAB-D02`) and consumers must not rely on the workaround.
+
+### Required follow-up, if any, and owner
+
+- **Owner:** forgeCORE provider (fail-closed guard in `Memory`/`Context` or mirror-aware API) + RAMforge consumer policy (stop using `Memory::copy_seq` workaround; keep generic mutation out of pipeline scope).
+- **Separate prerequisite milestone:** implement/test rejection of generic `Memory` mutations while GPU paged-KV is open (typed `Busy`/`InvalidState`; no native side effect), or implement full native+mirror-aware synchronization with failure rollback and tests; document API behavior compatibility. This is distinct from async transfer implementation and must be coordinated before enabling paged-KV + async jobs together.
+
+## B3. Native single-call group atomicity
+
+### Current implementation state
+
+- Model-level CUDA expert group bind/unbind (`Context::gpu_expert_bind_group`/`unbind_group`, `GpuExpertStreaming` if any group APIs) updates the Rust `ExpertStore` registry atomically for validation/generation changes, then issues **one native RPC per resource**: `native_bind` loops `llama_context_stream_bind_resource` per reference; `native_unbind` loops `llama_context_stream_unbind_resource` per reference; `bind_expert_group` also unbinds the complete previous group with per-resource `native_unbind` calls before binding new references (`gpu/expert.rs` ~1877–1932, ~1799–1849). There is no single native transaction call for a whole group.
+- Rollback at `635cc40` (`f4dc835`, `7e9de2b`) snapshots the complete previous Rust binding group and restores it on mid-group native failure in safe single-owner paths; callback demand/release windows snapshot pre-existing bindings and restore them on failure/panic/release cleanup; native errors are checked. If a rollback native call itself fails, cleanup reports error and context teardown fails closed/leaks rather than freeing unsafe state. However there is no atomic native multi-resource call: another thread/raw FFI or future concurrent caller can interleave between per-resource native RPCs and observe/change partial group state; concurrent safe Rust use is blocked by `!Send`/`!Sync`/borrowed context, but provider contract cannot rely solely on caller discipline for a future multi-thread scheduler.
+- `ExpertStore::bind_expert_group_replacing`/`unbind_group` (shared registry) validates entire requested group before mutating registry maps; model-level native loop happens around it and rollback handles safe single-thread failures. Paged/expert model nested operations also use owner-thread context execution gates/callbacks; no cross-context atomic group mutation claim.
+
+### Evidence
+
+- Source: `crates/forge-core/src/gpu/expert.rs` lines ~1799–1864 (`native_bind`/`native_unbind`/`native_unregister`), ~1877–1966 (`bind_expert_group`/`unbind_expert_group` loops and complete previous snapshot), ~1969–1985 (`restore_bound_expert_group`), `gpu/expert_demand.rs` binding snapshots (`snapshot_binding`/`cleanup_created`, ~88–139, ~387–581); `native_streaming.rs::bind_expert_group_replacing` (~1047–1197) validates group then commits registry.
+- Tests/evidence: `native_cuda_callback_rollback_preserves_preexisting_full_group` and `native_cuda_demand_rollback_restores_preexisting_bindings` (RTX 3050, stabilization campaign) validate safe single-thread rollback and full-group restoration on native failure injected via busy second context; no test can interleave another native thread between per-resource calls under safe API; raw-FFI concurrency not tested.
+- Evidence class: single-owner rollback behavior **HARDWARE-VALIDATED** for documented tests; native single-call group atomicity **UNSUPPORTED** (not implemented); multi-thread native interleaving **UNTESTED/UNSUPPORTED** by safe contract.
+- Stabilization baseline `FC-STAB-D03`: per-resource native RPCs, rollback hardened for safe single-thread paths, deferred architectural follow-up (single native group call/gate).
+
+### Failure or consistency implications
+
+- Under safe single owner thread, a mid-group native failure leaves temporary native partial state only while rollback runs; rollback restores previous group and Rust registry; if rollback fails, context cleanup fails closed/leaks rather than freeing pointers referenced by native slots. This is considered safe under current owner-thread contract but not atomic to external observers/raw FFI.
+- Under concurrent native calls or a future multi-thread scheduler, observers/kernels could see a partially unbound/bound group between RPCs (e.g., no experts bound after unbinding previous group before binding new group, or mixed old/new experts). Kernel execution during that window could read missing/null/incorrect expert pointer or wrong expert set; callback mutation currently gated to sole active/inflight context and excluded from concurrent contexts, but a scheduler must not assume native group atomicity beyond this.
+- Native group operation failure atomicity across rollback calls is not guaranteed if rollback itself fails; fail-closed mitigation is to retain/leak/quarantine and refuse teardown, not silently continue.
+
+### Pipeline dependency analysis
+
+Initial pipeline scope is **single process, single device/context owner thread, single active execution context for mutation**, with pipeline publication/binding scheduled on that owner thread (consistent with existing callback/sole-context rules). Under this serialized owner-thread scope, per-resource native group calls plus safe API validation/complete-snapshot rollback are sufficient to publish an expert group when no concurrent native mutation/kernel is in flight against that tensor; the async transfer job itself transfers bytes to destination buffers and does **not** perform compute mutation concurrently. A future multi-threaded scheduler or concurrent context mutation/window swapping would require native single-call group atomicity (or an equivalent native gate/transaction); it is not needed for first owner-thread pipeline under explicit serialization. This does not resolve D03 as a general provider limitation.
+
+### Initial-scope decision
+
+**Explicitly excluded from first pipeline** (native single-call group atomicity is not required/claimed; initial pipeline explicitly serializes all group binding/replacement/unbinding/publication to the single sole owner/decode thread and forbids concurrent cross-thread group mutation, concurrent binding while a job/compute window is active, and multi-context mutation).
+
+- First pipeline may publish/bind completed expert groups via existing safe APIs only on the allowed owner thread after completion proof and context quiescence/window rules; it must not assume native group RPCs are one atomic transaction observable by other threads.
+- If a future milestone introduces multi-thread scheduling, concurrent context mutation, concurrent window replacement or raw-FFI/interleaved group mutation, native single-call group atomicity (or an equivalent provider group transaction/gate) becomes a prerequisite in a separate milestone, not an implicit extension of async transfer.
+
+### Required follow-up, if any, and owner
+
+- **Owner:** forgeCORE native/provider for any future single-call atomic group operation or validated native gate; RAMforge scheduler for initial owner-thread serialization/publication sequencing.
+- **Separate prerequisite milestone (not authorized now):** if concurrent/multi-thread group mutation is desired, design/add native atomic group bind/unbind/replace API semantics (complete old/new group transaction, failure rollback atomicity, context gate, pointer validation, generations, no partial visibility) with tests. Not required before first owner-thread pipeline, but required before any concurrency widening; D03 remains deferred/open.
+
+## Consolidated scope table
+
+| Item | Initial-scope decision | Underlying blocker status | Owner | Follow-up |
+|---|---|---|---|---|
+| **B1** Populated model-level GPU paged-KV fork | **Explicitly excluded from first pipeline** | Blocked/unsupported (`FC-STAB-D01`; RAMforge workaround outside guarantee `XR-02`); exclusion does not resolve it | forgeCORE native/Rust; RAMforge consumer | Separate prerequisite milestone for native populated cell-copy/fork contract + tests; remove workaround reliance; document/guard |
+| **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** | Open blocker (`FC-STAB-D02`); generic methods mutate native state without mirror sync; exclusion does not resolve it | forgeCORE provider; RAMforge consumer | Separate provider prerequisite safety guard/mirror-aware API required before combining GPU paged-KV with async jobs; stop workaround reliance |
+| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** | Native group calls per-resource; safe single-thread rollback hardened (`FC-STAB-D03`); no cross-thread atomicity | forgeCORE native/provider; RAMforge scheduler | Initial owner-thread serialization/publication contract; future separate prerequisite milestone for native atomic group transaction if concurrency widening |
+
+These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.
