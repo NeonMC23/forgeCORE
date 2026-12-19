@@ -960,8 +960,11 @@ See `docs/R15_NATIVE_OPERATION_SAFETY.md`,
 
 ## 8. NIGHT-DYNAMIC-EXPERT-2026-12-19 expert streaming clarifications
 
-Post-R12.3 contract audit clarifications for RAMforge integration (no contract
-version change, no new native patch; native pin remains 12 patches / 29 files):
+Historical audit clarifications at public `98dfd56` (no contract version change
+and no new native patch at that campaign; native pin remained 12 patches / 29
+files). Section 9 supersedes the "no fallback counter" and "no callback-scoped
+CUDA" limitations for the new additive 2026-12-19 contract while preserving
+these R11.8/R12.3 statements:
 
 - **R11.8 callback contract is CPU-only and synchronous on the decode thread.**
   `StreamingExpertHandler::on_expert_demand` receives actual post-top-k
@@ -994,3 +997,115 @@ version change, no new native patch; native pin remains 12 patches / 29 files):
   RTX 3050.** Quantized, F16/BF16 CUDA expert execution parity and arbitrary
   model/architecture coverage are not established; metadata validation is not
   hardware validation. Manual validation remains `NOT TESTED`.
+
+
+## 9. NIGHT-CUDA-DEMAND-STREAMING-2026-12-19 callback-scoped CUDA demand and fallback accounting
+
+This additive contract is now published in the forgeCORE tree (public
+revision/commit is reported in forgeCORE tracking issue #3 and Hub contract
+registry after validation). RAMforge dependency pin
+`52dd15a949915c27042aa3f603487ee4bf8dffba` is unchanged; no RAMforge file was
+modified and no adoption/pin change is requested by this campaign. Native pin
+remains `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`; ordered patch
+series is now **13 patches / 29 changed files** with patch
+`0013-expert-fallback-coverage-counters.patch`. Full contract/API reference:
+[`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
+
+### 9.1 Callback-scoped CUDA demand execution (available, F32 hardware-validated)
+
+Public additions (root re-exports): `GpuExpertDemandHandler`,
+`GpuExpertDemandExecution<'_>`, `GpuExpertUploadReport`,
+`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`; `Context::{set_gpu_expert_demand_handler,
+clear_gpu_expert_demand_handler}`. Requires
+`Context::gpu_expert_streaming_open(&runtime, device)` on a GPU-offloaded
+model. Handler methods:
+
+```rust
+fn on_expert_demand(
+    &mut self,
+    execution: &mut GpuExpertDemandExecution<'_>,
+    request: &ExpertDemandRequest,
+) -> Result<u64, String>;
+fn on_expert_release(
+    &mut self,
+    execution: &mut GpuExpertDemandExecution<'_>,
+    request: &ExpertReleaseRequest,
+) -> Result<(), String>;
+```
+
+Handle methods: `device`, `allocate_device_buffer(byte_len)`,
+`upload_host_bytes(&GpuBuffer, offset, &[u8]) -> GpuExpertUploadReport`,
+`register_expert_buffer(GpuBuffer, GpuExpertBufferDescriptor)`,
+`bind_expert_group`, `unbind_expert_group`, `unbind_expert_buffer`,
+`release_expert_buffer`, `release_expert_buffer_with_completion`,
+`resource_observation`, `resources`, `state`, `bound_expert_ids`,
+`fallback_observation`.
+
+Guarantees and scope:
+
+- Synchronous decode-thread callback after actual `ffn_moe_topk-<layer>`
+  top-k completion and backend synchronization, before routed CUDA
+  `MUL_MAT_ID`; release after `ffn_moe_out` or cancellation. Handle borrows the
+  callback lifetime and cannot escape. Reentrant calls and non-sole-context
+  mutations reject (`Busy`); stale binding/resource generations reject without
+  mutation.
+- `upload_host_bytes` validates nonempty/device/runtime/placement/offset/bounds,
+  uses temporary pinned staging and one default-stream H2D transfer wait (no
+  hidden global sync) and returns explicit uploaded/staging byte accounting;
+  native execution still reports `copied_bytes = 0`. RAMforge must not call
+  raw CUDA/llama FFI.
+- Demand error/panic, release error/panic and cancellation roll back/retire
+  callback-window resources (unbind then unregister); explicit unbind/release
+  and release-with-completion are supported. Full RTX 3050 F32
+  `tiny-qwen2moe` evidence: 4 windows, GPU parity `0`, CPU parity
+  `0.000015847385`, mutating uploaded slices changes logits `0.04974506`, 27
+  external consumptions across 28 resources incl. one replaced probe, stale
+  generation/bounds rejection, failure/panic/release/sole-context rollback,
+  explicit completion destruction and zero native/runtime residue.
+- Not claimed: F16/BF16/quantized callback CUDA parity, async overlap or
+  in-flight decode cancellation, multi-context callback mutation, arbitrary
+  models, manual validation `NOT TESTED`.
+
+### 9.2 Native fallback/coverage counters (available, CPU + RTX 3050 validated)
+
+Public additions (root re-exports): `EXPERT_FALLBACK_CONTRACT_VERSION = 1`,
+`ExpertFallbackObservation`, `ExpertFallbackTensorObservation`,
+`Context::expert_fallback_observation`,
+`StreamingExecution::fallback_observation`,
+`GpuExpertDemandExecution::fallback_observation`. Fields report
+`contract_version`, `total_routed_tensors`, `tracked_tensors`,
+`bound_experts`, `total_experts`, `fallback_consumptions`, `fallback_bytes`
+and per-tensor `tensor_name`, `layer`, `slice_bytes`, `bound_experts`,
+`total_experts`, `fallback_consumptions`, `fallback_bytes`.
+
+- Patch 0013 tracks all routed tensors on first expert stream registration.
+  Actual CPU/CUDA `MUL_MAT_ID` model-storage fallback branches increment
+  fallback counters only when a selected slot is not externally bound;
+  externally bound slots increment only resource `consume_count` (never
+  fallback). Counters are model-lifetime cumulative; `bound_experts` is current
+  bound coverage. CUDA tracked tensors use the synchronized `MUL_MAT_ID` path
+  so fallback is counted.
+- RTX 3050 evidence: full callback binding produced fallback `0`; partial
+  per-tensor bind produced `fallback_consumptions=13`, `fallback_bytes=6656`
+  with external consumptions `2`; following no-bind decode left external
+  consumptions at `2` while cumulative fallback rose to `25`, with exact
+  per-tensor counts verified in release callbacks. CPU deterministic
+  `streaming_execution` passed 12/12 with full-binding fallback `0` and
+  partial-binding positive fallback/bytes, tracked `6` tensors/12 experts.
+- Limitations: routed expert tensors only (not dense/non-routed shared
+  experts), cumulative across contexts sharing the model; full F32
+  `tiny-qwen2moe` hardware proof only.
+
+### 9.3 RAMforge next steps (no pin change now)
+
+1. Review [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md)
+   and forgeCORE tracking issue #3/RAMforge handoff issue #10; schedule a
+   separate RAMforge adapter milestone using only safe `forge-core` APIs.
+2. In that milestone, install a `GpuExpertDemandHandler`, keep policy/cache/
+   budgets in RAMforge, allocate/upload/register/bind only actual selected
+   `(tensor, expert)` slices via `GpuExpertDemandExecution`, observe
+   `consume_count` + `fallback_observation`, and clean up in release/context
+   drop.
+3. Keep RAMforge pin `52dd15a` until RAMforge explicitly chooses to adopt the
+   new public forgeCORE commit and revalidates its own integration; do not
+   treat this campaign as pin adoption.

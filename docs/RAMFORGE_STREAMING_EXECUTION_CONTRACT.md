@@ -1,6 +1,6 @@
 # RAMforge streaming execution integration contract (read-only for RAMforge)
 
-Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2/R12.3/R12.4 on 2026-12-17). This
+Status: **current contract** (R11.8, extended by R11.9/R12.0/R12.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1 and the 2026-12-19 callback-scoped CUDA demand/fallback extension). This
 document defines the provider-neutral adapter boundary RAMforge may consume
 for unified CPU native streaming execution. No RAMforge file was modified
 while producing R11.8/R11.9/R12.0/R12.1;
@@ -91,6 +91,50 @@ R11.8/R11.9 contracts are unchanged. Follow
 [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
+## 0f. Callback-scoped CUDA expert demand and native fallback accounting (2026-12-19)
+
+The NIGHT-CUDA-DEMAND-STREAMING-2026-12-19 additive contract provides the
+heretofore missing callback-scoped CUDA demand path and explicit fallback
+accounting without changing R11.8/R12.3/R13/R14/R15 contract versions or the
+RAMforge pin:
+
+- `GpuExpertDemandHandler` + `GpuExpertDemandExecution<'_>` supplied through
+  `Context::set_gpu_expert_demand_handler`/`clear_gpu_expert_demand_handler`
+  (requires `gpu_expert_streaming_open`). Demand runs synchronously on the
+  decode thread after actual top-k and before routed CUDA `MUL_MAT_ID`; release
+  runs after routed output or cancellation. The handle cannot escape the
+  callback and supports `allocate_device_buffer`, synchronous targeted
+  `upload_host_bytes` (temporary pinned staging + one default-stream H2D wait,
+  no hidden global synchronization; explicit bytes in `GpuExpertUploadReport`),
+  `register_expert_buffer`, atomic `bind_expert_group`/`unbind_expert_group`/
+  `unbind_expert_buffer`, `release_expert_buffer[_with_completion]`,
+  resource/state observations, and `fallback_observation`.
+- `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`. Native CUDA execution
+  still consumes external pointers directly (`copied_bytes = 0`, per-resource
+  `consume_count > 0`) while the upload report accounts for explicit host
+  staging/transfer bytes separately. Demand errors/panics and release
+  errors/panics roll back/retire window resources; stale resource/binding
+  generations, invalid upload bounds and non-sole-context mutations reject.
+- `EXPERT_FALLBACK_CONTRACT_VERSION = 1`: `Context::expert_fallback_observation`,
+  `StreamingExecution::fallback_observation` and
+  `GpuExpertDemandExecution::fallback_observation` return
+  `ExpertFallbackObservation`/`ExpertFallbackTensorObservation` with per-tensor
+  actual model-storage `fallback_consumptions`/`fallback_bytes` and current
+  `bound_experts`/`total_experts`, plus model totals and `tracked_tensors`.
+  Native patch `0013-expert-fallback-coverage-counters.patch` increments
+  fallback counters only on actual CPU/CUDA `MUL_MAT_ID` model-storage fallback
+  branches; externally bound slots increment only their resource
+  `consume_count`. Tracking tables are created for all routed tensors when the
+  first expert stream resource registers and persist for model lifetime; CUDA
+  tracked tensors use the synchronized `MUL_MAT_ID` loop so fallback is
+  actually counted. Native series is now **13 patches / 29 changed files** over
+  the same `v0.5.0` pin.
+- The new contract is documented in
+  [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md) with
+  RTX 3050 F32 `tiny-qwen2moe` evidence in
+  `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/`. RAMforge pin
+  `52dd15a` is unchanged and adoption is a separate RAMforge decision.
+
 ## 1. Ownership split
 
 - **RAMforge owns:** memory budgets, which experts/layers/tensors to stream,
@@ -103,14 +147,15 @@ R11.8/R11.9 contracts are unchanged. Follow
   registration/binding/generation enforcement, callback-scoped expert
   authorization, native busy/quiescence enforcement, direct native CPU
   consumption and unified resource/state observations.
-- **Pinned llama.cpp/ggml (patched series through patch 0011):** performs CPU
+- **Pinned llama.cpp/ggml (patched series through patch 0013):** performs CPU
   `MUL_MAT` over external dense host pointers, CPU `MUL_MAT_ID` over bound
   routed-expert slots, R11.7 direct paged attention over external host K/V
-  blocks, R12.3 external CUDA expert `MUL_MAT_ID`, and R12.4 CUDA store/
-  attention over external device K/V blocks; patches 0008/0010/0011 extend
+  blocks, R12.3 external CUDA expert `MUL_MAT_ID`, R12.4 CUDA store/attention
+  over external device K/V blocks, and patch 0013 actual model-storage
+  fallback counting in CPU/CUDA `MUL_MAT_ID`; patches 0008/0010/0011 extend
   eligibility/placement/CUDA paths as documented. No hidden weight copy,
   contiguous KV allocation or K/V payload staging copy occurs on these
-  validated paths.
+  validated paths; the callback upload helper is explicit separate H2D staging.
 - **Dependency direction is fixed:** `RAMforge → forge-core → forge-sys →
   native`. RAMforge must not call `forge-sys` or llama.cpp/ggml FFI directly.
 
@@ -127,10 +172,13 @@ R11.8/R11.9 contracts are unchanged. Follow
   (`GpuDenseStreaming`), R12.3 adds `GpuExpertStreaming` /
   `CUDA_EXPERT_STREAMING_CONTRACT_VERSION = 1` for external CUDA experts, and
   R12.4 adds `GpuPagedKv` / `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1` for
-  external CUDA paged KV/attention (see the handoff doc). There is still no
-  asynchronous dense/expert/paged-KV completion/fence/cancellation API, no
-  quantized KV/MLA paged device tier and no silent CPU fallback that claims
-  CUDA execution.
+  external CUDA paged KV/attention (see the handoff doc). The 2026-12-19
+  campaign adds `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1` and
+  `EXPERT_FALLBACK_CONTRACT_VERSION = 1` for
+  callback-scoped CUDA demand upload/binding and native model-storage fallback
+  observations. There is still no asynchronous dense/expert/paged-KV
+  cancellation/overlap API, no quantized KV/MLA paged device tier and no
+  silent CPU fallback that claims CUDA execution.
 - Dense external resources are limited to CPU, host-buffer-backed, contiguous,
   unrepacked (`without_cpu_weight_repacking()`) rank-2 model matrices named
   `blk.N.*.weight` or `output.weight`; `token_embd.weight`/1-D tensors and
@@ -203,14 +251,17 @@ R11.8/R11.9 contracts are unchanged. Follow
    bound resource was consumed. **Per-slot fallback:** a selected routed expert
    whose `(tensor, expert)` slot is not externally bound at consumption time is
    read from model-owned storage, even if other slots for the same layer/tensor
-   are externally bound. This is per-expert/tensor fallback, not an error; there
-   is no fallback counter in contract version 1. Callback errors/panics abort
-   decode cleanly and roll back window resources, but a handler that simply
-   omits a selected expert/tensor binding allows model-storage execution for
-   that slot. For full external coverage, the handler must verify/bind every
-   selected `(routed tensor, unique_expert)` pair for the layer (e.g. via its
-   own tracking or `execution.resources(Some(Expert))`) before returning from
-   `on_expert_demand`.
+   are externally bound. This is per-expert/tensor fallback, not an error.
+   `execution.fallback_observation()` / `Context::expert_fallback_observation()`
+   (patch 0013, `EXPERT_FALLBACK_CONTRACT_VERSION = 1`) reports actual
+   per-tensor model-storage `fallback_consumptions`/`fallback_bytes` and current
+   bound/total experts, in addition to per-resource `consume_count`. Callback
+   errors/panics abort decode cleanly and roll back window resources, but a
+   handler that simply omits a selected expert/tensor binding allows
+   model-storage execution for that slot. For full external coverage, the
+   handler must verify/bind every selected `(routed tensor, unique_expert)` pair
+   for the layer (e.g. via its own tracking or `execution.resources()`) before
+   returning from `on_expert_demand`, and can verify zero fallback delta.
 4. In `on_expert_release(execution, request)` (outcome `Completed` or
    `Cancelled`) inspect `execution.resources(Some(StreamingResourceKind::Expert))`
    for consume counts, then explicitly unbind/unregister the window's
@@ -225,6 +276,27 @@ R11.8/R11.9 contracts are unchanged. Follow
    while another context is in flight returns `Busy` without changing state.
    Between steps, expert resources may also be registered/bound/unbound only
    when the model is quiescent.
+
+### 3.2b Callback-scoped CUDA expert demand flow (2026-12-19)
+
+1. Open a CUDA-offloaded model context and call
+   `Context::gpu_expert_streaming_open(&runtime, device)`, then install
+   `Context::set_gpu_expert_demand_handler(Box::new(handler))`.
+2. In `GpuExpertDemandHandler::on_expert_demand(execution, request)`, use the
+   actual `request.unique_experts`/`layer` to decide placement policy, then
+   allocate/upload/register selected routed slices via
+   `execution.allocate_device_buffer`, `execution.upload_host_bytes`,
+   `execution.register_expert_buffer` and `execution.bind_expert_group` for
+   each routed tensor. Return a fresh nonzero window id.
+3. Decode normally. Native CUDA `MUL_MAT_ID` consumes callback-bound external
+   pointers directly (`consume_count > 0`, `copied_bytes = 0`). In
+   `on_expert_release`, or after decode, query `execution.resources`,
+   `execution.fallback_observation()` / `Context::expert_fallback_observation()`
+   for external consumption and model-storage fallback coverage, then unbind/
+   release explicitly or let automatic window cleanup retire resources. Stale
+   generations, errors/panics, non-sole-context mutations and invalid uploads
+   return typed errors without leaking bindings/bytes. See
+   [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
 
 ### 3.3 Unified paged-KV and combined execution
 
@@ -336,10 +408,12 @@ Machine-readable evidence:
   (all-three deterministic Qwen2MoE, observations/lifecycle/replacement) and
   `docs/evidence/R11_9_CPU_COMPLETION/real_deepseek_coder_v2_lite_dense_experts.json`.
 
-Honest limitations: CPU only; no GPU/CUDA/device tier; no async completion/
+Honest limitations (R11.8/R11.9 CPU contract): CPU only; no async completion/
 overlap/prefetch/eviction policy in forgeCORE; real all-three single-model
 validation remains unavailable because no local standard-attention MoE model
 exists and DeepSeek-Coder-V2-Lite uses MLA rejected by current paged-KV scope;
 exact supported tensor/model scopes, deterministic all-three evidence and MLA
 work required are in [`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md) and
-[`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md).
+[`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md). The separate callback-scoped
+CUDA contract (section 0f) has its own scope, evidence and non-claims in
+[`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).

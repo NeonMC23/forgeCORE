@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-18 (capability baseline through R15/R15.1 native operation safety; public R13/R14 baseline preserved; R15/R15.1 documentation reconciled 2026-12-19)<br>
+**As of:** 2026-12-19 (R15/R15.1 baseline plus additive callback-scoped CUDA expert demand and native fallback accounting; public R13/R14 baseline and RAMforge pin `52dd15a` preserved)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -88,6 +88,40 @@ this repository-specific document.
   recovery observability, distinct from the future R16 multi-tier resource
   workstreams and R17 coordination/advanced-readiness workstreams; publication
   of any roadmap update remains a separate owner decision.
+
+## Callback-scoped CUDA expert demand and fallback counters (2026-12-19)
+
+- **Contract/API:** additive `GpuExpertDemandHandler`,
+  `GpuExpertDemandExecution`, `GpuExpertUploadReport`,
+  `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
+  `Context::{set_gpu_expert_demand_handler, clear_gpu_expert_demand_handler,
+  expert_fallback_observation}`; `EXPERT_FALLBACK_CONTRACT_VERSION = 1`,
+  `ExpertFallbackObservation`, `ExpertFallbackTensorObservation`,
+  `StreamingExecution::fallback_observation` and
+  `GpuExpertDemandExecution::fallback_observation`. Existing R11.8/R12.3/R13/
+  R14/R15 contract versions and C layouts are unchanged.
+- **Native series:** additive patch
+  `0013-expert-fallback-coverage-counters.patch`; ordered series is now **13
+  patches / 29 changed files** on unchanged upstream pin `v0.5.0`
+  `7fe450e19305b828c199d602c23a8337aaa1f03b`. `hash-check`, `verify-applied`
+  and `verify-series` pass.
+- **Validated scope:** RTX 3050 F32 `tiny-qwen2moe` callback upload/bind/
+  consume/parity (`diff GPU 0`, CPU `0.000015847385`), corruption sensitivity
+  (`0.04974506`), stale binding/resource generation and upload-bound rejection,
+  replacement probe zero external consumption, explicit release-with-completion,
+  demand/release error and panic rollback, sole-context `Busy` rejection, zero
+  native/runtime residue, and exact partial/no-bind fallback counters (13 ->
+  25; external consumption unchanged at 2). CPU `streaming_execution` 12/12
+  with full-binding fallback 0 and partial-binding fallback >0. Full workspace
+  validation is recorded under
+  `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/` and in
+  `docs/VERIFICATION.md`; See
+  [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
+- **Non-claims:** F16/BF16/quantized callback CUDA parity, async overlap/
+  in-flight decode cancellation, multi-context callback mutation and
+  arbitrary-model coverage are not validated/claimed. RAMforge pin
+  `52dd15a949915c27042aa3f603487ee4bf8dffba` is unchanged; no RAMforge edit or
+  adoption is claimed; manual validation `NOT TESTED`.
 
 ## R15 native operation safety and R15.1 corrections (2026-12-18)
 

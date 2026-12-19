@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1 on 2026-12-18; R15/R15.1 documentation reconciled 2026-12-19).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addendum adds callback-scoped CUDA expert demand and native fallback observations).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -94,7 +94,8 @@ lockstep.
   streaming_unbind_resource, streaming_unregister_resource,
   streaming_resources, streaming_state, streaming_resource_bytes,
   set_streaming_expert_demand_handler,
-  clear_streaming_expert_demand_handler}`. CPU-only callback-scoped dynamic
+  clear_streaming_expert_demand_handler, expert_fallback_observation}` and
+  `StreamingExecution::fallback_observation`. CPU-only callback-scoped dynamic
   routed-expert binding, unrepacked host dense-matrix binding consumed directly
   by native `MUL_MAT`, and unified observations over expert/dense/paged-KV
   resources. Native CPU direct consumption has `copied_bytes = 0`; legacy
@@ -255,6 +256,32 @@ lockstep.
   binding is not provided by R12.3. See
   [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+- **Callback-scoped CUDA expert demand and native fallback (additive, advanced, 2026-12-19):**
+  `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
+  `GpuExpertDemandHandler`, `GpuExpertDemandExecution<'_>`,
+  `GpuExpertUploadReport`, `Context::{set_gpu_expert_demand_handler,
+  clear_gpu_expert_demand_handler}`, plus fallback exports
+  `ExpertFallbackObservation`, `ExpertFallbackTensorObservation`,
+  `EXPERT_FALLBACK_CONTRACT_VERSION = 1`, `Context::expert_fallback_observation`,
+  `StreamingExecution::fallback_observation` and
+  `GpuExpertDemandExecution::fallback_observation`.
+  The callback handle provides `device`, `allocate_device_buffer`,
+  `upload_host_bytes` (synchronous targeted pinned-staging H2D wait, explicit
+  `GpuExpertUploadReport` accounting, no hidden global sync),
+  `register_expert_buffer`, `bind_expert_group`, `unbind_expert_group`,
+  `unbind_expert_buffer`, `release_expert_buffer[_with_completion]`,
+  `resource_observation`, `resources`, `state`, `bound_expert_ids` and
+  `fallback_observation`. Demand/release run synchronously on the decode thread
+  at the native expert observer boundary; resources created in a window are
+  automatically rolled back/retired on error, panic, cancellation or release.
+  Mutations require the sole active/in-flight context; stale resource/binding
+  generations and invalid uploads/devices reject; the handle cannot escape the
+  callback lifetime. Native patch 0013 adds real model-storage fallback/coverage
+  counters for routed experts (CPU/CUDA `MUL_MAT_ID` fallback branches only) and
+  all routed tensors are tracked once the first expert stream resource is
+  registered. Hardware validation is limited to F32 `tiny-qwen2moe` on the RTX
+  3050; F16/BF16/quantized callback parity and async overlap/cancellation are
+  not claimed. See [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
 - **CUDA paged KV and native attention (R12.4 / advanced):** root
   `GpuPagedKv`, `GpuPagedKvLayout`, `GpuPagedKvLayoutDerived`,
   `GpuPagedKvBlockDescriptor`, `GpuPagedKvBlockObservation`,
@@ -482,7 +509,13 @@ NIGHT-DYNAMIC-EXPERT-2026-12-19 audit adds two `streaming_execution` cases
 (12 total) for per-slot model-storage fallback on partial expert binding and
 callback-scoped binding replacement, plus the fourth R12.3 CUDA test covering
 native consumption-counter synchronization before model-level release; no
-public contract version or C ABI changed. R12.4 adds
+public contract version or C ABI changed. The 2026-12-19
+NIGHT-CUDA-DEMAND-STREAMING campaign adds
+`crates/forge-core/tests/cuda_expert_demand_streaming_real.rs` (3 opt-in RTX
+3050 tests for callback upload/bind/consume/parity/corruption/replacement/
+completion cleanup, failure/panic/release/sole-context rollback, and exact
+partial/no-bind fallback counters) and updates `streaming_execution` fallback
+assertions; native manifest/patch series is now 13 patches / 29 files. R12.4 adds
 CPU-safe `gpu_paged_kv_cpu_contract` tests (layout validation and CPU/unpaged
 refusal) and opt-in real CUDA paged-KV tests (`cuda_paged_kv_real`, 5 tests)
 for `GpuPagedKv`, `GpuPagedKvLayout`, `Context::gpu_paged_kv_*` and the shared

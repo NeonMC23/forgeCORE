@@ -1,0 +1,17 @@
+make: Entering directory '<native-pin-checkout>/build-cuda'
+[  0%] Built target cpp-httplib
+[  3%] Built target vendor-hash
+[  3%] Built target llama-common-base
+[  7%] Built target ggml-base
+[  7%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/repack.cpp.o
+[  7%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/iqp.cpp.o
+[ 59%] Built target ggml-cuda
+[ 59%] Linking CXX shared library ../../bin/libggml-cpu.so
+[ 65%] Built target ggml-cpu
+[ 65%] Linking CXX shared library ../../bin/libggml.so
+[ 66%] Built target ggml
+[ 66%] Linking CXX shared library ../bin/libllama.so
+[ 81%] Built target llama
+[ 81%] Linking CXX shared library ../bin/libllama-common.so
+[100%] Built target llama-common
+make: Leaving directory '<native-pin-checkout>/build-cuda'

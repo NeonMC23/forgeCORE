@@ -1,6 +1,6 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13, 2026-12-18). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13 plus 2026-12-19 expert fallback/coverage patch 0013). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -21,7 +21,10 @@ R12.1.1 toolkit enablement and native GPU proof are in
 patch 0011 (CUDA native paged KV/attention), see
 [`R12_4_CUDA_PAGED_KV_ATTENTION.md`](R12_4_CUDA_PAGED_KV_ATTENTION.md); R13 adds
 patch 0012 (CUDA async event interop), see
-[`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md) and
+[`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md); the
+2026-12-19 NIGHT-CUDA-DEMAND-STREAMING campaign adds patch 0013 (native
+routed-expert model-storage fallback/coverage counters), see
+[`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md) and
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
 
 ## 1. Pin and source-of-truth layout
@@ -30,7 +33,7 @@ patch 0012 (CUDA async event interop), see
 - Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0012-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0013-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -57,6 +60,7 @@ with ordered subsystem patches:
 | 10 | `0010-cuda-external-expert-streaming.patch` | R12.3 external CUDA expert streaming: non-owning expert-pointer-table wrapper (`ggml_backend_cuda_buffer_from_expert_ptrs`, `ggml_backend_cuda_buffer_get_expert_ptr`), `MUL_MAT_ID` external pointer consumption/counters and graph/fusion bypass, llama-model external-device placement validation/reporting |
 | 11 | `0011-cuda-native-paged-kv-attention.patch` | R12.4 CUDA paged KV and native attention: optional CUDA custom-op callback (`ggml_custom_4d_cuda`), paged-KV descriptor/exported procs (`ggml_cuda_paged_kv_store/attn`, `ggml_backend_cuda_paged_kv_store/attn`), metadata-only direct external-page store/attention kernels, `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE`, llama `paged_cuda` cache mode/graph emission/`EXTERNAL_DEVICE` placement |
 | 12 | `0012-cuda-async-event-interop.patch` | R13 CUDA asynchronous execution foundation: backend event record/wait procs (`ggml_backend_cuda_record_event`, `ggml_backend_cuda_stream_wait_event`) exposed through the CUDA registry proc table and `llama_context_cuda_record_event`/`llama_context_cuda_stream_wait_event` C API for single-CUDA-backend contexts; explicit R12.0↔ggml ordering and targeted completion fences without global synchronization |
+| 13 | `0013-expert-fallback-coverage-counters.patch` | Native routed-expert model-storage fallback/coverage accounting: per-slot fallback counters on tracked expert slot tables (incremented only on actual CPU/CUDA `MUL_MAT_ID` fallback branches), eager tables for all routed tensors at first expert stream registration, synchronized CUDA path for tracked tables, and additive `llama_context_expert_fallback_state`/`_tensor_count`/`_tensor_info` C API |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -201,6 +205,23 @@ invalid/no-CUDA/multi-CUDA/backend errors). The series is now **12 patches /
 29 changed files**; the artifact verification script requires both new
 symbols. Rebase guidance is in
 [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md) section 8.
+
+### Callback-scoped expert demand and fallback counters (patch 0013, 2026-12-19)
+
+NIGHT-CUDA-DEMAND-STREAMING-2026-12-19 adds patch
+`0013-expert-fallback-coverage-counters.patch` on the same 29 changed files
+(no new upstream files, no pin change). It initializes expert slot tables
+with per-slot fallback counters, increments them in CPU `ggml-cpu.c`/repack/IQP
+and CUDA `MUL_MAT_ID` only on the actual model-storage fallback branch (never
+for externally bound slots), creates tracking tables for all routed tensors on
+the first expert stream registration, forces the synchronized CUDA
+`MUL_MAT_ID` path for tracked tensors so fallback is counted, and adds
+`llama_context_expert_fallback_state`, `..._tensor_count` and
+`..._tensor_info`. The series is now **13 patches / 29 changed files**.
+Manifest replay (`verify-series`) reproduces all 29 applied hashes. Rust API
+(`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
+`EXPERT_FALLBACK_CONTRACT_VERSION = 1`) and RTX 3050 evidence are in
+[`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
 
 ### R12.3 external CUDA expert streaming (patch 0010)
 

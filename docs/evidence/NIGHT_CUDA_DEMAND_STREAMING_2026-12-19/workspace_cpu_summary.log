@@ -1,0 +1,124 @@
+# Command: FORGE_LLAMA_DIR=<native-pin-checkout> FORGE_LLAMA_BUILD_DIR=build cargo test --workspace --locked
+
+Running unittests src/lib.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+  test result: ok. 175 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.11s
+Running tests/context_batch.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/2452c45a71e9dc1d/out/context_batch-2452c45a71e9dc1d)
+  test result: ok. 30 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/cpu_decode.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/3ecb40165604b64a/out/cpu_decode-3ecb40165604b64a)
+  test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/cpu_exec_proof.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/8f167a3abc779dd8/out/cpu_exec_proof-8f167a3abc779dd8)
+  test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_async_cpu_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/33b0610e70f9cba1/out/cuda_async_cpu_contract-33b0610e70f9cba1)
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+Running tests/cuda_async_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/630e8c6a8ad65d2d/out/cuda_async_real-630e8c6a8ad65d2d)
+  test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_deferred_release_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/c2e5ffe73e7d55d0/out/cuda_deferred_release_real-c2e5ffe73e7d55d0)
+  test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_dense_streaming_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/50821d1610b7f0ec/out/cuda_dense_streaming_real-50821d1610b7f0ec)
+  test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_expert_demand_streaming_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/409fe58be0430030/out/cuda_expert_demand_streaming_real-409fe58be0430030)
+  test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_expert_streaming_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/ea31659b323b6e37/out/cuda_expert_streaming_real-ea31659b323b6e37)
+  test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_paged_kv_ownership_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/f8d041ddb2a4ca05/out/cuda_paged_kv_ownership_real-f8d041ddb2a4ca05)
+  test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/cuda_paged_kv_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/8ce2ef223d69a685/out/cuda_paged_kv_real-8ce2ef223d69a685)
+  test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/expert_boundary.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/84d93a0e1fe49310/out/expert_boundary-84d93a0e1fe49310)
+  test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/expert_boundary_cancel.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/34d2d32ca8e74feb/out/expert_boundary_cancel-34d2d32ca8e74feb)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/expert_boundary_ffi_safety.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/741a5e86ca0b5081/out/expert_boundary_ffi_safety-741a5e86ca0b5081)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/expert_routing.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/314130f23f4dc7d5/out/expert_routing-314130f23f4dc7d5)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/ggml_smoke.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/d3a0d0780ec65f49/out/ggml_smoke-d3a0d0780ec65f49)
+  test result: ok. 8 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/gguf_fixture.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/7c2eb2d67450bf59/out/gguf_fixture-7c2eb2d67450bf59)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/gguf_structural_fixtures.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/4b19a648cdcf19d3/out/gguf_structural_fixtures-4b19a648cdcf19d3)
+  test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/gptneox_execution.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/20a04623e7065a67/out/gptneox_execution-20a04623e7065a67)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/gpu_backend_cuda_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/b8663d956ceaef91/out/gpu_backend_cuda_real-b8663d956ceaef91)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/gpu_backend_integration.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/0e5d3cf49b7172f8/out/gpu_backend_integration-0e5d3cf49b7172f8)
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/gpu_foundation.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/60772d2304a9f2f1/out/gpu_foundation-60772d2304a9f2f1)
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/gpu_foundation_cuda.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/3ed357e1e716be9a/out/gpu_foundation_cuda-3ed357e1e716be9a)
+  test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/gpu_paged_kv_cpu_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/65b8181e4867a8ac/out/gpu_paged_kv_cpu_contract-65b8181e4867a8ac)
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/graph_trace.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/21b2e2c267bcbc3b/out/graph_trace-21b2e2c267bcbc3b)
+  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/kv_state.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/f6d129d57f6768ee/out/kv_state-f6d129d57f6768ee)
+  test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/mapping_prefetch.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/2bc0d5797b87160d/out/mapping_prefetch-2bc0d5797b87160d)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/mapping_ranges.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/7be92a13e2633e2f/out/mapping_ranges-7be92a13e2633e2f)
+  test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/mapping_release.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/3cc7a2161da2a93a/out/mapping_release-3cc7a2161da2a93a)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/native_streaming_cpu_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/5a6213f3a942d4f3/out/native_streaming_cpu_contract-5a6213f3a942d4f3)
+  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/node_dispatch.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/9596a6ab3db831af/out/node_dispatch-9596a6ab3db831af)
+  test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/node_dispatch_overhead.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/55bb6bb4fb8e1bce/out/node_dispatch_overhead-55bb6bb4fb8e1bce)
+  test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/offload.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/60c540400703814a/out/offload-60c540400703814a)
+  test result: ok. 21 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/ownership_and_error_boundaries.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/8ba0769531ad7719/out/ownership_and_error_boundaries-8ba0769531ad7719)
+  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/paged_kv.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/d08bf304b1f50442/out/paged_kv-d08bf304b1f50442)
+  test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/paged_kv_execution.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/e3544c0649d1d24b/out/paged_kv_execution-e3544c0649d1d24b)
+  test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/paged_kv_native_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/1dadcca262124e59/out/paged_kv_native_real-1dadcca262124e59)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/paged_kv_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/acdad5e0e9c4f067/out/paged_kv_real-acdad5e0e9c4f067)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/public_api_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/43f7f7c22f37620b/out/public_api_contract-43f7f7c22f37620b)
+  test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/quant_backend_graph.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/0e18e9848ca84a5b/out/quant_backend_graph-0e18e9848ca84a5b)
+  test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/quant_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/f5941ddf0c838fda/out/quant_contract-f5941ddf0c838fda)
+  test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/r11_9_cpu_completion.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/d3b096498c9b227f/out/r11_9_cpu_completion-d3b096498c9b227f)
+  test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/r11_9_native_cancel.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/cb7fc73e1d94e0a5/out/r11_9_native_cancel-cb7fc73e1d94e0a5)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/residency_contract.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/9bf184a780296165/out/residency_contract-9bf184a780296165)
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/runtime_param.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/f085b6581d68a5c1/out/runtime_param-f085b6581d68a5c1)
+  test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/sampler.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/aa0797142142a0a3/out/sampler-aa0797142142a0a3)
+  test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/staged_inference.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/19674d13297c2167/out/staged_inference-19674d13297c2167)
+  test result: ok. 0 passed; 0 failed; 10 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/staging_prototype.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/90f5ad9a8d9bee09/out/staging_prototype-90f5ad9a8d9bee09)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/streaming_execution.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/4e65e807ea0e0e00/out/streaming_execution-4e65e807ea0e0e00)
+  test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+Running tests/streaming_expert_native_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/4eb194c068f3f09b/out/streaming_expert_native_real-4eb194c068f3f09b)
+  test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/streaming_native_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/4eef16e40c5f943e/out/streaming_native_real-4eef16e40c5f943e)
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/tensor_basics.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/896f8fc4020e04aa/out/tensor_basics-896f8fc4020e04aa)
+  test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/tensor_shapes.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/be77d2d8ac789db9/out/tensor_shapes-be77d2d8ac789db9)
+  test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/tokenizer.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/58df74371f7e349f/out/tokenizer-58df74371f7e349f)
+  test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running unittests src/lib.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-staging/f66d4544e39b6b74/out/forge_staging-f66d4544e39b6b74)
+  test result: ok. 2 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running unittests src/lib.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-sys/eb365711c95d55b6/out/forge_sys-eb365711c95d55b6)
+  test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Doc-tests forge_core
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Doc-tests forge_staging
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Doc-tests forge_sys
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+TOP_LEVEL_SUMMARY: 60 top-level test-binary/doc-test summaries, 533 passed, 0 failed, 72 ignored (child-process result lines excluded)

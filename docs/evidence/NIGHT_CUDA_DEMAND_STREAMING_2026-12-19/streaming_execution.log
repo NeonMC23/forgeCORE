@@ -1,0 +1,20 @@
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running tests/streaming_execution.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/4e65e807ea0e0e00/out/streaming_execution-4e65e807ea0e0e00)
+
+running 12 tests
+test streaming_host_buffer_alignment_clone_and_validation ... ok
+test streaming_dense_validation_rejects_bad_names_layouts_and_kinds ... ok
+test dense_external_buffer_is_consumed_by_native_mul_mat_and_safely_replaced ... ok
+test combined_external_paged_kv_and_dense_weight_execution_observes_both_resources ... ok
+test streaming_dense_binding_survives_context_drop_with_model_owned_buffer ... ok
+test streaming_weight_lifecycle_generation_and_busy_guards ... ok
+test dynamic_expert_partial_tensor_binding_falls_back_per_slot ... ok
+test streaming_release_auto_cleanup_retires_unhandled_resources ... ok
+test combined_expert_and_dense_streaming_on_moe_fixture ... ok
+test dynamic_callback_scoped_replacement_consumes_latest_binding_and_cleans_old ... ok
+test streaming_demand_failure_after_binding_and_panic_roll_back ... ok
+test dynamic_expert_streaming_binds_and_natively_consumes_external_buffers ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

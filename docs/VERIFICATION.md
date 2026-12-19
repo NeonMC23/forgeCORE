@@ -890,3 +890,84 @@ mutable expert resources unsupported; callback-scoped CUDA demand-time
 execution not implemented; no model was downloaded; manual validation remains
 `NOT TESTED`. Evidence and sanitized logs:
 `docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/`.
+
+
+## NIGHT-CUDA-DEMAND-STREAMING-2026-12-19 callback CUDA demand and fallback verification
+
+Scope: additive callback-scoped CUDA external-expert demand execution during
+active decode (synchronous targeted H2D upload, callback-window bind/replace/
+unbind/release-completion, rollback/cleanup, sole-context enforcement) and
+native model-storage fallback/coverage counters. Native patch
+`0013-expert-fallback-coverage-counters.patch` extends the ordered series to
+**13 patches / 29 changed files** on unchanged upstream pin `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b`; public contract versions
+`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1` and
+`EXPERT_FALLBACK_CONTRACT_VERSION = 1`. RAMforge pin remains
+`52dd15a949915c27042aa3f603487ee4bf8dffba` (unchanged).
+
+Environment: Rust/Cargo `1.100.1`; CPU `FORGE_LLAMA_BUILD_DIR=build`, CUDA
+`build-cuda`; RTX 3050 Laptop GPU driver `620.85.02` (nvidia-smi 4096 MiB
+total / CUDA init logs 3790 MiB visible); committed F32 `tiny-qwen2moe`
+fixture; no model downloads; no hardware fault injection/reset; manual
+validation `NOT TESTED`.
+
+```sh
+python3 scripts/native_patches.py hash-check
+python3 scripts/native_patches.py verify-applied "$FORGE_LLAMA_DIR/src"
+python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
+sh scripts/check-docs.sh
+sh scripts/check-fixtures.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test -p forge-core --test streaming_execution --locked
+cargo test -p forge-core --test public_api_contract --locked
+cargo test -p forge-core --test cuda_expert_demand_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_expert_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_async_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_deferred_release_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_paged_kv_ownership_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_dense_streaming_real --locked -- --ignored --nocapture --test-threads=1
+```
+
+Results:
+
+- Native manifest: **13 patches verified**, clean replay reproduces 29 changed
+  files; CPU and CUDA native builds succeeded.
+- Docs/fixtures/formatting/strict Clippy: 365 relative links in 65 files 0
+  missing; 28 structural + 5 model fixtures OK; rustfmt and strict Clippy exit 0.
+- CPU workspace: **533 passed, 0 failed, 72 ignored** across 60 top-level
+  test-binary/doc-test summaries (child-process result lines excluded).
+- Focused CPU: `streaming_execution` **12/12** (adds full-binding fallback=0
+  and partial-binding positive fallback/bytes assertions);
+  `public_api_contract` **6/6** (new public types/constants).
+- RTX 3050 `cuda_expert_demand_streaming_real` **3/3**:
+  - upload/bind/consume/parity/corruption/replacement/release-completion:
+    4 callback windows, 28 resources incl. 1 replaced probe, 27 external
+    consumptions, GPU parity `0`, CPU parity `0.000015847385`, next GPU `0` /
+    CPU `0.000020736828`, corruption diff `0.04974506`, stale binding/resource
+    generation and invalid upload rejection, explicit completion destruction,
+    zero native/runtime residue, full-binding fallback `0`;
+  - failure/panic/release-error/sole-context rollback: all roll back to zero
+    and retry matches baseline; second active context returns `Busy`;
+  - partial/no-bind fallback: first_fallback `13` / first_bytes `6656` with
+    external consumptions `2`; following no-bind decode keeps external
+    consumptions `2` while cumulative fallback rises to `25`; exact per-tensor
+    counts/bytes and release-callback snapshots verified.
+- RTX 3050 regressions: `cuda_expert_streaming_real` **4/4** (R12.3 baseline
+  remains 15 consumed resources / 15 consumptions, GPU parity `0`, CPU parity
+  `0.000015847385`, corruption `0.04974506`), `cuda_async_real` **3/3**,
+  `cuda_deferred_release_real` **2/2**, `cuda_paged_kv_ownership_real` **3/3**,
+  `gpu_backend_cuda_real` **1/1**, `gpu_foundation_cuda` **7/7**,
+  `cuda_dense_streaming_real` **2/2**.
+
+Limitations: hardware proof is F32 `tiny-qwen2moe` only; F16/BF16/quantized
+callback CUDA parity, real-model callback validation, async overlap/in-flight
+cancellation and multi-context callback mutation are not claimed; fallback
+counters cover routed expert tensors only and are cumulative model-lifetime
+counters; no hardware fault injection/reset; no RAMforge edits/pin change;
+manual validation `NOT TESTED`. Evidence logs and per-file results:
+`docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/` and
+[`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).

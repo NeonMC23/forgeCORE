@@ -395,12 +395,18 @@ Existing R11.4 behavior and tests are unchanged.
   bound. A handler that requires complete external coverage must verify/bind
   all selected `(tensor_name, unique_expert)` pairs for the layer before
   returning from `on_expert_demand`. Partial binding can be used intentionally
-  for hybrid external/model-storage placement. Contract version 1 has no
-  separate model-storage fallback counter; callback failures/panics abort and
-  roll back window resources, while omitted bindings simply fall back per
+  for hybrid external/model-storage placement. Callback failures/panics abort
+  and roll back window resources, while omitted bindings simply fall back per
   slot. Model-level CUDA expert groups behave analogously; standalone
   `GpuExpertStreaming::mul_mat_id_selected*` rejects unbound selected experts
-  before native execution.
+  before native execution. The additive 2026-12-19 fallback contract
+  (`EXPERT_FALLBACK_CONTRACT_VERSION = 1`, native patch 0013) exposes actual
+  per-tensor model-storage `fallback_consumptions`/`fallback_bytes` via
+  `Context::expert_fallback_observation()` and
+  `StreamingExecution::fallback_observation()`/`GpuExpertDemandExecution::fallback_observation()`;
+  counters increment only on actual CPU/CUDA `MUL_MAT_ID` fallback branches and
+  never for externally bound consumption. See
+  [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
 
 ## 5. Validation evidence
 

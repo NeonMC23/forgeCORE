@@ -5,6 +5,49 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — NIGHT-CUDA-DEMAND-STREAMING callback CUDA demand and fallback counters (2026-12-19)
+
+### Added
+
+- Additive callback-scoped CUDA expert demand contract:
+  `GpuExpertDemandHandler`, `GpuExpertDemandExecution`, `GpuExpertUploadReport`,
+  `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
+  `Context::{set_gpu_expert_demand_handler, clear_gpu_expert_demand_handler}`.
+  Synchronous decode-thread callback after actual top-k / before routed CUDA
+  `MUL_MAT_ID`, synchronous targeted pinned-staging H2D upload, callback-scoped
+  register/bind/replace/unbind/release-with-completion, stale-generation and
+  upload validation, automatic rollback/cleanup on error/panic/cancellation and
+  sole active/in-flight context enforcement.
+- Additive native model-storage fallback/coverage observation:
+  `EXPERT_FALLBACK_CONTRACT_VERSION = 1`, `ExpertFallbackObservation`,
+  `ExpertFallbackTensorObservation`, `Context::expert_fallback_observation`,
+  `StreamingExecution::fallback_observation`,
+  `GpuExpertDemandExecution::fallback_observation`. Native patch
+  `0013-expert-fallback-coverage-counters.patch` increments fallback counters
+  only on actual CPU/CUDA `MUL_MAT_ID` model-storage fallback branches (never
+  for externally bound slots); series is now 13 patches / 29 changed files on
+  unchanged `v0.5.0` pin.
+- RTX 3050 F32 `tiny-qwen2moe` tests
+  `cuda_expert_demand_streaming_real` (3/3: upload/bind/consume/parity/
+  corruption/replacement/release completion; failure/panic/release/
+  sole-context rollback; exact partial/no-bind fallback counters) plus CPU
+  `streaming_execution` fallback assertions.
+
+### Fixed
+
+- Internal `GpuRuntime::from_inner` views are now non-owning; dropping a
+  temporary internal view (for example during callback-scoped H2D upload) no
+  longer shuts down the shared R12.0 runtime. Only the original public
+  `GpuRuntime` handle shuts down on drop.
+
+### Notes
+
+- RAMforge pin `52dd15a949915c27042aa3f603487ee4bf8dffba` unchanged; no
+  RAMforge/Studio/root edits. F16/BF16/quantized callback parity and async
+  overlap/cancellation remain unclaimed. Manual validation `NOT TESTED`.
+  Evidence: `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/` and
+  `docs/CUDA_EXPERT_DEMAND_STREAMING.md`.
+
 ## Unreleased — NIGHT-DYNAMIC-EXPERT expert streaming clarifications (2026-12-18)
 
 ### Fixed

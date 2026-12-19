@@ -26,7 +26,7 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
-## Current state (updated 2026-12-18; R15/R15.1 docs reconciled 2026-12-19)
+## Current state (updated 2026-12-19; R15/R15.1 baseline plus callback CUDA demand/fallback addendum)
 
 The latest implementation and contract baseline is R15 native operation safety
 with R15.1 corrections at implementation commit
@@ -52,6 +52,23 @@ findings without changing R13/R14 contract versions, C layouts or the native
 `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`. RAMforge remains
 pinned to `52dd15a`; R15/R15.1 adoption or integration is a separate consumer
 decision and is not claimed here.
+
+On top of that R15/R15.1 baseline, the 2026-12-19
+NIGHT-CUDA-DEMAND-STREAMING campaign adds the smallest additive public
+contract for callback-scoped CUDA external-expert demand execution during
+active decode (`GpuExpertDemandHandler`, `GpuExpertDemandExecution`,
+`Context::set_gpu_expert_demand_handler`/`clear_gpu_expert_demand_handler`,
+`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`) with synchronous targeted
+pinned-staging H2D upload, callback-window bind/replace/unbind/
+release-with-completion, rollback/cleanup, and explicit native
+model-storage fallback/coverage counters (`EXPERT_FALLBACK_CONTRACT_VERSION = 1`,
+patch `0013-expert-fallback-coverage-counters.patch`; native series now **13
+patches / 29 changed files** on the unchanged `v0.5.0` pin). RTX 3050 F32
+`tiny-qwen2moe` validation and CPU fallback tests pass; F16/BF16/quantized
+callback parity and async overlap are not claimed and RAMforge remains pinned
+to `52dd15a` (no pin change). See
+[`docs/CUDA_EXPERT_DEMAND_STREAMING.md`](docs/CUDA_EXPERT_DEMAND_STREAMING.md)
+and `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/`.
 
 Committed validation counts below are historical evidence for their stated
 milestones. R15 historical top-level workspace CPU count was **524 passed, 0
@@ -509,10 +526,14 @@ consumption counters into shared observations before native unregister
 RTX 3050); unbound selected expert slots fall back per expert/tensor to
 model-owned storage on R11.8 CPU and model-level R12.3 CUDA (standalone R12.3
 rejects unbound selected experts before native execution). R12.3 does not
-provide callback-scoped CUDA demand-time upload/binding; see
+provide callback-scoped CUDA demand-time upload/binding at R12.3; the
+separate additive 2026-12-19 contract now provides it (and native fallback
+counters) for F32 `tiny-qwen2moe`; see
+[`docs/CUDA_EXPERT_DEMAND_STREAMING.md`](docs/CUDA_EXPERT_DEMAND_STREAMING.md),
 [`docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](docs/NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
-section 8 and evidence under
-`docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/`.
+sections 8–9 and evidence under
+`docs/evidence/NIGHT_DYNAMIC_EXPERT_2026-12-19/` and
+`docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/`.
 
 At R12.3 time CUDA paged KV/attention (R12.4) remained unsupported/not started
 (R12.4 later adds it; see below); quantized external expert hardware execution,
@@ -696,6 +717,9 @@ and invalidation assumptions.
 - [`docs/PAGED_KV.md`](docs/PAGED_KV.md) — R11.7 native external paged-KV
   execution, R11.6 copy/repack bridge, R11.8 unified observations,
   validation/evidence and non-claims.
+- [`docs/CUDA_EXPERT_DEMAND_STREAMING.md`](docs/CUDA_EXPERT_DEMAND_STREAMING.md)
+  — 2026-12-19 callback-scoped CUDA expert demand upload/binding, rollback/
+  completion contract, and native model-storage fallback/coverage counters.
 - [`docs/STREAMING_EXECUTION.md`](docs/STREAMING_EXECUTION.md) — R11.8 unified
   native streaming execution architecture/API, lifecycle/rollback behavior,
   validation evidence and limitations.
@@ -822,6 +846,17 @@ and invalidation assumptions.
   `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`,
   `docs/R15_NATIVE_OPERATION_SAFETY.md` and
   `docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`.
+- Implemented and real-CUDA-validated (2026-12-19):
+  callback-scoped CUDA expert demand streaming with synchronous targeted H2D
+  upload and callback-window bind/replace/rollback/cleanup, plus native
+  CPU/CUDA routed-expert model-storage fallback counters (patch 0013).
+  RTX 3050 F32 `tiny-qwen2moe`: `cuda_expert_demand_streaming_real` **3/3**
+  (4 windows, GPU parity `0`, CPU parity `0.000015847385`, corruption diff
+  `0.04974506`, 27 external consumptions, partial fallback 13 -> 25 with
+  external consumption unchanged at 2), R12.3 `cuda_expert_streaming_real`
+  **4/4**, CPU `streaming_execution` **12/12**. See
+  `docs/CUDA_EXPERT_DEMAND_STREAMING.md` and
+  `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/`.
 - Implemented and native-GPU-validated (R12.1 + R12.1.1):
   `forge_core::gpu::backend` explicit R12.0↔ggml device identity mapping via
   PCI bus id, resource ownership/interoperability contract (no external device

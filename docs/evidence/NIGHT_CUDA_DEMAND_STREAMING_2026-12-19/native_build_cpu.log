@@ -1,0 +1,16 @@
+make: Entering directory '<native-pin-checkout>/build'
+[  2%] Built target llama-common-base
+[  5%] Built target cpp-httplib
+[  7%] Built target vendor-hash
+[ 15%] Built target ggml-base
+[ 17%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/iqp.cpp.o
+[ 17%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/repack.cpp.o
+[ 17%] Linking CXX shared library ../../bin/libggml-cpu.so
+[ 27%] Built target ggml-cpu
+[ 28%] Linking CXX shared library ../../bin/libggml.so
+[ 29%] Built target ggml
+[ 29%] Linking CXX shared library ../bin/libllama.so
+[ 61%] Built target llama
+[ 61%] Linking CXX shared library ../bin/libllama-common.so
+[100%] Built target llama-common
+make: Leaving directory '<native-pin-checkout>/build'
