@@ -26,59 +26,11 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
-## Current state (updated 2026-12-19; R15/R15.1 baseline plus callback CUDA demand/fallback addendum)
+## Current state (updated 2026-12-19; engineering stabilization complete)
 
-The latest implementation and contract baseline is R15 native operation safety
-with R15.1 corrections at implementation commit
-`134c729018f2e2be15995e8268c64e8d8b27c813`, integrated as 11 additive
-implementation commits on public base
-`c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (preserving the R13/R14 code
-baseline `52dd15a949915c27042aa3f603487ee4bf8dffba`). R13 adds explicit
-R12.0↔ggml CUDA event/fence interop, async dense/expert/paged-KV handles,
-targeted completion waits and host-file staging; R14 adds exact deferred-release
-completion, paged-KV D2D copy, sequence fork and transactional COW preparation.
-R15 adds the additive `GPU_SAFETY_CONTRACT_VERSION = 1` failure-containment,
-quarantine, retention and observability contract; R15.1 corrects R15 audit
-findings without changing R13/R14 contract versions, C layouts or the native
-12-patch / 29-file series. Authoritative records:
-[`docs/R13_CUDA_ASYNC_EXECUTION.md`](docs/R13_CUDA_ASYNC_EXECUTION.md),
-[`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
-[`docs/R15_NATIVE_OPERATION_SAFETY.md`](docs/R15_NATIVE_OPERATION_SAFETY.md),
-[`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
-[`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md), and evidence under
-`docs/evidence/R13_CUDA_ASYNC_EXECUTION/`,
-`docs/evidence/R14_PAGED_KV_OWNERSHIP/`,
-`docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
-`docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`. RAMforge remains
-pinned to `52dd15a`; R15/R15.1 adoption or integration is a separate consumer
-decision and is not claimed here.
+The public implementation/contract baseline is R15/R15.1 native operation safety plus the 2026-12-19 callback-scoped CUDA expert demand and fallback contracts at code baseline `55166f98327187c45be245c7b734e90555ab2192` (docs/evidence baseline `6bf5e93b27394ea4f60f768d0d7c76c2fbef04fa`). R13 adds explicit R12.0↔ggml CUDA event/fence interop, async dense/expert/paged-KV handles, targeted completion waits and host-file staging; R14 adds exact deferred-release completion, paged-KV D2D copy, sequence fork and transactional COW preparation; R15/R15.1 add the `GPU_SAFETY_CONTRACT_VERSION = 1` failure-containment, quarantine, retention and observability contract; the callback campaign adds `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1` (`GpuExpertDemandHandler`, `GpuExpertDemandExecution`) and `EXPERT_FALLBACK_CONTRACT_VERSION = 1` with native patch 0013.
 
-On top of that R15/R15.1 baseline, the 2026-12-19
-NIGHT-CUDA-DEMAND-STREAMING campaign adds the smallest additive public
-contract for callback-scoped CUDA external-expert demand execution during
-active decode (`GpuExpertDemandHandler`, `GpuExpertDemandExecution`,
-`Context::set_gpu_expert_demand_handler`/`clear_gpu_expert_demand_handler`,
-`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`) with synchronous targeted
-pinned-staging H2D upload, callback-window bind/replace/unbind/
-release-with-completion, rollback/cleanup, and explicit native
-model-storage fallback/coverage counters (`EXPERT_FALLBACK_CONTRACT_VERSION = 1`,
-patch `0013-expert-fallback-coverage-counters.patch`; native series now **13
-patches / 29 changed files** on the unchanged `v0.5.0` pin). RTX 3050 F32
-`tiny-qwen2moe` validation and CPU fallback tests pass; F16/BF16/quantized
-callback parity and async overlap are not claimed and RAMforge remains pinned
-to `52dd15a` (no pin change). See
-[`docs/CUDA_EXPERT_DEMAND_STREAMING.md`](docs/CUDA_EXPERT_DEMAND_STREAMING.md)
-and `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/`.
-
-Committed validation counts below are historical evidence for their stated
-milestones. R15 historical top-level workspace CPU count was **524 passed, 0
-failed, 67 ignored** (the earlier 527 aggregate included three child-process
-result lines); R15.1 corrective validation recorded workspace CPU **531 passed,
-0 failed, 68 ignored**, strict Clippy/rustfmt and safe RTX 3050 normal-path and
-timestamp regressions. No hardware fault injection, GPU reset/device-loss or
-same-process recovery is claimed; see
-[`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md)
-and [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+`ENGINEERING-STABILIZATION-HARMONIZATION` (2026-12-19) audited the native paths and applied six corrective commits (`f4dc835`, `c1152ba`, `5bc71f2`, `6265757`, `9a0ec47`, `7e9de2b`) plus test-hygiene commit `eddaba5` on that baseline without changing public API/ABI, contract versions or the upstream pin (`v0.5.0`, `7fe450e19305b828c199d602c23a8337aaa1f03b`). Corrected invariants: context teardown synchronizes native execution and fails closed; expert group and callback rollback restore pre-existing bindings; staging retains buffers on unproven async failure, releases the shared primary context retain and defers Drop cleanup; GPU runtime free/destroy errors fail closed and streaming keepalive is serialized with shutdown; deferred-release history rejects same-generation shadowing; synchronous paged-KV work retains leases/tensors until synchronization and copy/COW failures preserve ownership; model COW synchronizes native committed state; and stream-ordered paged-KV metadata uses additive patch `0014-paged-kv-metadata-stream-ordering.patch` (**14 patches / 29 changed files**). RAMforge pin remains `55166f98327187c45be245c7b734e90555ab2192`; no RAMforge/Studio/root files were edited. Reports: [`ENGINEERING_STABILIZATION_AUDIT.md`](docs/ENGINEERING_STABILIZATION_AUDIT.md), [`ENGINEERING_STABILIZATION_REMEDIATION.md`](docs/ENGINEERING_STABILIZATION_REMEDIATION.md), [`ASYNC_PIPELINE_READINESS.md`](docs/ASYNC_PIPELINE_READINESS.md) and [`CROSS_REPOSITORY_CONTRACT_MATRIX.md`](docs/CROSS_REPOSITORY_CONTRACT_MATRIX.md). Readiness verdict: **Go with prerequisites** for designing a future asynchronous SSD→RAM→VRAM expert pipeline, **No-Go for implementation today**; no pipeline/scheduler/prefetch API was added. Validation on RTX 3050: strict fmt/Clippy, native 14-patch replay, workspace CPU **544 passed / 0 failed / 78 ignored**, staging 11/11, GPU foundation 7/7 + CPU 4/4, callback demand 5/5, expert streaming 5/5, paged-KV ownership 3/3, async 3/3, deferred release 2/2, dense 2/2, paged-KV 5 applicable tests (local model-env test skipped). Historical R13–R15.1 records remain accurate for their milestone dates; manual validation **NOT TESTED**. See [`docs/README.md`](docs/README.md), [`docs/R13_CUDA_ASYNC_EXECUTION.md`](docs/R13_CUDA_ASYNC_EXECUTION.md), [`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md), [`docs/R15_NATIVE_OPERATION_SAFETY.md`](docs/R15_NATIVE_OPERATION_SAFETY.md), [`docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](docs/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md), [`docs/CUDA_EXPERT_DEMAND_STREAMING.md`](docs/CUDA_EXPERT_DEMAND_STREAMING.md) and [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md). Evidence is under `docs/evidence/` (including `ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/`).
 
 ## Quickstart
 
@@ -786,8 +738,7 @@ and invalidation assumptions.
 
 ## Status
 
-**Documented baseline (observed 2026-12-18; R15/R15.1 docs reconciled 2026-12-19):** public `main` base is `c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (R13/R14 code baseline `52dd15a949915c27042aa3f603487ee4bf8dffba` plus documentation/coordination commits). The R15/R15.1 publication candidate adds the 11 additive implementation commits `75b7562`…`134c729` on that base; validation counts are committed historical evidence for their stated milestones, not rerun by documentation reconciliation. The progression covers FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention + R13 CUDA native asynchronous execution foundation + R14 ownership extension (deferred-release completion and paged-KV copy/fork/COW) + R15 native operation safety and R15.1 corrections (additive safety contract; no new native patch).
-
+**Documented baseline (observed 2026-12-19 after engineering stabilization):** public `main` before the stabilization fast-forward was `6bf5e93b27394ea4f60f768d0d7c76c2fbef04fa` (docs/evidence above contract/code revision `55166f98327187c45be245c7b734e90555ab2192`); the campaign adds seven corrective/test/documentation commits and native patch `0014-paged-kv-metadata-stream-ordering.patch` (**14 patches / 29 changed files**, upstream pin unchanged). Earlier R15/R15.1 grew from base `c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (preserving R13/R14 code baseline `52dd15a949915c27042aa3f603487ee4bf8dffba`) through `134c729`; validation counts in historical sections are committed evidence for their stated milestones, not rerun by documentation reconciliation. The progression covers FC-0/FC-1 foundation + FC-2/FC-3/FC-4 consolidation + R11.6 bridge + R11.7 native paged-KV execution + R11.8 unified streaming execution + R11.9 complete CPU streaming execution + R12.0 provider-neutral GPU/device foundation + R12.1 CUDA native backend integration + R12.1.1 CUDA enablement and native GPU proof + R12.2 CUDA dense streaming and shared native resources + R12.3 CUDA dynamic expert streaming + R12.4 CUDA paged KV and native attention + R13 CUDA native asynchronous execution foundation + R14 ownership extension (deferred-release completion and paged-KV copy/fork/COW) + R15 native operation safety and R15.1 corrections (additive safety contract) + 2026-12-19 callback-scoped CUDA demand/fallback (patch 0013) + engineering stabilization corrections and stream-ordered paged-KV metadata (patch 0014).
 - Implemented and CPU-tested: model loading/options/metadata, context /
   batch / decode / logits / embeddings, tokenizer, sampler chains,
   KV/state primitives, device/backend discovery and capability facts,

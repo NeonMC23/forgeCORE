@@ -1,10 +1,16 @@
 # Expert boundary and static MoE placement
 
-Status: **current reference** (R11.3, updated R11.8/R11.9 on 2026-12-17). Native
+Status: **current reference for the CPU expert boundary** (R11.3, updated
+R11.8/R11.9 on 2026-12-17; hardware-extension note added 2026-12-19). Native
 revision pin is unchanged (`v0.5.0`,
 `7fe450e19305b828c199d602c23a8337aaa1f03b`); the extensions live in the
-tracked native patch series (`patches/` + `patches/native-manifest.json`; see
-[`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)). R11.4 static
+tracked native patch series (`patches/` + `patches/native-manifest.json`, now
+14 patches / 29 files; see
+[`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md)). GPU/CUDA
+external expert storage and callback-scoped CUDA demand are documented in
+[`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md),
+[`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md) and
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md). R11.4 static
 host-slab APIs remain; R11.8 adds callback-scoped external expert streaming via
 `StreamingExpertHandler`/`StreamingExecution` ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
 and R11.9 validates dense+dynamic-experts on real DeepSeek-Coder-V2-Lite and
@@ -154,9 +160,14 @@ generation, effective placement (`HostBoundSlab`) and consume count.
 
 ## Explicit non-claims and limitations
 
-- No GPU/VRAM expert tier or host↔device expert transfer exists in this
-  milestone. CPU execution only for the observer/binding contract; GPU models
-  reject explicitly.
+- This CPU expert-boundary contract provides no GPU/VRAM expert tier or
+  host↔device expert transfer; GPU models reject the CPU observer/binding
+  paths explicitly. Separate additive contracts provide CUDA external expert
+  storage (R12.3, `GpuExpertStreaming` / `Context::gpu_expert_*`) and
+  callback-scoped CUDA demand upload/binding (`GpuExpertDemandHandler` /
+  `Context::set_gpu_expert_demand_handler`, validated on RTX 3050 for the
+  documented dtypes/models). No asynchronous SSD↔RAM↔VRAM overlap or
+  in-flight cancellation is claimed.
 - Shared expert tensors are classified but not bindable.
 - The observer recognizes the pinned `build_moe_ffn` node names
   (`ffn_moe_topk-<layer>`, `ffn_moe_out-<layer>`); architectures that do not
@@ -176,8 +187,10 @@ generation, effective placement (`HostBoundSlab`) and consume count.
   and paged KV; real dense+experts is validated on DeepSeek-Coder-V2-Lite.
   Real all-three remains blocked by the absence of a local standard-attention
   MoE model (DeepSeek uses MLA rejected by paged-KV scope).
-- Runtime CUDA hardware validation could not be run in this environment
-  because CUDA runtime libraries were unavailable.
+- Historical note: when this CPU boundary was written, CUDA runtime
+  validation was unavailable. CUDA hardware validation is now recorded for
+  the separate R12.x/CUDA contract documents above; this document's CPU tests
+  remain deterministic and hardware-independent.
 
 ## Validation
 

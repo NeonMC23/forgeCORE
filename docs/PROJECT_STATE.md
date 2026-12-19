@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-19 (R15/R15.1 baseline plus additive callback-scoped CUDA expert demand and native fallback accounting; public R13/R14 baseline and RAMforge pin `52dd15a` preserved)<br>
+**As of:** 2026-12-19 (engineering stabilization complete on top of R15/R15.1 and callback-scoped CUDA expert demand/fallback; code contract baseline `55166f9`, 14-patch / 29-file native series; RAMforge pin `55166f9` unchanged)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -31,63 +31,52 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
-## Documentation and capability status (2026-12-18; R15/R15.1 reconciled 2026-12-19)
+## Documentation and capability status (updated 2026-12-19 after engineering stabilization)
 
-This status record distinguishes the public base, the R15/R15.1 publication
-candidate, documented references and validated contracts. Cross-repository
-operational history and coordination status live in the
-[Forge Engineering Hub](https://github.com/users/NeonMC23/projects/6), not in
-this repository-specific document.
+This status record distinguishes the public baseline, the stabilization corrections, documented references and validated contracts. Cross-repository operational history and coordination status live in the [Forge Engineering Hub](https://github.com/users/NeonMC23/projects/6), not in this repository-specific document.
 
-- **Public base and candidate implementation:** public `main` is at
-  `c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (documentation/coordination
-  commits after the R13/R14 code baseline
-  `52dd15a949915c27042aa3f603487ee4bf8dffba`, which contains R13 native async
-  event/fence interop, async execution handles and variants, host-file staging
-  and R14 ownership extension: deferred-release completion, paged-KV D2D copy,
-  fork and transactional COW, built on R12.4 and earlier milestones). The
-  R15/R15.1 publication candidate adds 11 additive implementation commits on
-  that public base: R15 `75b7562`, `a7eacbb`, `7bc2000`, `e39fa9a`,
-  `f4241a2`; R15.1 `78462ae`, `3a1f917`, `b79288b`, `42eaa91`, `06a4ba0`,
-  `134c729`. The native pin remains `v0.5.0`
-  `7fe450e19305b828c199d602c23a8337aaa1f03b` with the unchanged **12-patch /
-  29-file** series; R15/R15.1 added no native patch.
-- **Documented state:** `README.md`, `docs/README.md`, `CHANGELOG.md`, this
-  document and the R15 references are reconciled to R15/R15.1 while preserving
-  the public R13/R14 records. Authoritative detailed records are
-  [`R13_CUDA_ASYNC_EXECUTION.md`](R13_CUDA_ASYNC_EXECUTION.md),
-  [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
-  [`R15_NATIVE_OPERATION_SAFETY.md`](R15_NATIVE_OPERATION_SAFETY.md),
-  [`R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
-  [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md),
-  [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
-  and `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`,
-  `docs/evidence/R14_PAGED_KV_OWNERSHIP/`,
-  `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` /
-  `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`. Documentation
-  commits after the `52dd15a` code baseline do not change R13/R14
-  implementation or contract versions.
-- **Latest validated contract:** additive R15
-  `GPU_SAFETY_CONTRACT_VERSION = 1` with R15.1 corrections (alongside R13
-  `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1` and R14
+- **Public baseline:** public `main` before this campaign was
+  `6bf5e93b27394ea4f60f768d0d7c76c2fbef04fa` (docs/evidence above code/contract
+  revision `55166f98327187c45be245c7b734e90555ab2192`). The earlier R15/R15.1
+  publication added 11 additive implementation commits on base
+  `c35f08b23c0b8c5105e31c4d62f1b943f4cfe298` (`75b7562`…`134c729`), preserving
+  the R13/R14 code baseline `52dd15a949915c27042aa3f603487ee4bf8dffba`.
+  R13–R15.1 records remain dated evidence for those milestones.
+- **Engineering stabilization (2026-12-19):** six corrective commits
+  (`f4dc835`, `c1152ba`, `5bc71f2`, `6265757`, `9a0ec47`, `7e9de2b`) plus test
+  hygiene (`eddaba5`) fix P0/P1 lifecycle, rollback, staging, runtime,
+  deferred-release, paged-KV retention/copy/COW errors and add native patch
+  `0014-paged-kv-metadata-stream-ordering.patch`. Public API/ABI, contract
+  versions and upstream pin are unchanged; native series is **14 patches / 29
+  changed files**. See
+  [`ENGINEERING_STABILIZATION_AUDIT.md`](ENGINEERING_STABILIZATION_AUDIT.md),
+  [`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md),
+  [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md) and
+  [`CROSS_REPOSITORY_CONTRACT_MATRIX.md`](CROSS_REPOSITORY_CONTRACT_MATRIX.md).
+  Readiness verdict: **Go with prerequisites** for designing a future async
+  SSD→RAM→VRAM expert pipeline; **No-Go for implementation today**. Deferred
+  blockers (populated model paged-KV fork, generic `Memory` surgery while GPU
+  paged KV is open, native single-call group atomicity) are recorded in the
+  remediation report.
+- **Latest validated contracts:** additive `GPU_SAFETY_CONTRACT_VERSION = 1`
+  (R15/R15.1), `GPU_ASYNC_EXECUTION_CONTRACT_VERSION = 1` (R13),
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` /
-  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`). Committed evidence includes
-  historical R15 top-level CPU workspace **524 passed, 0 failed, 67 ignored**
-  (the earlier 527 aggregate included three child-process result lines) and
-  R15.1 CPU workspace **531 passed, 0 failed, 68 ignored** across 59
-  test-binary summaries, strict Clippy/rustfmt, and safe RTX 3050 normal-path
-  suites plus failed-operation timestamp test 1/1. Limitations: no hardware
-  fault injection, GPU reset/device-loss, same-process recovery or fatal-abort
-  containment; quarantined resources can remain retained until process exit;
-  paged-KV leak prevention was not validated with allocator instrumentation;
-  external model-dependent tests remained skipped (no model downloaded).
-  R15/R15.1 do not change the RAMforge dependency pin
-  (`52dd15a949915c27042aa3f603487ee4bf8dffba`) and no RAMforge adoption or
-  integration is claimed.
+  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` (R14),
+  `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1` and
+  `EXPERT_FALLBACK_CONTRACT_VERSION = 1` (2026-12-19 callback campaign). The
+  stabilization campaign changes no contract version. Validation on the
+  current tree: native 14-patch replay; strict fmt/Clippy; workspace CPU
+  **544 passed, 0 failed, 78 ignored**; RTX 3050 staging 11/11, GPU foundation
+  7/7, callback demand 5/5, expert streaming 5/5, paged-KV ownership 3/3,
+  async 3/3, deferred release 2/2, dense 2/2 and paged-KV 5 applicable tests
+  (local model-env test skipped). Evidence:
+  `docs/evidence/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/`.
 - **Scope boundary:** R15 is native operation safety/fault containment and
-  recovery observability, distinct from the future R16 multi-tier resource
-  workstreams and R17 coordination/advanced-readiness workstreams; publication
-  of any roadmap update remains a separate owner decision.
+  recovery observability; R16 multi-tier/overlap workstreams and R17
+  coordination/advanced-readiness remain unstarted. No async pipeline,
+  scheduler, prefetch/overlap logic or speculative API was implemented.
+  Hardware fault injection/device-loss, live in-flight cancellation and
+  non-validated dtypes remain unvalidated. Manual validation `NOT TESTED`.
 
 ## Callback-scoped CUDA expert demand and fallback counters (2026-12-19)
 
@@ -101,8 +90,9 @@ this repository-specific document.
   `GpuExpertDemandExecution::fallback_observation`. Existing R11.8/R12.3/R13/
   R14/R15 contract versions and C layouts are unchanged.
 - **Native series:** additive patch
-  `0013-expert-fallback-coverage-counters.patch`; ordered series is now **13
-  patches / 29 changed files** on unchanged upstream pin `v0.5.0`
+  `0013-expert-fallback-coverage-counters.patch`; ordered series was **13
+  patches / 29 changed files** at that milestone (now 14 after stabilization
+  patch 0014) on unchanged upstream pin `v0.5.0`
   `7fe450e19305b828c199d602c23a8337aaa1f03b`. `hash-check`, `verify-applied`
   and `verify-series` pass.
 - **Validated scope:** RTX 3050 F32 `tiny-qwen2moe` callback upload/bind/
@@ -122,6 +112,34 @@ this repository-specific document.
   arbitrary-model coverage are not validated/claimed. RAMforge pin
   `52dd15a949915c27042aa3f603487ee4bf8dffba` is unchanged; no RAMforge edit or
   adoption is claimed; manual validation `NOT TESTED`.
+
+## Engineering stabilization and async-pipeline readiness (2026-12-19)
+
+- **Findings baseline:** [`ENGINEERING_STABILIZATION_AUDIT.md`](ENGINEERING_STABILIZATION_AUDIT.md)
+  records traced native paths, historical guarantee checks, RAMforge
+  read-only consumer reconciliation, and every finding with severity,
+  invariant and evidence classification.
+- **Corrections:** [`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md)
+  records P0 fixes (context teardown ordering/fail-closed cleanup; staging
+  async failure retention; stream-ordered paged-KV metadata via patch 0014)
+  and P1 fixes (expert subset/callback rollback, staging primary-context
+  retain and deferred Drop, GPU runtime free/destroy fail-closed and
+  keepalive race, deferred-release shadowing, synchronous paged-KV retention,
+  copy/COW wait failures, native committed-token sync, open/config
+  hardening). Regression tests were run on the RTX 3050; hardware fault
+  injection and real-model non-fixture F32 execution were not available.
+- **Native series:** 13 patches / 29 files before; additive
+  `0014-paged-kv-metadata-stream-ordering.patch` makes **14 patches / 29
+  changed files** on unchanged upstream pin `v0.5.0`
+  `7fe450e19305b828c199d602c23a8337aaa1f03b`.
+- **Readiness:** [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md)
+  verdict is **Go with prerequisites** for designing a future asynchronous
+  SSD→RAM→VRAM expert pipeline and **No-Go for starting implementation
+  today**. [`CROSS_REPOSITORY_CONTRACT_MATRIX.md`](CROSS_REPOSITORY_CONTRACT_MATRIX.md)
+  records exact provider/consumer revisions and open questions; RAMforge
+  pin `55166f9` is unchanged.
+- **Historical note:** older sections below state counts/series as of their
+  milestone dates (R13/R14/R15); they remain preserved evidence.
 
 ## R15 native operation safety and R15.1 corrections (2026-12-18)
 

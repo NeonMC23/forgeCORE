@@ -7,6 +7,17 @@
 campaign. This roadmap supersedes stale roadmap/status claims in historical
 phase reports for current planning; those reports remain evidence records.
 
+**Current reconciliation note (2026-12-19):** implementation status has
+advanced through R12–R15 and the callback-scoped CUDA demand/fallback campaign
+at code contract `55166f9` (14-patch / 29-file native series after
+stabilization patch 0014). Current state, readiness verdict and prerequisites
+for future multi-tier/overlap work (FC-7/FC-8) are in
+[`R13_R17_NATIVE_EXECUTION_ROADMAP.md`](R13_R17_NATIVE_EXECUTION_ROADMAP.md),
+[`../ASYNC_PIPELINE_READINESS.md`](../ASYNC_PIPELINE_READINESS.md) and
+[`../../docs/PROJECT_STATE.md`](../PROJECT_STATE.md). The FC-0/FC-1–FC-11
+milestone definitions below remain the planning baseline; no asynchronous
+pipeline or scheduler was implemented by the stabilization campaign.
+
 Legend — **MUST** = mandatory for a professional, reliable, versioned
 foundation; **ESSENTIAL** = required to complete the intended modular/extensible
 foundation, but may be gated by a concrete consumer contract; **ADVANCED** =

@@ -150,3 +150,19 @@ performance, or non-fixture success.
   (b) a smaller real F32/quantized MoE artifact suitable for full RTX 3050
   offload. No new forgeCORE API is required for either; real-model hardware
   proof and any broader dtype/architecture claim must still be produced.
+
+## Post-audit update (2026-12-19, subsequent RAMforge campaign)
+
+This audit's conclusion was acted on by the subsequent RAMforge
+`REAL-MOE-CUDA-VALIDATION-2026-12-19` campaign at public RAMforge `main`
+`1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e` (pin unchanged `55166f9`): RAMforge
+added validated routed dtype admission (`F32/Q4_K/Q5_0/Q8_0`) and
+placement-aware partial offload, then validated **real DeepSeek-Coder-V2-Lite
+Q4_K_M partial-offload callback execution** on the RTX 3050 (`gpu_layers=4`,
+52 windows, 141 external consumptions, `copied_bytes=0`, parity 0.0). This
+does not contradict the audit's F32/non-fixture blocker; it is consumer-side
+policy/placement evidence recorded in
+[`CROSS_REPOSITORY_CONTRACT_MATRIX.md`](CROSS_REPOSITORY_CONTRACT_MATRIX.md)
+and remains outside this forgeCORE audit's executed evidence. The subsequent
+`ENGINEERING-STABILIZATION-HARMONIZATION` campaign adds native patch 0014
+(14 patches / 29 files) with no contract change.

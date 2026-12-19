@@ -6,8 +6,13 @@ Status: **current reference** (NIGHT-CUDA-DEMAND-STREAMING-2026-12-19,
 R14 `52dd15a949915c27042aa3f603487ee4bf8dffba`; no pin change or RAMforge
 edit is part of this campaign. Native pin remains llama.cpp `v0.5.0`
 `7fe450e19305b828c199d602c23a8337aaa1f03b` with the ordered series now at
-**13 patches / 29 changed files** (additive patch
-`0013-expert-fallback-coverage-counters.patch`).
+**13 patches / 29 changed files** at that milestone (additive patch
+`0013-expert-fallback-coverage-counters.patch`). Update 2026-12-19:
+`ENGINEERING-STABILIZATION-HARMONIZATION` adds patch 0014, so the current
+series is **14 patches / 29 changed files**; RAMforge public `main`
+`1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e` pins code contract `55166f9` and the
+real partial-offload DeepSeek Q4_K_M validation is recorded in
+`CROSS_REPOSITORY_CONTRACT_MATRIX.md`.
 
 ## Scope and what is new
 
@@ -298,4 +303,6 @@ and `docs/evidence/REAL_MOE_CUDA_VALIDATION_2026-12-19/`.
   execution on tracked routed tensors; they do not count dense matrices or
   non-routed shared experts and are cumulative model-lifetime counters.
 - RAMforge adoption/integration and any pin update remain RAMforge decisions;
-  pinned `52dd15a` is unchanged by this campaign.
+  pinned `52dd15a` was unchanged by this campaign (later public forgeCORE
+  `55166f9` remains the current RAMforge pin; see
+  `CROSS_REPOSITORY_CONTRACT_MATRIX.md`).

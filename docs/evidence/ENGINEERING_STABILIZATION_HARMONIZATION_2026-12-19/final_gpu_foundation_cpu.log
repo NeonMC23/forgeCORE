@@ -1,0 +1,12 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-engineering-stabilization/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running tests/gpu_foundation.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/60772d2304a9f2f1/out/gpu_foundation-60772d2304a9f2f1)
+
+running 4 tests
+test cpu_runtime_discovers_host_device_and_default_stream ... ok
+test cpu_placement_errors_cross_runtime_and_shutdown ... ok
+test cpu_pageable_alloc_host_io_and_h2h_transfer ... ok
+test cpu_leases_bindings_observations_and_deferred_drop ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

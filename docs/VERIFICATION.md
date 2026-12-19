@@ -978,3 +978,63 @@ on RTX 3050; no local non-fixture F32 MoE artifact exists, and real DeepSeek
 execution remains blocked by consumer policy/footprint rather than a native
 contract gap. See [`REAL_MOE_CUDA_COMPATIBILITY.md`](REAL_MOE_CUDA_COMPATIBILITY.md)
 and `docs/evidence/REAL_MOE_CUDA_VALIDATION_2026-12-19/`.
+
+## Engineering stabilization validation (2026-12-19)
+
+Final validation on the stabilized tree (native series **14 patches / 29
+changed files**, code contract baseline `55166f9`, upstream pin `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b`; RTX 3050, CUDA toolchain cached;
+no model downloads/copies; manual validation `NOT TESTED`). Logs and result
+table: `docs/evidence/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/`;
+findings/remediation/readiness:
+[`ENGINEERING_STABILIZATION_AUDIT.md`](ENGINEERING_STABILIZATION_AUDIT.md),
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md),
+[`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md),
+[`CROSS_REPOSITORY_CONTRACT_MATRIX.md`](CROSS_REPOSITORY_CONTRACT_MATRIX.md)
+and [`adr/0001-engineering-stabilization-async-readiness.md`](adr/0001-engineering-stabilization-async-readiness.md).
+
+```sh
+python3 scripts/native_patches.py hash-check
+python3 scripts/native_patches.py verify-applied "$FORGE_LLAMA_DIR/src"
+python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test -p forge-staging --lib --locked -- --ignored --test-threads=1
+cargo test -p forge-core --test gpu_foundation_cuda --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test gpu_foundation --locked -- --nocapture
+cargo test -p forge-core --test cuda_async_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_deferred_release_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_dense_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_expert_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_expert_demand_streaming_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_paged_kv_ownership_real --locked -- --ignored --nocapture --test-threads=1
+cargo test -p forge-core --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1 \
+  --skip native_cuda_model_paged_kv_qwen25_real_prefill_decode_append
+cargo test -p forge-core --test gpu_backend_cuda_real --locked -- --ignored --nocapture --test-threads=1
+sh scripts/check-docs.sh
+sh scripts/check-fixtures.sh
+```
+
+Results:
+
+- Native manifest: **14 patches verified**, clean replay reproduces 29 changed
+  files; CPU and CUDA native builds succeeded.
+- Formatting/strict Clippy: exit 0; docs links 0 missing; fixtures 28
+  structural + 5 model OK.
+- CPU workspace: **544 passed, 0 failed, 78 ignored** across 69 top-level
+  test-binary/doc-test summaries (includes new unit/contract tests).
+- RTX 3050 hardware suites: `forge-staging` **11/11**; `gpu_foundation_cuda`
+  **7/7**; `cuda_async_real` **3/3**; `cuda_deferred_release_real` **2/2**;
+  `cuda_dense_streaming_real` **2/2**; `cuda_expert_streaming_real` **5/5**;
+  `cuda_expert_demand_streaming_real` **5/5**;
+  `cuda_paged_kv_ownership_real` **3/3**; `cuda_paged_kv_real` **5/5**
+  applicable tests (local Qwen2.5 model-env test skipped because no model path
+  was supplied); `gpu_backend_cuda_real` **1/1**; CPU `gpu_foundation`
+  **4/4**.
+- Limits: no hardware fault injection/device-loss, no live in-flight CUDA
+  cancellation, no real-model forgeCORE execution in this campaign (RAMforge
+  separately reported real DeepSeek Q4_K_M partial offload at `1bb3cfe` on
+  unchanged pin `55166f9`), no populated model paged-KV fork or generic
+  `Memory` surgery during GPU paged KV, no async overlap/scheduler claim and
+  no performance claim. Manual validation **NOT TESTED**.

@@ -5,6 +5,62 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — ENGINEERING-STABILIZATION-HARMONIZATION (2026-12-19)
+
+### Fixed
+
+- **Context teardown (P0):** `Context::drop` synchronizes native execution before
+  clearing observers or cleaning the model-level GPU expert store; native
+  observer clear and expert unbind/unregister failures are checked and leak
+  unsafe state fail-closed instead of freeing bound payloads. Regression:
+  `native_cuda_context_drop_without_sync_cleans_model_bindings` (RTX 3050).
+- **Expert rollback (P1):** GPU expert subset-unbind snapshots and restores the
+  complete pre-call binding group; callback demand/release windows snapshot and
+  restore pre-existing bindings on error/panic/release cleanup. Regressions:
+  `native_cuda_callback_rollback_preserves_preexisting_full_group`,
+  `native_cuda_demand_rollback_restores_preexisting_bindings` (RTX 3050).
+- **Staging async safety (P0/P1):** `forge-staging` marks transfer state before
+  submission, retains source/destination/engine on unproven completion, checks
+  CUDA free/unregister errors fail-closed, adds `fstage_buffer_drop` deferred
+  Drop cleanup, and releases shared primary CUDA context retains with
+  `cuDevicePrimaryCtxRelease` instead of destroying them. Regressions:
+  `drop_while_in_flight_defers_release_until_wait`,
+  `multiple_engines_share_primary_context_retain_safely` (RTX 3050; staging 11/11).
+- **GPU runtime robustness (P1):** native free/destroy failures fail closed and
+  account quarantine correctly; `RuntimeInner::shutdown` erases partially
+  destroyed runtime state; streaming keepalive checks/increments under the
+  alive lock; deferred-release history rejects same-generation re-registration.
+  Unit regressions pass (`streaming_keepalive_rejects_shutdown_runtime`,
+  `register_rejects_reusing_released_same_generation`).
+- **Synchronous paged-KV ownership (P1):** `GpuPagedKv::{store_layer,attn_layer}`
+  take operation leases and retain input/output tensors until successful
+  `synchronize()`; D2D copy submission failures wait or quarantine ownership
+  fail-closed; model COW synchronizes native committed tokens; model
+  paged-KV open/config validate and initialize in safe order. Regression:
+  `native_cuda_standalone_sync_store_and_attn_hold_leases_until_sync` (RTX 3050).
+- **Native paged-KV metadata ordering (P0):** additive patch
+  `0014-paged-kv-metadata-stream-ordering.patch` allocates, copies on and frees
+  per-operation metadata on the compute `ctx.stream()` via
+  `cudaMallocAsync`/`cudaMemcpyAsync`/`cudaFreeAsync`; series is now **14 patches
+  / 29 changed files** on unchanged upstream pin `v0.5.0`
+  `7fe450e19305b828c199d602c23a8337aaa1f03b`.
+- **Test stability:** strict Clippy cleanup in slice metadata and removed a
+  completion-timing race in `cuda_async_real` lifecycle assertions.
+
+### Documentation
+
+- Added `docs/ENGINEERING_STABILIZATION_AUDIT.md`,
+  `docs/ENGINEERING_STABILIZATION_REMEDIATION.md`,
+  `docs/ASYNC_PIPELINE_READINESS.md`,
+  `docs/CROSS_REPOSITORY_CONTRACT_MATRIX.md`,
+  `docs/adr/0001-engineering-stabilization-async-readiness.md`,
+  `docs/evidence/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/` and
+  `SYNC`-harmonized README/PROJECT_STATE/NATIVE/VERIFICATION/API/roadmap
+  references. Readiness verdict: **Go with prerequisites** for designing a
+  future asynchronous SSD→RAM→VRAM expert pipeline; **No-Go for implementation
+  today**. No public API/ABI or contract-version change; RAMforge pin
+  `55166f9` unchanged.
+
 ## Unreleased — REAL-MOE-CUDA-VALIDATION compatibility audit (2026-12-19)
 
 ### Documentation

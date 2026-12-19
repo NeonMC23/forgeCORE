@@ -1,8 +1,10 @@
 # forgeCORE R13–R17 native execution roadmap (post-R12.4 audit)
 
-Date: 2026-12-18 (R16/R17 final alignment 2026-12-19). Baseline: R12.4 complete at
-`c7d80731e0aabf830e402f87699c1d6dacb0509f`; upstream pin `v0.5.0`
-`7fe450e19305b828c199d602c23a8337aaa1f03b`.
+Date: 2026-12-18 (R16/R17 final alignment 2026-12-19; engineering
+stabilization/readiness status reconciled 2026-12-19). Baseline: R12.4 complete
+at `c7d80731e0aabf830e402f87699c1d6dacb0509f`; upstream pin `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b` (14 patches / 29 files after patch
+0014).
 
 ## Audit findings that drive the sequence
 
@@ -125,35 +127,34 @@ Studio workflow implementation.
 
 ## Current status
 
-R13 async execution foundation is implemented and validated publicly (see
+R13 async execution foundation is public and validated (see
 [`../R13_CUDA_ASYNC_EXECUTION.md`](../R13_CUDA_ASYNC_EXECUTION.md) and
 [`../evidence/R13_CUDA_ASYNC_EXECUTION/`](../evidence/R13_CUDA_ASYNC_EXECUTION/README.md)).
-
-A separate RAMforge M3-requested ownership extension was delivered on
-2026-12-18 without new native patches and is part of the public `52dd15a` code
-baseline: per-resource deferred-release completion and native paged-KV D2D
-copy/fork/COW (see
+R14 ownership extension (deferred-release completion, native paged-KV D2D
+copy/fork/COW) is public (see
 [`../R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](../R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
 and
 [`../evidence/R14_PAGED_KV_OWNERSHIP/`](../evidence/R14_PAGED_KV_OWNERSHIP/README.md)).
-The overlapped scheduler remains future work in R16.
 
-R15 native operation safety and its R15.1 corrections were completed locally on
-2026-12-18 without new native patches and without changing public R13/R14
-contract versions or C layouts (see
-[`../R15_NATIVE_OPERATION_SAFETY.md`](../R15_NATIVE_OPERATION_SAFETY.md),
-[`../R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](../R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md),
-[`../evidence/R15_NATIVE_OPERATION_SAFETY/`](../evidence/R15_NATIVE_OPERATION_SAFETY/README.md),
-and
-[`../evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`](../evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/README.md)).
-R15/R15.1 remain **LOCAL-ONLY / UNPUBLISHED**, are not part of the public
-forgeCORE contract, and have not been integrated or adopted by RAMforge
-(RAMforge remains pinned to `52dd15a`). Publication of R15/R15.1 remains a
-separate authorized decision.
+R15 native operation safety and R15.1 corrections are public at code contract
+`55166f98327187c45be245c7b734e90555ab2192`; the 2026-12-19
+NIGHT-CUDA-DEMAND-STREAMING campaign added callback-scoped CUDA expert demand
+and fallback counters (patch 0013), and `ENGINEERING-STABILIZATION-HARMONIZATION`
+adds corrective commits plus stream-ordered paged-KV metadata patch 0014
+(**14 patches / 29 changed files** on unchanged pin) without changing R13–R15
+contract versions or C layouts. RAMforge public `main` `1bb3cfe` pins
+`55166f9`; its real partial-offload DeepSeek Q4_K_M evidence is recorded in
+[`../CROSS_REPOSITORY_CONTRACT_MATRIX.md`](../CROSS_REPOSITORY_CONTRACT_MATRIX.md).
 
-R16 (overlapped streaming execution and unified multi-tier resource foundations)
-and R17 (cross-resource coordination and advanced capability readiness) remain
-not started; no claims are made for them. R16 and R17 each retain two distinct,
-independently gated workstreams as defined above. This document records the
-approved roadmap direction and is not itself a public-publication claim; public
-publication remains a separate approval step.
+R16 (overlapped streaming execution and unified multi-tier resource
+foundations) and R17 (cross-resource coordination and advanced capability
+readiness) remain **not started**. The stabilization readiness assessment
+[`../ASYNC_PIPELINE_READINESS.md`](../ASYNC_PIPELINE_READINESS.md) concludes
+**Go with prerequisites** for designing a future asynchronous SSD→RAM→VRAM
+expert pipeline and **No-Go for implementation today**: populated model
+paged-KV fork, generic `Memory` surgery while GPU paged-KV is active, native
+single-call group atomicity, completion-time async counters and a new
+versioned async transfer/cancellation contract remain prerequisites. This
+campaign implemented no pipeline, scheduler, prefetch/overlap logic or
+speculative API; R16/R17 each retain the two independently gated workstreams
+defined above, and publication remains a separate approval decision.

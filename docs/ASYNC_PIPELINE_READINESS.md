@@ -1,0 +1,159 @@
+# Future asynchronous expert pipeline — readiness assessment
+
+**Campaign:** `ENGINEERING-STABILIZATION-HARMONIZATION`  
+**Assessed revision:** public `main` `6bf5e93b27394ea4f60f768d0d7c76c2fbef04fa` plus stabilization commits `f4dc835`..`7e9de2b` and test hygiene `eddaba5` (contract/code revision before stabilization `55166f98327187c45be245c7b734e90555ab2192`; native 14 patches / 29 files).  
+**Consumer observation:** RAMforge `main` `1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e`, pin `55166f9`.  
+**Scope boundary:** This campaign did **not** implement an asynchronous transfer pipeline, scheduler, prefetch/overlap layer or speculative API.
+
+## Verdict
+
+**Go with prerequisites** — forgeCORE is now a reliable baseline for **designing**
+a future asynchronous SSD → RAM → VRAM expert pipeline after the
+prerequisites below, but it is **No-Go for starting implementation today**.
+Passing hardware tests for synchronous/callback-scoped execution and
+transfer/event primitives is not proof that an overlapped asynchronous pipeline
+is ready.
+
+The prerequisites are concrete and bounded:
+
+1. Resolve or explicitly exclude the deferred P1 findings in
+   [`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md):
+   populated model paged-KV fork, generic `Memory` mutation while GPU paged KV
+   is active, and single-native-call group atomicity for future multi-thread
+   use.
+2. Define and version a new public contract for asynchronous expert-demand
+   transfer jobs (see §4) that is separate from the current synchronous
+   callback contract; do not bend the current synchronous callback contract
+   into an async scheduler by convention alone.
+3. Establish RAMforge-owned scheduling/cache/admission policy around that
+   contract and a hardware-validated cancellation/device-error/failure-injection
+   test matrix.
+4. Close the P2 contract-hardening items relevant to the pipeline (completion-
+   time counters, transfer/async resource lifetime, error/ownership validation,
+   and bounded history cleanup).
+
+## 1. Existing reliable primitives (after this campaign)
+
+| Primitive | Evidence class | Scope / caveat |
+|---|---|---|
+| R12.0 runtime device discovery, allocations, host registration, device views, streams/events/fences, H2D/D2H/D2D transfers, leases/bindings, deferred Drop, shutdown drain | **Implemented, Tested, Hardware-validated** (RTX 3050 `gpu_foundation` 4/4 CPU, `gpu_foundation_cuda` 7/7) | Single-runtime, single-process, explicit device/context ownership; no peer allocations, unified memory, shared stream/event adoption or hardware fault injection. Failure paths for CUDA free/destroy errors are now fail-closed but hardware fault injection is **Untested**. |
+| Shared `native_streaming` identity/generation/lease/deferred-release registry | **Implemented, Tested** (`native_streaming.rs` unit/ABA/completion tests; RTX dense/expert/paged tests) | Safe Rust `!Send`/`!Sync` resource handles; exact `(id, generation)`; quarantined payloads retained. No multi-thread concurrent mutation model. |
+| GPU dense external weights/direct `MUL_MAT` | **Implemented, Hardware-validated** on RTX 3050 F32 `tiny-qwen2moe` (`cuda_dense_streaming_real` 2/2, `cuda_async_real` 3/3) | F32 contiguous `blk.N.*.weight`/`output.weight`; no arbitrary architecture/general dense layout. |
+| CUDA external routed experts and callback-scoped demand (`ffn_moe_topk` → bind → `MUL_MAT_ID` → `ffn_moe_out`) | **Implemented, Hardware-validated** for F32 fixture, synthetic Q4_K/Q5_0/Q8_0/MLA probes and RAMforge-reported real DeepSeek Q4_K_M partial offload; **Partially validated** across models | Synchronous decode-thread callback with targeted synchronous H2D upload; callback handle cannot escape; sole-context gate; zero native copies; shared experts/dense/MTP fallback counters excluded. |
+| CUDA paged-KV/attention (GQA, partial pages, F32/F16/BF16) | **Implemented, Hardware-validated** on RTX 3050 standalone/model tiny fixtures (`cuda_paged_kv_real`, `cuda_paged_kv_ownership_real`) | Metadata is now stream-ordered by patch 0014; synchronous store/attn retain operation leases and tensors until synchronize; copy/fork/COW metadata paths validated for tested empty-fork case. Populated model fork and generic `Memory` surgery are **Blocked/Unsupported** as documented. |
+| R13 event/fence async primitives and completion handles | **Implemented, Hardware-validated** for event ordering/fences and successful completion/quarantine paths (`cuda_async_real` 3/3, `cuda_deferred_release_real` 2/2) | No in-flight CUDA cancellation; no overlapped scheduler; completion counters are currently incremented at enqueue (P2); no multi-stream model execution policy. |
+| R14 deferred-release completion, D2D copy, fork/COW ownership | **Implemented, Hardware-validated** for tested standalone/model cases (including real/deterministic tests) | Copy/COW transaction rollback of spare destination bytes is not implemented; populated model fork blocker remains. |
+| R15/R15.1 safety observations/gating/quarantine | **Implemented, Tested; partially hardware validated** (normal-path CUDA tests, child-process fault tests; no GPU reset/hardware fault injection) | Process-wide latch is terminal; fatal CUDA aborts remain process-fatal; quarantined resources leak until process exit by design. |
+
+## 2. Primitives requiring correction or explicit boundary
+
+These are **not** safe to treat as pipeline-ready until resolved or explicitly
+declared unsupported:
+
+1. **Model-level populated GPU paged-KV fork (P1):** `paged_kv_set_sequence`
+   cannot publish a destination sequence with committed tokens unless native
+   cells already exist. A future pipeline that prefetches/forks populated KV
+   sequences needs a native cell/table copy contract or must use an explicit
+   unsupported boundary.
+2. **Generic `Context::memory()` surgery while GPU paged KV is open (P1):**
+   native paged tables/refcounts can diverge from Rust mirror. Either reject
+   those mutators or route them through mirror-aware wrappers before scheduling
+   concurrent KV work.
+3. **Per-resource group binding calls (P1):** current public safe API confines
+   group calls to a context/thread and rollback is hardened, but a future
+   multi-threaded scheduler needs one native atomic group operation.
+4. **Completion-time counter accounting (P2):** consumption counters currently
+   increment after enqueue for async variants; a pipeline relying on counters
+   for admission/quarantine decisions needs promotion on proven completion.
+5. **Transfer/async error validation (P2):** context CUDA event APIs do not
+   validate event runtime/device ownership before native calls; raw-FFI CUDA
+   alignment and generation-zero wildcard assumptions need tightening.
+6. **Bounded history/caching cleanup (P2/P3):** legacy staging and async
+   operation/lease history need explicit bounded retention policies for a
+   long-running pipeline.
+
+## 3. Missing guarantees (not provided by current contract)
+
+- **Asynchronous host-to-device expert transfer jobs with explicit
+  completion:** current `upload_host_bytes` is synchronous and waits only its
+  own copy; there is no public job/handle representing a queued H2D upload
+  that may remain in flight across decode steps.
+- **Safe host-buffer lifetime for asynchronous transfers:** `GpuExpertDemandExecution`
+  uploads from a borrowed byte slice synchronously; a future async transfer
+  needs an owned/leased pinned staging buffer whose lifetime is held by the
+  operation until a completion fence/lease proves the DMA is done.
+- **Overlapped scheduler/backpressure contract:** no public mechanism for
+  decode to continue while an expert transfer is pending, nor backpressure/
+  admission decisions based on transfer completion. RAMforge must own the
+  scheduler policy, but forgeCORE must provide safe transfer/lease/completion
+  primitives and explicit ordering guarantees.
+- **In-flight cancellation:** `cancel()` on async handles returns
+  `CancellationUnsupported` while pending; native CUDA cancellation/rollback
+  for decode/expert uploads is not implemented/validated. The synchronous
+  callback `Cancelled` release path exists and was tested via callback error/
+  abort paths, but not a live hardware-in-flight cancellation window.
+- **Device-loss/transfer-failure recovery with safe continuation:** R15
+  quarantine intentionally leaks/quarantines and requires process restart;
+  no in-process recovery/reset contract exists. An async pipeline must decide
+  fail-stop versus bounded retry and needs hardware fault-injection evidence.
+- **Multi-context/multi-stream expert mutation safety:** sole active/inflight
+  context rule is required for callback mutations; concurrent independent
+  context/tensor ownership and thread-safety model are not designed for an
+  async pipeline.
+- **MTP/dense/shared-expert fallback coverage:** native fallback counters
+  cover routed `MUL_MAT_ID` tensors only; shared/dense/MTP paths are not
+  included. A pipeline claiming complete coverage needs explicit scope or
+  additional instrumentation.
+
+## 4. Required new contracts / architectural decisions
+
+If the project proceeds, the next contract should be designed as an additive
+versioned API after prerequisites are resolved, not as an extension hidden in
+the current callback interface:
+
+- **Transfer job primitive:** owned/leased pinned host source + external
+  device destination + explicit stream/event ordering + completion handle;
+  completion observable without global device/backend synchronization; exact
+  lifetime retention until completion or terminal failure.
+- **Residency/admission boundary:** a safe API for RAMforge to submit
+  prefetch/evict/load decisions and observe completion/backpressure while
+  forgeCORE retains ownership/identity/generation/fence guarantees. Do not
+  move RAMforge policy (budgets, cache priority, scheduling) into forgeCORE.
+- **Cancellation/failure semantics:** explicit cancellation state machine
+  (pending/cancelling/completed/failed-retained), behavior on device loss,
+  lease/retention rules, and no-free-until-quiescent rule.
+- **Async-safe expert window publication:** if decoration of bound experts
+  occurs across decode steps, define how callback windows/leases interact
+  with in-flight transfers and how stale-generation/replacement behaves.
+- **Instrumentation:** per-job byte accounting, targeted wait duration,
+  completion/failure counters promoted at completion, bounded history, and
+  proof of zero hidden copies/global syncs.
+
+**Architectural decisions required before implementation:** whether expert
+transfers may overlap model forward passes at all; which thread owns native
+streams/events; how host-pinned memory budgets are accounted across
+RAMforge/forgeCORE; whether partial layers can execute while their expert
+uploads are pending; and whether device-loss is process-fatal or recoverable.
+
+## 5. RAMforge dependencies and handoff
+
+RAMforge is the consumer/policy owner and must:
+
+- keep its pin unchanged (`55166f9`) until it chooses to adopt stabilization
+  commits; the public API/contract version did not change;
+- own cache/admission/budget/partial-placement policy, and not rely on
+  callback mutation from multiple contexts/threads;
+- choose a separate prioritized milestone for any real-model memory strategy
+  or async pipeline; provide explicit acceptance criteria and a feasible
+  real model/artifact for hardware validation;
+- coordinate the new async contract through the Hub before forgeCORE
+  implements it.
+
+## 6. What the evidence does not establish
+
+The successful RTX 3050 tests establish synchronous callback execution,
+current resource lifecycle and event/fence ordering within documented limits.
+They do **not** establish arbitrary-model GPU inference, live in-flight
+cancellation, overlapped transfer/decode throughput, failure recovery after
+device loss, populated model fork, multi-thread mutation safety, performance
+improvement or manual validation (`NOT TESTED`).

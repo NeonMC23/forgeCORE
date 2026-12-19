@@ -1,6 +1,6 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13 plus 2026-12-19 expert fallback/coverage patch 0013). Covers the pinned
+Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13 plus 2026-12-19 expert fallback/coverage patch 0013 and engineering-stabilization stream-ordering patch 0014; **14 patches / 29 files**). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -25,7 +25,10 @@ patch 0012 (CUDA async event interop), see
 2026-12-19 NIGHT-CUDA-DEMAND-STREAMING campaign adds patch 0013 (native
 routed-expert model-storage fallback/coverage counters), see
 [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md) and
-[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+[`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md);
+`ENGINEERING-STABILIZATION-HARMONIZATION` adds patch 0014 (stream-ordered
+paged-KV metadata), see
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md).
 
 ## 1. Pin and source-of-truth layout
 
@@ -33,7 +36,7 @@ routed-expert model-storage fallback/coverage counters), see
 - Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0013-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0014-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -61,6 +64,7 @@ with ordered subsystem patches:
 | 11 | `0011-cuda-native-paged-kv-attention.patch` | R12.4 CUDA paged KV and native attention: optional CUDA custom-op callback (`ggml_custom_4d_cuda`), paged-KV descriptor/exported procs (`ggml_cuda_paged_kv_store/attn`, `ggml_backend_cuda_paged_kv_store/attn`), metadata-only direct external-page store/attention kernels, `LLAMA_PAGED_KV_BLOCK_FLAG_EXTERNAL_DEVICE`, llama `paged_cuda` cache mode/graph emission/`EXTERNAL_DEVICE` placement |
 | 12 | `0012-cuda-async-event-interop.patch` | R13 CUDA asynchronous execution foundation: backend event record/wait procs (`ggml_backend_cuda_record_event`, `ggml_backend_cuda_stream_wait_event`) exposed through the CUDA registry proc table and `llama_context_cuda_record_event`/`llama_context_cuda_stream_wait_event` C API for single-CUDA-backend contexts; explicit R12.0↔ggml ordering and targeted completion fences without global synchronization |
 | 13 | `0013-expert-fallback-coverage-counters.patch` | Native routed-expert model-storage fallback/coverage accounting: per-slot fallback counters on tracked expert slot tables (incremented only on actual CPU/CUDA `MUL_MAT_ID` fallback branches), eager tables for all routed tensors at first expert stream registration, synchronized CUDA path for tracked tables, and additive `llama_context_expert_fallback_state`/`_tensor_count`/`_tensor_info` C API |
+| 14 | `0014-paged-kv-metadata-stream-ordering.patch` | Engineering stabilization: CUDA paged-KV metadata allocation/upload/free use stream-ordered `cudaMallocAsync`/`cudaMemcpyAsync(..., ctx.stream())`/`cudaFreeAsync(..., ctx.stream())` so metadata is visible before and retained until completion on the compute stream (including non-blocking streams) |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -217,11 +221,25 @@ for externally bound slots), creates tracking tables for all routed tensors on
 the first expert stream registration, forces the synchronized CUDA
 `MUL_MAT_ID` path for tracked tensors so fallback is counted, and adds
 `llama_context_expert_fallback_state`, `..._tensor_count` and
-`..._tensor_info`. The series is now **13 patches / 29 changed files**.
-Manifest replay (`verify-series`) reproduces all 29 applied hashes. Rust API
+`..._tensor_info`. At that milestone the series was **13 patches / 29
+changed files** (now 14 after patch 0014). Manifest replay (`verify-series`)
+reproduces all 29 applied hashes. Rust API
 (`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
 `EXPERT_FALLBACK_CONTRACT_VERSION = 1`) and RTX 3050 evidence are in
 [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
+
+### Stream-ordered paged-KV metadata (patch 0014, 2026-12-19)
+
+`ENGINEERING-STABILIZATION-HARMONIZATION` adds patch
+`0014-paged-kv-metadata-stream-ordering.patch` on the same 29 changed files
+(no new files, no pin change). It replaces default-stream metadata
+allocation/copy/free in the CUDA paged-KV attention path with per-operation
+`cudaMallocAsync` / `cudaMemcpyAsync(..., ctx.stream())` /
+`cudaFreeAsync(..., ctx.stream())`, ordering metadata before the compute
+kernel and deferring its release until stream completion. The series is now
+**14 patches / 29 changed files**; `hash-check`, `verify-applied` and
+`verify-series` pass. Details and evidence are in
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md).
 
 ### R12.3 external CUDA expert streaming (patch 0010)
 

@@ -1,11 +1,17 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addendum adds callback-scoped CUDA expert demand and native fallback observations).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections with no public API or contract-version change).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
 `forge-staging`. It does not publish a release; the repository currently has
 no tags and all three crates remain at version `0.1.0`.
+
+**Current native series note (2026-12-19):** engineering stabilization adds
+additive patch `0014-paged-kv-metadata-stream-ordering.patch`; the verified
+series is **14 patches / 29 changed files** on unchanged upstream pin `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b`. No public Rust API, C ABI,
+contract version or crate version changed.
 
 ## 1. Crate roles and versions
 
@@ -515,7 +521,8 @@ NIGHT-CUDA-DEMAND-STREAMING campaign adds
 3050 tests for callback upload/bind/consume/parity/corruption/replacement/
 completion cleanup, failure/panic/release/sole-context rollback, and exact
 partial/no-bind fallback counters) and updates `streaming_execution` fallback
-assertions; native manifest/patch series is now 13 patches / 29 files. R12.4 adds
+assertions; native manifest/patch series was 13 patches / 29 files at that
+milestone (14 after stabilization patch 0014). R12.4 adds
 CPU-safe `gpu_paged_kv_cpu_contract` tests (layout validation and CPU/unpaged
 refusal) and opt-in real CUDA paged-KV tests (`cuda_paged_kv_real`, 5 tests)
 for `GpuPagedKv`, `GpuPagedKvLayout`, `Context::gpu_paged_kv_*` and the shared
@@ -542,3 +549,17 @@ Clippy/rustfmt, safe RTX 3050 normal-path suites and the timestamp test 1/1.
 No hardware fault injection, GPU reset, device-loss or same-process recovery
 is claimed. See `docs/evidence/R15_NATIVE_OPERATION_SAFETY/` and
 `docs/evidence/R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS/`.
+
+### Engineering stabilization contract tests (2026-12-19)
+
+`ENGINEERING-STABILIZATION-HARMONIZATION` adds no public API or contract
+version and no new contract-type surface. It adds RTX 3050 ignored regression
+coverage in `cuda_expert_streaming_real`,
+`cuda_expert_demand_streaming_real`, `cuda_paged_kv_real`,
+`cuda_paged_kv_ownership_real`, `forge-staging` and the GPU foundation/async
+suites for teardown ordering, pre-existing binding rollback, staging deferred
+Drop/shared primary context, synchronous paged-KV lease retention and
+cross-call state; unit tests cover keepalive shutdown rejection and
+same-generation release-history rejection. See
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md)
+and [`CROSS_REPOSITORY_CONTRACT_MATRIX.md`](CROSS_REPOSITORY_CONTRACT_MATRIX.md).

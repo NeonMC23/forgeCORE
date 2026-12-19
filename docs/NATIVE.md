@@ -51,11 +51,13 @@ checkout, verifies/skips an already-applied series, and rebuilds incrementally.
 See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
 series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-**Current series (2026-12-19):** 13 ordered patches / 29 changed files on
+**Current series (2026-12-19):** **14 ordered patches / 29 changed files** on
 pinned `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`; patch 0013 adds
 native routed-expert model-storage fallback/coverage counters for the
-callback-scoped CUDA expert demand contract. Historical milestone paragraphs
-below mentioning 11/12 patches describe their milestone state.
+callback-scoped CUDA expert demand contract, and patch 0014 makes paged-KV
+CUDA metadata allocation/copy/free stream-ordered on the compute stream.
+Historical milestone paragraphs below mentioning 11/12/13 patches describe
+their milestone state.
 
 The tracked series adds several narrow capabilities:
 
@@ -656,3 +658,16 @@ FORGE_LLAMA_BUILD_DIR=build-cuda \
   cargo test -p forge-core --test cuda_expert_demand_streaming_real --locked \
     -- --ignored --nocapture --test-threads=1
 ```
+
+## Stream-ordered paged-KV metadata (patch 0014, 2026-12-19)
+
+`ENGINEERING-STABILIZATION-HARMONIZATION` adds additive patch
+`0014-paged-kv-metadata-stream-ordering.patch` on the same 29 changed files.
+The CUDA paged-KV metadata allocation, upload and free now use
+`cudaMallocAsync` / `cudaMemcpyAsync(..., ctx.stream())` /
+`cudaFreeAsync(..., ctx.stream())` so metadata is visible before the kernel
+launched on that stream and remains alive until stream-ordered completion,
+including non-blocking streams. The ordered series is **14 patches / 29
+changed files** on the unchanged `v0.5.0` pin. See
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md)
+for the P0 trace and RTX 3050 regressions.
