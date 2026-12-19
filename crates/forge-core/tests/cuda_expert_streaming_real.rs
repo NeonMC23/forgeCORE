@@ -1360,8 +1360,7 @@ fn native_cuda_context_drop_without_sync_cleans_model_bindings() {
         .collect();
     assert_eq!(routed.len(), 6);
     let mut owners = Vec::new();
-    let mut next_id = 700u64;
-    for tensor in &routed {
+    for (next_id, tensor) in (700u64..).zip(routed.iter()) {
         let layer = tensor.layer.expect("layer");
         let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
         assert_eq!(dtype, DType::F32);
@@ -1374,7 +1373,6 @@ fn native_cuda_context_drop_without_sync_cleans_model_bindings() {
             .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
             .expect("expert view");
         let id = next_id;
-        next_id += 1;
         streaming
             .gpu_expert_register_buffer(
                 view,

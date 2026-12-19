@@ -332,7 +332,9 @@ fn native_cuda_dense_async_event_ordering_and_lifecycle() {
         .release_dense_resource(1, 1)
         .expect("release in-flight dense resource");
     assert!(release.deferred, "async handle must retain resource lease");
-    assert_eq!(streaming.state().inflight_operations, 1);
+    // The GPU op may complete before this observation; the handle must still
+    // retain the resource lease until the completion handle is consumed.
+    assert!(streaming.state().inflight_operations <= 1);
     let out4 = inflight.wait().expect("wait lifecycle output");
     assert_eq!(streaming.state().inflight_operations, 0);
     assert_eq!(streaming.state().destroyed_resources, pre_destroyed);

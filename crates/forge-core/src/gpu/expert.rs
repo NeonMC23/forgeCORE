@@ -425,8 +425,8 @@ impl ExpertStore {
                 n_expert: descriptor.n_expert,
                 dtype: descriptor.dtype,
                 shape: descriptor.shape,
-                slice_bytes: slice_bytes,
-                device_pointer: device_pointer,
+                slice_bytes,
+                device_pointer,
             },
         );
         // Validate the tensor spec before returning; the registry core already exists.
