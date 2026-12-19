@@ -1,0 +1,40 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2515,12 +2515,13 @@
+     hdr->max_bias = desc->max_bias;
+     hdr->logit_softcap = desc->logit_softcap;
+     hdr->causal = desc->causal;
+-    // Each op gets a distinct stream-ordered metadata allocation so an
+-    // in-flight kernel for one layer is never overwritten by the next layer's
+-    // metadata upload.
++    // Each op gets a distinct metadata allocation whose copy, kernel launch
++    // and free are ordered on ctx.stream(): no default-stream race and no
++    // host/device metadata lifetime dependency on global synchronization.
+     void * dev = nullptr;
+-    CUDA_CHECK(cudaMalloc(&dev, host.size()));
+-    CUDA_CHECK(cudaMemcpy(dev, host.data(), host.size(), cudaMemcpyHostToDevice));
++    CUDA_CHECK(cudaMallocAsync(&dev, host.size(), ctx.stream()));
++    CUDA_CHECK(cudaMemcpyAsync(dev, host.data(), host.size(),
++            cudaMemcpyHostToDevice, ctx.stream()));
+     *out_dev = dev;
+     return static_cast<uint64_t>(host.size());
+ }
+@@ -2545,7 +2546,7 @@
+             static_cast<const int32_t *>(positions->data), static_cast<const int32_t *>(seq_ids->data),
+             n_tokens, static_cast<float *>(out->data));
+     CUDA_CHECK(cudaGetLastError());
+-    CUDA_CHECK(cudaFree(meta_dev));
++    CUDA_CHECK(cudaFreeAsync(meta_dev, ctx.stream()));
+     return bytes;
+ }
+ 
+@@ -2565,7 +2566,7 @@
+             static_cast<const int32_t *>(positions->data), static_cast<const int32_t *>(seq_ids->data),
+             n_tokens, static_cast<float *>(out->data), out->nb[1]);
+     CUDA_CHECK(cudaGetLastError());
+-    CUDA_CHECK(cudaFree(meta_dev));
++    CUDA_CHECK(cudaFreeAsync(meta_dev, ctx.stream()));
+     return bytes;
+ }
+ 

@@ -180,6 +180,15 @@
         "src/llama-context.cpp"
       ],
       "summary": "Native routed-expert model-storage fallback/coverage accounting: per-slot fallback counters on tracked expert slot tables (incremented only on actual CPU/CUDA MUL_MAT_ID model-storage fallback branches), eager tracking tables for all routed tensors when the first expert stream resource is registered, synchronized CUDA MUL_MAT_ID path for tracked tables, and additive C API `llama_context_expert_fallback_state` / `..._tensor_count` / `..._tensor_info` reporting aggregate and per-tensor fallback consumptions/bytes and bound/total expert counts."
+    },
+    {
+      "order": 14,
+      "path": "patches/0014-paged-kv-metadata-stream-ordering.patch",
+      "sha256": "dc5fe2f0a432e886ce44f71e27fad50f3a02bda8ed1b26e48a85c717f358754d",
+      "files": [
+        "ggml/src/ggml-cuda/ggml-cuda.cu"
+      ],
+      "summary": "Paged-KV CUDA metadata ordering/lifetime: stream-ordered cudaMallocAsync/cudaMemcpyAsync/cudaFreeAsync on ctx.stream() so metadata is visible to the paged KV kernel and freed only after stream-ordered kernel completion."
     }
   ],
   "applied_state": {
@@ -226,7 +235,7 @@
       "ggml/src/ggml-cpu/ops.cpp": "7a6c3a1b0d8a455f18f0470d8ea8c62126ecebf279953d4693feb9b6634dfc7e",
       "ggml/src/ggml-cpu/repack.cpp": "43170e3130b0c2b00ecc18aae201ba2a4bafd5f34224fa81d5bb1c43712ef620",
       "ggml/src/ggml-cuda/common.cuh": "a06310db3ff03438b016929312a3d82b9bc62a4283f3ccd87029da203c2a9da3",
-      "ggml/src/ggml-cuda/ggml-cuda.cu": "03d1dadeea302ef47f9cec54fd4afad9c272c680c8bc9060e01cff756d57f920",
+      "ggml/src/ggml-cuda/ggml-cuda.cu": "7153efa681061cb619aa65d4d33fd948832c801378625ac394b71fab990b94e5",
       "ggml/src/ggml-impl.h": "5e5c93f751580d3a3c6120834d21c9912438596a1a612f1068dd10496162209a",
       "ggml/src/ggml.c": "3ed824e67d3536521e84bd874e10affec99a0b6e57bc4f8a1068e9f546d91ce4",
       "include/llama.h": "4a966127fa1fc728980241d2c8f28b27e448e968b40fd5c5a9c8a509db0dae41",
