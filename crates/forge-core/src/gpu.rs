@@ -427,7 +427,16 @@ impl RuntimeInner {
             *alive = false;
             Ok(())
         } else {
-            Err(error_from_code(code))
+            // Native phase 2 erases the runtime even if a destructive CUDA
+            // call reported an error, so probe once more: NOT_FOUND proves the
+            // native handle is gone and prevents later callers from using a
+            // half-destroyed native runtime. Preserve the original diagnostic.
+            let first_error = error_from_code(code);
+            let second = unsafe { raw::fgpu_runtime_destroy(handle) };
+            if second == raw::FGPU_NOT_FOUND {
+                *alive = false;
+            }
+            Err(first_error)
         };
         drop(alive);
         self.note_quarantine_transition(previous_epoch);
@@ -2213,9 +2222,23 @@ impl GpuBuffer {
         &self,
     ) -> Result<RuntimeStreamingKeepalive, GpuError> {
         self.ensure_active()?;
+        let guard = self
+            .inner
+            .alive
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*guard {
+            return Err(GpuError::Shutdown);
+        }
+        if safety::process_restart_required() {
+            return Err(GpuError::DeviceUnavailable(
+                "process GPU safety state is quarantined; restart the process".to_string(),
+            ));
+        }
         self.inner
             .external_streaming_guards
             .fetch_add(1, Ordering::AcqRel);
+        drop(guard);
         Ok(RuntimeStreamingKeepalive {
             inner: Arc::clone(&self.inner),
         })
@@ -3551,5 +3574,36 @@ impl<'a> GpuTransferRequest<'a> {
             destination: GpuTransferEndpoint::buffer(destination, destination_offset),
             byte_length,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_keepalive_rejects_shutdown_runtime() {
+        let runtime = GpuRuntime::new().expect("GPU runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("CPU device")
+            .id;
+        let buffer = runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                16,
+                16,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("CPU host buffer");
+        runtime.shutdown().expect("runtime shutdown");
+        assert!(matches!(
+            buffer.runtime_streaming_keepalive(),
+            Err(GpuError::Shutdown)
+        ));
     }
 }

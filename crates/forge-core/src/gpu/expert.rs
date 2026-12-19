@@ -139,6 +139,7 @@ pub(crate) struct PreparedExpertSlice {
     pub device_pointer: *mut c_void,
     pub slice_bytes: u64,
     pub tensor_spec: ExpertTensorSpec,
+    pub keepalive: crate::gpu::RuntimeStreamingKeepalive,
 }
 
 struct ExpertSliceMeta {
@@ -307,6 +308,9 @@ pub(crate) fn prepare_expert_slice(
             info.placement
         )));
     }
+    // Hold the runtime keepalive across native pointer extraction so a
+    // concurrent GpuRuntime::shutdown cannot free this allocation first.
+    let keepalive = buffer.runtime_streaming_keepalive()?;
     let end = descriptor
         .byte_offset
         .checked_add(slice_bytes)
@@ -337,6 +341,7 @@ pub(crate) fn prepare_expert_slice(
         device_pointer: adjusted,
         slice_bytes,
         tensor_spec,
+        keepalive,
     })
 }
 
@@ -363,19 +368,25 @@ impl ExpertStore {
         &mut self,
         buffer: GpuBuffer,
         descriptor: &GpuExpertBufferDescriptor,
-        prepared: &PreparedExpertSlice,
+        prepared: PreparedExpertSlice,
         evidence: NativeBindingEvidence,
     ) -> Result<NativeStreamingObservation, GpuError> {
-        if let Some(existing) = self.specs.get(&prepared.tensor_spec.tensor_name) {
-            if existing != &prepared.tensor_spec {
+        let PreparedExpertSlice {
+            info,
+            device_pointer,
+            slice_bytes,
+            tensor_spec,
+            keepalive,
+        } = prepared;
+        if let Some(existing) = self.specs.get(&tensor_spec.tensor_name) {
+            if existing != &tensor_spec {
                 return Err(GpuError::InvalidArgument(format!(
                     "expert tensor {:?} metadata mismatch: existing {:?}, got {:?}",
-                    prepared.tensor_spec.tensor_name, existing, prepared.tensor_spec
+                    tensor_spec.tensor_name, existing, tensor_spec
                 )));
             }
         }
-        let keepalive = buffer.runtime_streaming_keepalive()?;
-        let ownership = match prepared.info.ownership {
+        let ownership = match info.ownership {
             GpuMemoryOwnership::Owned => NativeStreamingOwnership::RuntimeOwned,
             GpuMemoryOwnership::ExternalRegistered => NativeStreamingOwnership::Registered,
         };
@@ -386,15 +397,12 @@ impl ExpertStore {
             tensor_name: Some(descriptor.tensor_name.clone()),
             expert: Some(descriptor.expert),
             layer: Some(descriptor.layer),
-            byte_size: prepared.slice_bytes,
-            alignment: prepared
-                .info
-                .alignment
-                .max(GGML_CUDA_BUFFER_ALIGNMENT as u64),
+            byte_size: slice_bytes,
+            alignment: info.alignment.max(GGML_CUDA_BUFFER_ALIGNMENT as u64),
             placement: NativeStreamingPlacement::ExternalDevice,
             ownership,
             immutable: true,
-            device: Some(prepared.info.device),
+            device: Some(info.device),
         };
         let core = self
             .registry
@@ -407,10 +415,8 @@ impl ExpertStore {
                 evidence,
             )
             .map_err(map_streaming_error)?;
-        self.specs.insert(
-            prepared.tensor_spec.tensor_name.clone(),
-            prepared.tensor_spec.clone(),
-        );
+        self.specs
+            .insert(tensor_spec.tensor_name.clone(), tensor_spec.clone());
         self.slices.insert(
             (descriptor.resource_id, descriptor.resource_generation),
             ExpertSliceMeta {
@@ -419,12 +425,12 @@ impl ExpertStore {
                 n_expert: descriptor.n_expert,
                 dtype: descriptor.dtype,
                 shape: descriptor.shape,
-                slice_bytes: prepared.slice_bytes,
-                device_pointer: prepared.device_pointer,
+                slice_bytes: slice_bytes,
+                device_pointer: device_pointer,
             },
         );
         // Validate the tensor spec before returning; the registry core already exists.
-        if let Err(error) = self.bound_table_inputs(&prepared.tensor_spec.tensor_name) {
+        if let Err(error) = self.bound_table_inputs(&tensor_spec.tensor_name) {
             // Defensive: already validated, should never fail here.
             let _ = self
                 .registry
@@ -963,7 +969,7 @@ impl GpuExpertStreaming {
         };
         self.cached_tensors.clear();
         self.store
-            .validate_and_register(buffer, &descriptor, &prepared, evidence)
+            .validate_and_register(buffer, &descriptor, prepared, evidence)
     }
 
     fn build_bound_tensor(
@@ -1764,7 +1770,7 @@ impl ContextGpuExpertStreaming {
         };
         match self
             .store
-            .validate_and_register(buffer, &descriptor, &prepared, evidence)
+            .validate_and_register(buffer, &descriptor, prepared, evidence)
         {
             Ok(observation) => {
                 if self.runtime_owner.is_none() {

@@ -725,6 +725,9 @@ pub(crate) fn prepare_paged_kv_block(
             "paged KV K and V buffers belong to different R12.0 runtimes".to_string(),
         ));
     }
+    // Hold the runtime keepalive across native pointer extraction so a
+    // concurrent runtime shutdown cannot destroy the allocation first.
+    let keepalive = k_buffer.runtime_streaming_keepalive()?;
     let k_info = k_buffer.info()?;
     let v_info = v_buffer.info()?;
     if k_info.placement != GpuMemoryPlacement::DeviceLocal
@@ -785,7 +788,6 @@ pub(crate) fn prepare_paged_kv_block(
         GpuMemoryOwnership::Owned => NativeStreamingOwnership::RuntimeOwned,
         GpuMemoryOwnership::ExternalRegistered => NativeStreamingOwnership::Registered,
     };
-    let keepalive = k_buffer.runtime_streaming_keepalive()?;
     Ok(PreparedPagedKvBlock {
         k_ptr,
         v_ptr,

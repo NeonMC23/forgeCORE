@@ -765,6 +765,17 @@ impl NativeStreamingRegistry {
                 descriptor.resource_id
             )));
         }
+        if inner
+            .released
+            .contains_key(&(descriptor.resource_id, descriptor.resource_generation))
+        {
+            // A retired exact-generation tracker must never shadow a newer
+            // live allocation. Reusing an id requires a fresh generation.
+            return Err(StreamingError::Duplicate(format!(
+                "resource_id {} generation {} already has release history; use a fresh generation",
+                descriptor.resource_id, descriptor.resource_generation
+            )));
+        }
         let resource_id = descriptor.resource_id;
         let tracker = Rc::new(RefCell::new(ReleaseTracker::new(
             descriptor.resource_id,
@@ -2379,6 +2390,44 @@ mod tests {
         assert!(completion2.is_destroyed());
         assert_ne!(completion2.query().resource_generation, 1);
         assert_eq!(completion1.query(), before);
+    }
+
+    #[test]
+    fn register_rejects_reusing_released_same_generation() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 451, 1, true),
+                Box::new("old"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let lease = registry
+            .acquire_lease(451, 1, NativeStreamingLeaseMode::SharedRead)
+            .unwrap();
+        let (_, completion) = registry.release_with_completion(451, 1).unwrap();
+        assert!(completion.query().deferred);
+        let error = registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 451, 1, true),
+                Box::new("shadow"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, StreamingError::Duplicate(_)), "{error:?}");
+        drop(lease);
+        assert!(completion.is_destroyed());
+        // Fresh generation remains accepted, and old completion never observes it.
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 451, 2, true),
+                Box::new("new"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        assert_eq!(completion.query().resource_generation, 1);
+        assert!(completion.is_destroyed());
+        assert_eq!(registry.observation(451, 2).unwrap().resource_generation, 2);
     }
 
     #[test]
