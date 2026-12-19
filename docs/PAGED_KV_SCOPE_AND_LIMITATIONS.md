@@ -131,18 +131,21 @@ Initial pipeline scope is **single process, single device/context owner thread, 
 
 These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.
 
-## Convergence note (2026-12-19, preliminary)
+## Convergence note (2026-12-19, mutually acknowledged)
 
-RAMforge's independent architecture proposal and preliminary Checkpoint 3
-comparison (public RAMforge `main` `497d73aab8df1985f6fe39fd0163b5c239c80471`,
-`docs/research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/RAMFORGE_FORGECORE_BOUNDARY.md`
-§5A) provisionally classify B1 populated model fork, B2 generic
-`Context::memory()` mutation, B3 concurrent group mutation/native atomicity
-and paged-KV COW byte-rollback dependence as `OUT OF SCOPE` for the initial
-async expert pipeline, while keeping underlying blockers/conflicts open and
-requiring guards/future prerequisites. forgeCORE accepts these initial-scope
-exclusions subject to final Checkpoint 3/4 mutual acknowledgment; they do not
-resolve `D01`/`D02`/`D03`/`D08` or remove the existing RAMforge workaround
-conflict. The separate B2 provider fail-closed guard milestone remains
-required before combining GPU paged-KV with async jobs.
+RAMforge's independent architecture proposal, preliminary Checkpoint 3
+comparison (`497d73a`), and final Checkpoint 4 acceptance at public `main`
+`1305190395c230cf9a2afc51ffff2f4dee28d184` (issue #16 final comment
+`#issuecomment-7873321450`; pin `55166f9` unchanged) mutually confirm B1
+populated model fork, B2 generic `Context::memory()` mutation, B3 concurrent
+group mutation/native atomicity and paged-KV COW byte-rollback dependence as
+`OUT OF SCOPE` for the initial async expert pipeline/contract, with forgeCORE
+acceptance at `73d2610`. Underlying blockers/conflicts `D01`/`D02`/`D03`/
+`D08`/`XR-02` remain open and are not resolved by exclusion; guards/
+documentation and removal of new-pipeline reliance on the RAMforge
+`Memory::copy_seq` workaround are required. The separate B2 provider
+fail-closed guard milestone remains required before combining GPU paged-KV
+with async jobs; any future inclusion requires a separate provider contract/
+validation milestone. Initial contract scope is H2D expert transfer only, not
+paged-KV D2D/COW/fork.
 

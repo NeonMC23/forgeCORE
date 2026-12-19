@@ -147,21 +147,24 @@ This plan separates the mandated stages 0–5 and maps them to RAMforge's indepe
 
 **Explicit statement:** Stage 5 is not authorized, not started, and no pipeline/scheduler/prefetch/overlap code or speculative API is created by this design plan. Completing the design or adopting the provider baseline does not make the pipeline **GO**.
 
-## Convergence addendum (2026-12-19, proposed resolutions pending final acknowledgment)
+## Convergence addendum (2026-12-19, mutually acknowledged design conditions)
 
-For Stage 0/1 planning, forgeCORE proposed resolutions to the three open
-Checkpoint 3 points are in `docs/RAMFORGE_PROVIDER_CONTRACT.md` §5A: (1) source
-staging uses provider runtime-minted `HostPinned` buffer handles allocated/
-pooled under RAMforge host-budget/read-worker/pool policy, with the job
-retaining exact source handle/generation/read lease until completion/failure;
-borrowed external host slices and legacy raw staging buffers are excluded from
-first async job contract; (2) explicit provider shutdown refuses while
-unresolved new-contract jobs/retentions exist; RAMforge stops admission, drains
-and observes terminal proof, timeout leaves retained/refused, no auto-drain or
-handle invalidation as completion proof; (3) first-contract scope is H2D
-expert transfer only, with generic D2D job semantics explicitly out of scope
-for initial pipeline/first contract (documented for conditional future stage).
-These are proposals pending final RAMforge acknowledgment, not implementation
-authorization; readiness verdicts remain unchanged (implementation/overlap/
-production NO-GO).
+The three Stage 0/1 resolutions recorded in `docs/RAMFORGE_PROVIDER_CONTRACT.md`
+§5A/§6 are mutually accepted with conditions at design/planning level
+(RAMforge final acceptance `1305190395c230cf9a2afc51ffff2f4dee28d184`, issue #16
+`#issuecomment-7873321450`): (1) source staging uses provider runtime-minted
+`HostPinned` buffer handles allocated/pooled under RAMforge host-budget/
+read-worker/pool policy, with the job retaining exact source handle/generation/
+read lease until completion/failure; borrowed external host slices and legacy
+raw staging buffers are excluded from first async job contract; (2) explicit
+provider shutdown refuses `Busy` while unresolved new-contract jobs/retentions
+exist; RAMforge stops admission, drains and observes terminal proof, timeout
+leaves retained/refused, no auto-drain or handle invalidation as completion
+proof, process restart on quarantine/device loss; (3) first-contract scope is
+H2D expert transfer only, with generic D2D job semantics explicitly OUT OF
+SCOPE for initial pipeline/first contract (conditional future stage only).
+These conditions remain Stage 0 implementation prerequisites; they do not
+authorize implementation and readiness verdicts remain unchanged
+(implementation/pipeline/overlap/production NO-GO; manual validation NOT
+TESTED).
 

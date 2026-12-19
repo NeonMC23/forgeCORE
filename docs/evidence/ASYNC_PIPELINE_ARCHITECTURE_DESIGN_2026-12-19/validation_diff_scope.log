@@ -1,9 +1,8 @@
-=== design campaign diff-scope check (pre-final-commit working tree) ===
+=== design campaign diff-scope check ===
 base: 635cc40de1f7661694439f9933b3e6122aa7c35c
-head_base: 73d2610d24a0afe5a722d0c0b3698d7d5ab2e484
-tracked/working changes:
+head_base: c2817ce79035c68eb237c53d8b2f8f1ef8ca3d69
+changed/untracked during final update:
  M docs/DESIGN_EVIDENCE_INDEX.md
- M docs/FORGECORE_ASYNC_ARCHITECTURE.md
  M docs/IMPLEMENTATION_PHASE_PLAN.md
  M docs/PAGED_KV_SCOPE_AND_LIMITATIONS.md
  M docs/PROVIDER_COMPATIBILITY_DECISION.md
@@ -11,6 +10,25 @@ tracked/working changes:
  M docs/adr/0002-async-provider-contract-design.md
  M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/README.md
  M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/results/DESIGN_RESULTS.md
+ M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_diff_scope.log
  M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_docs_links.log
-?? docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_diff_scope.log
-?? docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_native_manifest.log
+cumulative changed paths from base (tracked commits + working tree):
+docs/API_COMPATIBILITY.md
+docs/ASYNC_PIPELINE_READINESS.md
+docs/CROSS_REPOSITORY_CONTRACT_MATRIX.md
+docs/DESIGN_EVIDENCE_INDEX.md
+docs/FORGECORE_ASYNC_ARCHITECTURE.md
+docs/IMPLEMENTATION_PHASE_PLAN.md
+docs/NATIVE_TRANSFER_LIFECYCLE.md
+docs/PAGED_KV_SCOPE_AND_LIMITATIONS.md
+docs/PROVIDER_COMPATIBILITY_DECISION.md
+docs/RAMFORGE_PROVIDER_CONTRACT.md
+docs/README.md
+docs/RESOURCE_OWNERSHIP_AND_COMPLETION.md
+docs/adr/0002-async-provider-contract-design.md
+docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/README.md
+docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/results/DESIGN_RESULTS.md
+docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_diff_scope.log
+docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_docs_links.log
+docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_native_manifest.log
+docs/roadmap/R13_R17_NATIVE_EXECUTION_ROADMAP.md

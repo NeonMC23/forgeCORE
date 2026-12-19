@@ -71,17 +71,17 @@ If RAMforge attempted async contract implementation while retaining pin `55166f9
 
 Any of these can invalidate the provider invariants in [`RESOURCE_OWNERSHIP_AND_COMPLETION.md`](RESOURCE_OWNERSHIP_AND_COMPLETION.md) and [`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md). Even if first async implementation used only R12.0 runtime buffers and avoided paged-KV entirely, context/observer teardown and runtime failure/keepalive/shutdown defects still apply to external expert destinations/publication and provider teardown. Therefore `CURRENT PIN SUFFICIENT` and `CONDITIONAL` are rejected; `INCONCLUSIVE` is not appropriate because source/commit evidence and committed regression logs are available at both revisions.
 
-## Convergence note (2026-12-19, preliminary)
+## Convergence note (2026-12-19, mutually acknowledged)
 
-RAMforge's independent compatibility decision and preliminary Checkpoint 3
-comparison (public RAMforge `main` `497d73aab8df1985f6fe39fd0163b5c239c80471`,
-pin `55166f9` unchanged) align on keeping the current pin during architecture
-design, separately authorizing a RAMforge provider-adoption phase before
-implementation relies on corrected provider behavior/patch 0014, and rebuilding
-and verifying a 14-patch/29-file native tree with API/ABI and regression
-evidence. RAMforge provisionally classifies the baseline-adoption row
-`AGREED WITH CONDITIONS`; forgeCORE accepts those conditions. No pin/native
-change occurs in this design campaign; final mutual Checkpoint 4 confirmation
-is recorded in `docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/results/DESIGN_RESULTS.md`
-and the Hub convergence record.
+RAMforge's independent compatibility decision, preliminary Checkpoint 3
+comparison (`497d73a`), and final Checkpoint 4 acceptance (`1305190395c230cf9a2afc51ffff2f4dee28d184`,
+issue #16 final comment `#issuecomment-7873321450`; pin `55166f9` unchanged)
+mutually accept the baseline-adoption row **`AGREED WITH CONDITIONS`**:
+keep pin `55166f9` during architecture design; separately authorize a RAMforge
+provider-adoption/native-rebuild phase targeting `635cc40` or verified
+equivalent (API/ABI review, 14-patch/29-file native rebuild/verification,
+verifier/reference update, CPU/hardware regressions) before implementation
+relies on corrected provider behavior/patch 0014; no mixed 13/14-patch native
+tree. No pin/native change occurs in this design campaign; adoption alone does
+not authorize async contract or pipeline implementation (still NO-GO).
 
