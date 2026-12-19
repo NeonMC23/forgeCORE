@@ -41,3 +41,15 @@ Manual validation **NOT TESTED**.
    policy milestone after the prerequisites in
    [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md); do not treat
    current synchronous callback contract as an overlapped scheduler.
+
+## Design follow-up (2026-12-19)
+
+This matrix records the stabilization campaign's read-only contract audit. The
+subsequent `ASYNC-PIPELINE-ARCHITECTURE-DESIGN-2026-12-19` design proposal and
+current convergence classifications (not an accepted public contract) are in
+[`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md); the
+`55166f9` vs `635cc40` provider-baseline decision is in
+[`PROVIDER_COMPATIBILITY_DECISION.md`](PROVIDER_COMPATIBILITY_DECISION.md).
+No public API/ABI/contract version, dependency pin or native patch was changed
+by the design campaign; manual validation remains **NOT TESTED**.
+

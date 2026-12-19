@@ -158,3 +158,26 @@ versioned async transfer/cancellation contract remain prerequisites. This
 campaign implemented no pipeline, scheduler, prefetch/overlap logic or
 speculative API; R16/R17 each retain the two independently gated workstreams
 defined above, and publication remains a separate approval decision.
+
+**Async architecture design proposal (2026-12-19, not implementation
+authorization):** the follow-up bounded design campaign
+`ASYNC-PIPELINE-ARCHITECTURE-DESIGN-2026-12-19` published independent
+provider architecture/lifecycle/ownership/paged-KV scope/baseline compatibility
+documents under [`../FORGECORE_ASYNC_ARCHITECTURE.md`](../FORGECORE_ASYNC_ARCHITECTURE.md),
+[`../NATIVE_TRANSFER_LIFECYCLE.md`](../NATIVE_TRANSFER_LIFECYCLE.md),
+[`../RESOURCE_OWNERSHIP_AND_COMPLETION.md`](../RESOURCE_OWNERSHIP_AND_COMPLETION.md),
+[`../PAGED_KV_SCOPE_AND_LIMITATIONS.md`](../PAGED_KV_SCOPE_AND_LIMITATIONS.md),
+[`../PROVIDER_COMPATIBILITY_DECISION.md`](../PROVIDER_COMPATIBILITY_DECISION.md),
+[`../RAMFORGE_PROVIDER_CONTRACT.md`](../RAMFORGE_PROVIDER_CONTRACT.md),
+[`../IMPLEMENTATION_PHASE_PLAN.md`](../IMPLEMENTATION_PHASE_PLAN.md) and
+[`../DESIGN_EVIDENCE_INDEX.md`](../DESIGN_EVIDENCE_INDEX.md), with proposed
+design ADR [`../adr/0002-async-provider-contract-design.md`](../adr/0002-async-provider-contract-design.md).
+The proposal keeps R16/R17 unstarted: initial first-pipeline scope explicitly
+excludes populated model paged-KV fork, generic `Context::memory()` surgery
+while GPU paged-KV is active, and native single-call group atomicity; provider
+implementation requires a separate RAMforge baseline-adoption phase and
+explicit cross-workstream contract acceptance. Readiness remains bounded
+design **Go with prerequisites**; async contract implementation, pipeline
+implementation, real overlap and production readiness **No-Go**. No code,
+tests, API/ABI, pin or native patch changed in the design campaign.
+

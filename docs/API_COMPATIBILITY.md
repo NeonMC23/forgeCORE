@@ -7,6 +7,13 @@ RAMforge consumes) and records the role and stability of `forge-sys` and
 `forge-staging`. It does not publish a release; the repository currently has
 no tags and all three crates remain at version `0.1.0`.
 
+**Async architecture design note (2026-12-19):** no asynchronous transfer
+contract, public API/ABI, contract-version constant or C layout is added or
+changed by the `ASYNC-PIPELINE-ARCHITECTURE-DESIGN-2026-12-19` design
+campaign. Its provider proposal and convergence status are documentation only:
+see `docs/RAMFORGE_PROVIDER_CONTRACT.md` and
+`docs/adr/0002-async-provider-contract-design.md`.
+
 **Current native series note (2026-12-19):** engineering stabilization adds
 additive patch `0014-paged-kv-metadata-stream-ordering.patch`; the verified
 series is **14 patches / 29 changed files** on unchanged upstream pin `v0.5.0`

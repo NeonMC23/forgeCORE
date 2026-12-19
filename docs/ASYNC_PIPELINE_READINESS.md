@@ -157,3 +157,24 @@ They do **not** establish arbitrary-model GPU inference, live in-flight
 cancellation, overlapped transfer/decode throughput, failure recovery after
 device loss, populated model fork, multi-thread mutation safety, performance
 improvement or manual validation (`NOT TESTED`).
+
+## Design follow-up (2026-12-19; `ASYNC-PIPELINE-ARCHITECTURE-DESIGN-2026-12-19`)
+
+An independent provider architecture proposal was published through the Hub
+after this assessment. See
+[`FORGECORE_ASYNC_ARCHITECTURE.md`](FORGECORE_ASYNC_ARCHITECTURE.md),
+[`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md),
+[`RESOURCE_OWNERSHIP_AND_COMPLETION.md`](RESOURCE_OWNERSHIP_AND_COMPLETION.md),
+[`PAGED_KV_SCOPE_AND_LIMITATIONS.md`](PAGED_KV_SCOPE_AND_LIMITATIONS.md),
+[`PROVIDER_COMPATIBILITY_DECISION.md`](PROVIDER_COMPATIBILITY_DECISION.md),
+[`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md),
+[`IMPLEMENTATION_PHASE_PLAN.md`](IMPLEMENTATION_PHASE_PLAN.md) and
+[`DESIGN_EVIDENCE_INDEX.md`](DESIGN_EVIDENCE_INDEX.md). The original
+assessment verdicts are **not changed**: bounded asynchronous architecture
+design **Go with prerequisites**; async contract implementation, pipeline
+implementation, real SSD→RAM→VRAM overlap and production readiness remain
+**No-Go**. The design is a proposal (not implemented and not yet an explicitly
+jointly accepted contract); provider baseline adoption before implementation
+is recommended as `ADOPTION REQUIRED BEFORE IMPLEMENTATION`. Manual validation
+remains **NOT TESTED**.
+
