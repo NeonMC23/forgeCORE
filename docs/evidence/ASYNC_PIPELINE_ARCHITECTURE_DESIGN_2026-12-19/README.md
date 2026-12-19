@@ -16,7 +16,9 @@ readiness verdicts, commits/push and Hub records.
   patch `0014-paged-kv-metadata-stream-ordering.patch`.
 - RAMforge public `main` inspected read-only: baseline `49b2521` at mission
   start; RAMforge independent Checkpoint 1 proposal published at docs commit
-  `dc84cb1` / follow-up addendum `f2d76ec` (pin `55166f9`, native 13/29).
+  `dc84cb1` / follow-up addendum `f2d76ec`; preliminary Checkpoint 3
+  comparison at `497d73a` (pin `55166f9`, native 13/29; no RAMforge edits by
+  forgeCORE).
 - Shared parent Project #6 item `PVTI_lAHOBCifs84BwXpczhTEUfs`; forgeCORE
   tracking issue #6/item `PVTI_lAHOBCifs84BwXpczhTEVJw`; RAMforge tracking
   issue #15/item `PVTI_lAHOBCifs84BwXpczhTEUVs`, handoff issue #16.

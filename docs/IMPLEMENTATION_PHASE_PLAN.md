@@ -1,7 +1,7 @@
 # Implementation phase plan — future async provider contract
 
 **Status:** **PROPOSAL / PLANNING ONLY — NOT IMPLEMENTATION AUTHORIZATION.** None of the stages below is authorized by this design campaign or by Hub documentation. Each implementation/validation stage requires a separate explicit mission decision, Hub coordination record and readiness-gate review. Current readiness verdicts remain: bounded asynchronous architecture design **GO WITH PREREQUISITES**; async contract implementation **NO-GO**; pipeline implementation **NO-GO**; real SSD→RAM→VRAM overlap **NO-GO**; production readiness **NO-GO**.  
-**Baseline:** forgeCORE public `main` at checkpoint 1 `fe7bb2e` (initial baseline `635cc40`; code/contract `55166f9`; native 14 patches/29 files at `635cc40`); RAMforge proposal inspected read-only at `f2d76ec`/`dc84cb1` (pin `55166f9`, native 13/29). **Manual validation:** **NOT TESTED**.
+**Baseline:** forgeCORE public `main` at checkpoint 2 `d5528eb`/resolution update `73d2610` (initial baseline `635cc40`; code/contract `55166f9`; native 14 patches/29 files at `635cc40`); RAMforge independent proposal inspected read-only at `dc84cb1`/`f2d76ec` and preliminary comparison at `497d73a` (pin `55166f9`, native 13/29). **Manual validation:** **NOT TESTED**.
 
 Cross-references: [`FORGECORE_ASYNC_ARCHITECTURE.md`](FORGECORE_ASYNC_ARCHITECTURE.md), [`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md), [`RESOURCE_OWNERSHIP_AND_COMPLETION.md`](RESOURCE_OWNERSHIP_AND_COMPLETION.md), [`PAGED_KV_SCOPE_AND_LIMITATIONS.md`](PAGED_KV_SCOPE_AND_LIMITATIONS.md), [`PROVIDER_COMPATIBILITY_DECISION.md`](PROVIDER_COMPATIBILITY_DECISION.md), [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md).
 

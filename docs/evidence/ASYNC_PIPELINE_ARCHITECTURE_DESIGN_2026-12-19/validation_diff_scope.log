@@ -1,0 +1,16 @@
+=== design campaign diff-scope check (pre-final-commit working tree) ===
+base: 635cc40de1f7661694439f9933b3e6122aa7c35c
+head_base: 73d2610d24a0afe5a722d0c0b3698d7d5ab2e484
+tracked/working changes:
+ M docs/DESIGN_EVIDENCE_INDEX.md
+ M docs/FORGECORE_ASYNC_ARCHITECTURE.md
+ M docs/IMPLEMENTATION_PHASE_PLAN.md
+ M docs/PAGED_KV_SCOPE_AND_LIMITATIONS.md
+ M docs/PROVIDER_COMPATIBILITY_DECISION.md
+ M docs/RAMFORGE_PROVIDER_CONTRACT.md
+ M docs/adr/0002-async-provider-contract-design.md
+ M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/README.md
+ M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/results/DESIGN_RESULTS.md
+ M docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_docs_links.log
+?? docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_diff_scope.log
+?? docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/validation_native_manifest.log
