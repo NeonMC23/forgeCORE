@@ -326,6 +326,45 @@ pub struct StreamingExecutionState {
     pub total_copy_bytes: u64,
 }
 
+/// Native model-storage fallback observation contract version.
+pub const EXPERT_FALLBACK_CONTRACT_VERSION: u32 = 1;
+
+/// Per-routed-tensor native fallback/coverage observation.
+///
+/// `fallback_consumptions` counts actual selected `(tensor, expert)` slots
+/// executed from model-owned storage while not externally bound.
+/// `fallback_bytes` is `fallback_consumptions * slice_bytes`.
+/// `bound_experts`/`total_experts` report current external binding coverage for
+/// the tensor; fallback counters persist across bind/unbind cycles for the
+/// lifetime of the loaded model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertFallbackTensorObservation {
+    pub tensor_name: String,
+    pub layer: u32,
+    pub slice_bytes: u64,
+    pub bound_experts: u64,
+    pub total_experts: u64,
+    pub fallback_consumptions: u64,
+    pub fallback_bytes: u64,
+}
+
+/// Native model-level routed-expert fallback/coverage observation.
+///
+/// Counters increment only on the CPU/CUDA `MUL_MAT_ID` model-storage fallback
+/// branch when an actually selected slot is not externally bound. External
+/// consumption is reported separately via per-resource `consume_count`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpertFallbackObservation {
+    pub contract_version: u32,
+    pub total_routed_tensors: u64,
+    pub tracked_tensors: u64,
+    pub bound_experts: u64,
+    pub total_experts: u64,
+    pub fallback_consumptions: u64,
+    pub fallback_bytes: u64,
+    pub tensors: Vec<ExpertFallbackTensorObservation>,
+}
+
 /// Observer contract for dynamic callback-scoped expert streaming.
 ///
 /// `on_expert_demand` runs after actual top-k completion and before MoE
@@ -485,6 +524,11 @@ impl<'a> StreamingExecution<'a> {
             resource_generation,
             expected_binding_generation,
         )
+    }
+
+    /// Query current native model-storage fallback and binding coverage counters.
+    pub fn fallback_observation(&self) -> Result<ExpertFallbackObservation, StreamingError> {
+        expert_fallback_observation_impl(self.raw)
     }
 
     /// Query current unified streaming execution state (including observations).
@@ -1034,6 +1078,80 @@ pub(crate) fn streaming_resources_impl(
         resources.push(parse_resource_info(&raw)?);
     }
     Ok(resources)
+}
+
+pub(crate) fn expert_fallback_observation_impl(
+    raw_ctx: *mut forge_sys::llama_context,
+) -> Result<ExpertFallbackObservation, StreamingError> {
+    if raw_ctx.is_null() {
+        return Err(StreamingError::InvalidArgument(
+            "null context for expert fallback observation".to_string(),
+        ));
+    }
+    let mut raw = forge_sys::llama_expert_fallback_state::default();
+    // SAFETY: raw context is live for the call; out is valid writable memory.
+    let status = unsafe { forge_sys::llama_context_expert_fallback_state(raw_ctx, &mut raw) };
+    if status != forge_sys::stream::OK {
+        return Err(map_stream_status("expert_fallback_state", status, 0));
+    }
+    if raw.contract_version != EXPERT_FALLBACK_CONTRACT_VERSION {
+        return Err(StreamingError::Unsupported(format!(
+            "native expert fallback contract version {} is unsupported (expected {})",
+            raw.contract_version, EXPERT_FALLBACK_CONTRACT_VERSION
+        )));
+    }
+    // SAFETY: raw context is live; pure count query.
+    let count = unsafe { forge_sys::llama_context_expert_fallback_tensor_count(raw_ctx) };
+    if count < 0 {
+        return Err(map_stream_status("expert_fallback_tensor_count", count, 0));
+    }
+    let mut tensors = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let mut info = forge_sys::llama_expert_fallback_tensor_info::default();
+        // SAFETY: raw context live; index in range; info writable.
+        let status = unsafe {
+            forge_sys::llama_context_expert_fallback_tensor_info(raw_ctx, index, &mut info)
+        };
+        if status != forge_sys::stream::OK {
+            return Err(map_stream_status("expert_fallback_tensor_info", status, 0));
+        }
+        let layer = u32::try_from(info.layer).map_err(|_| {
+            StreamingError::Unsupported(format!(
+                "native expert fallback tensor has invalid layer {}",
+                info.layer
+            ))
+        })?;
+        let raw_name = info
+            .tensor_name
+            .iter()
+            .position(|&c| c == 0)
+            .map(|len| &info.tensor_name[..len])
+            .unwrap_or(&info.tensor_name);
+        // SAFETY: c_char bytes sliced only for lossy UTF-8 conversion.
+        let tensor_name = String::from_utf8_lossy(unsafe {
+            std::slice::from_raw_parts(raw_name.as_ptr().cast::<u8>(), raw_name.len())
+        })
+        .into_owned();
+        tensors.push(ExpertFallbackTensorObservation {
+            tensor_name,
+            layer,
+            slice_bytes: info.slice_bytes,
+            bound_experts: info.bound_experts,
+            total_experts: info.total_experts,
+            fallback_consumptions: info.fallback_consumptions,
+            fallback_bytes: info.fallback_bytes,
+        });
+    }
+    Ok(ExpertFallbackObservation {
+        contract_version: raw.contract_version,
+        total_routed_tensors: raw.total_routed_tensors,
+        tracked_tensors: raw.tracked_tensors,
+        bound_experts: raw.bound_experts,
+        total_experts: raw.total_experts,
+        fallback_consumptions: raw.fallback_consumptions,
+        fallback_bytes: raw.fallback_bytes,
+        tensors,
+    })
 }
 
 pub(crate) fn streaming_state_impl(

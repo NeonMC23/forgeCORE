@@ -179,6 +179,14 @@ impl Context {
         streaming_state_impl(self.raw)
     }
 
+    /// Query native model-storage fallback and external binding coverage
+    /// counters for routed experts.
+    pub fn expert_fallback_observation(
+        &self,
+    ) -> Result<crate::streaming::ExpertFallbackObservation, StreamingError> {
+        crate::streaming::expert_fallback_observation_impl(self.raw)
+    }
+
     /// Copy out bytes currently owned by a safely registered resource (for
     /// inspection or COW preparation). This is a diagnostic copy out of the
     /// safe store, not a native execution copy.
@@ -196,6 +204,12 @@ impl Context {
         if self.expert_observer.is_some() {
             return Err(StreamingError::Conflict(
                 "a classic ExpertDemandHandler is already installed; only one native expert observer may be active"
+                    .to_string(),
+            ));
+        }
+        if self.gpu_expert_observer.is_some() {
+            return Err(StreamingError::Conflict(
+                "a GPU expert demand handler is already installed; only one native expert observer may be active"
                     .to_string(),
             ));
         }

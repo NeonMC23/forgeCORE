@@ -2,12 +2,21 @@
 //!
 //! These methods attach external CUDA expert resources to the loaded GPU
 //! model's routed-expert tensors (`tensor->expert_data`) and use the same
-//! shared `native_streaming` lifecycle as the standalone `GpuExpertStreaming`
-//! API. Native ggml CUDA `MUL_MAT_ID` consumes the bound external device
-//! pointers directly through patch 0010.
+//! shared `native_streaming` lifecycle as the standalone
+//! `GpuExpertStreaming` API. Native ggml CUDA `MUL_MAT_ID` consumes the bound
+//! external device pointers directly through patch 0010.
+//!
+//! The additive demand handler methods extend this store with callback-scoped
+//! CUDA expert preparation during active decode. They reuse the native
+//! scheduler expert-observer boundary and never expose a quiescent-boundary
+//! binding as callback-scoped dynamic behavior.
 
 use super::Context;
 use crate::gpu::expert::{ContextGpuExpertStreaming, GpuExpertBufferDescriptor};
+use crate::gpu::expert_demand::{
+    gpu_expert_demand_trampoline, gpu_expert_release_trampoline, GpuExpertDemandHandler,
+    GpuExpertObserverState,
+};
 use crate::gpu::safety::{GpuResourceSafetyObservation, GpuStreamingSafetyObservation};
 use crate::gpu::GpuBuffer;
 use crate::gpu::{GpuDeviceId, GpuError, GpuRuntime};
@@ -17,14 +26,54 @@ use crate::native_streaming::{
     NativeStreamingState,
 };
 use crate::streaming::StreamingBindOutcome;
+use std::cell::RefMut;
+use std::os::raw::c_void;
+use std::rc::Rc;
+
+fn map_gpu_expert_observer_status(operation: &'static str, rc: i32) -> GpuError {
+    use forge_sys::expert as native;
+    match rc {
+        native::ERR_BUSY => GpuError::Busy(
+            "GPU expert demand handler cannot be changed while execution or active windows exist"
+                .to_string(),
+        ),
+        native::ERR_INVALID_ARGUMENT => {
+            GpuError::InvalidArgument(format!("{operation}: invalid expert observer request"))
+        }
+        other => GpuError::Internal(format!("{operation} failed with native status {other}")),
+    }
+}
 
 impl Context {
+    fn gpu_expert_store(
+        &self,
+    ) -> Result<&Rc<std::cell::RefCell<ContextGpuExpertStreaming>>, GpuError> {
+        self.gpu_expert_streaming.as_ref().ok_or_else(|| {
+            GpuError::InvalidState(
+                "GPU expert streaming is not open for this context; call gpu_expert_streaming_open first"
+                    .to_string(),
+            )
+        })
+    }
+
+    fn gpu_expert_store_mut(&self) -> Result<RefMut<'_, ContextGpuExpertStreaming>, GpuError> {
+        self.ensure_gpu_usable()?;
+        let cell = self.gpu_expert_store()?;
+        cell.try_borrow_mut().map_err(|_| {
+            GpuError::Busy(
+                "GPU expert store is already borrowed by a callback or active operation"
+                    .to_string(),
+            )
+        })
+    }
+
     /// Bounded safety observation for the context-attached GPU expert store.
     /// Read-only and available after quarantine.
     pub fn gpu_expert_safety_observation(&self) -> Result<GpuStreamingSafetyObservation, GpuError> {
-        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
-            GpuError::InvalidState("GPU expert streaming is not open".to_string())
-        })?;
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
         Ok(state.safety_observation())
     }
 
@@ -34,9 +83,10 @@ impl Context {
         resource_id: u64,
         generation: u64,
     ) -> Result<GpuResourceSafetyObservation, GpuError> {
-        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
-            GpuError::InvalidState("GPU expert streaming is not open".to_string())
-        })?;
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
         state.resource_safety(resource_id, generation)
     }
 
@@ -63,18 +113,97 @@ impl Context {
             ));
         }
         let state = ContextGpuExpertStreaming::new(runtime, device)?;
-        self.gpu_expert_streaming = Some(Box::new(state));
+        self.gpu_expert_streaming = Some(Rc::new(std::cell::RefCell::new(state)));
         Ok(())
     }
 
-    fn gpu_expert_state_mut(&mut self) -> Result<&mut ContextGpuExpertStreaming, GpuError> {
+    /// Install a callback-scoped CUDA demand handler for this GPU model
+    /// context. Requires [`Self::gpu_expert_streaming_open`] first; mutually
+    /// exclusive with the classic and R11.8 CPU streaming expert observers.
+    ///
+    /// The handler runs synchronously on the decode thread after actual top-k
+    /// selection and before routed CUDA `MUL_MAT_ID`, and after the routed
+    /// output (or cancellation). All callback resource mutations require this
+    /// context to be the sole active and sole in-flight context; reentrant
+    /// handler invocation and returning window id `0` or an already-active
+    /// window id are rejected and roll back window resources.
+    pub fn set_gpu_expert_demand_handler(
+        &mut self,
+        handler: Box<dyn GpuExpertDemandHandler>,
+    ) -> Result<(), GpuError> {
         self.ensure_gpu_usable()?;
-        self.gpu_expert_streaming.as_deref_mut().ok_or_else(|| {
-            GpuError::InvalidState(
-                "GPU expert streaming is not open for this context; call gpu_expert_streaming_open first"
+        if self.expert_observer.is_some() || self.streaming_observer.is_some() {
+            return Err(GpuError::InvalidState(
+                "another expert demand handler is already installed; clear it first".to_string(),
+            ));
+        }
+        let store = self.gpu_expert_store()?.clone();
+        // SAFETY: model_raw is live for the context lifetime; pure getter.
+        let gpu_layers = unsafe { forge_sys::llama_model_effective_gpu_layers(self.model_raw) };
+        if gpu_layers <= 0 {
+            return Err(GpuError::Unsupported(
+                "GPU expert demand streaming requires a GPU-offloaded model (effective GPU layers > 0)"
                     .to_string(),
-            )
-        })
+            ));
+        }
+        if let Some(state) = &self.gpu_expert_observer {
+            let observer = forge_sys::llama_expert_demand_observer {
+                on_demand: Some(gpu_expert_demand_trampoline),
+                on_release: Some(gpu_expert_release_trampoline),
+                user_data: (&**state as *const GpuExpertObserverState)
+                    .cast_mut()
+                    .cast::<c_void>(),
+                reserved: 0,
+            };
+            let rc =
+                unsafe { forge_sys::llama_context_set_expert_demand_observer(self.raw, &observer) };
+            if rc != forge_sys::expert::OK {
+                return Err(map_gpu_expert_observer_status(
+                    "set_gpu_expert_demand_handler",
+                    rc,
+                ));
+            }
+            state.replace_handler(handler);
+            return Ok(());
+        }
+        let state = Box::new(GpuExpertObserverState::new(self.raw, store, handler));
+        let observer = forge_sys::llama_expert_demand_observer {
+            on_demand: Some(gpu_expert_demand_trampoline),
+            on_release: Some(gpu_expert_release_trampoline),
+            user_data: (&*state as *const GpuExpertObserverState)
+                .cast_mut()
+                .cast::<c_void>(),
+            reserved: 0,
+        };
+        let rc =
+            unsafe { forge_sys::llama_context_set_expert_demand_observer(self.raw, &observer) };
+        if rc != forge_sys::expert::OK {
+            return Err(map_gpu_expert_observer_status(
+                "set_gpu_expert_demand_handler",
+                rc,
+            ));
+        }
+        self.gpu_expert_observer = Some(state);
+        Ok(())
+    }
+
+    /// Remove the callback-scoped CUDA demand handler safely while idle
+    /// (busy/active-window refuses with `Busy`).
+    pub fn clear_gpu_expert_demand_handler(&mut self) -> Result<(), GpuError> {
+        if self.gpu_expert_observer.is_none() {
+            return Ok(());
+        }
+        let rc = unsafe {
+            forge_sys::llama_context_set_expert_demand_observer(self.raw, std::ptr::null())
+        };
+        if rc != forge_sys::expert::OK {
+            return Err(map_gpu_expert_observer_status(
+                "clear_gpu_expert_demand_handler",
+                rc,
+            ));
+        }
+        self.gpu_expert_observer = None;
+        Ok(())
     }
 
     /// Register one externally managed CUDA routed-expert slice on the loaded
@@ -87,7 +216,7 @@ impl Context {
         descriptor: GpuExpertBufferDescriptor,
     ) -> Result<NativeStreamingObservation, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_state_mut()?;
+        let mut state = self.gpu_expert_store_mut()?;
         state.register_expert_buffer(raw, buffer, descriptor)
     }
 
@@ -102,11 +231,11 @@ impl Context {
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_state_mut()?;
+        let mut state = self.gpu_expert_store_mut()?;
         state.bind_expert_group(raw, tensor_name, resources, expected_binding_generation)
     }
 
-    /// Unbind a group of model-level expert resources atomically.
+    /// Atomically unbind a group of model-level expert resources atomically.
     pub fn gpu_expert_unbind_group(
         &mut self,
         tensor_name: &str,
@@ -114,7 +243,7 @@ impl Context {
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_state_mut()?;
+        let mut state = self.gpu_expert_store_mut()?;
         state.unbind_expert_group(raw, tensor_name, resources, expected_binding_generation)
     }
 
@@ -127,7 +256,7 @@ impl Context {
         resource_generation: u64,
     ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_state_mut()?;
+        let mut state = self.gpu_expert_store_mut()?;
         state.release_expert_buffer(raw, resource_id, resource_generation)
     }
 
@@ -145,7 +274,7 @@ impl Context {
         GpuError,
     > {
         let raw = self.raw;
-        let state = self.gpu_expert_state_mut()?;
+        let mut state = self.gpu_expert_store_mut()?;
         state.release_expert_buffer_with_completion(raw, resource_id, resource_generation)
     }
 
@@ -154,9 +283,10 @@ impl Context {
         resource_id: u64,
         resource_generation: u64,
     ) -> Result<NativeStreamingReleaseCompletion, GpuError> {
-        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
-            GpuError::InvalidState("GPU expert streaming is not open".to_string())
-        })?;
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
         state.release_completion(resource_id, resource_generation)
     }
 
@@ -166,35 +296,39 @@ impl Context {
         resource_generation: u64,
     ) -> Result<NativeStreamingObservation, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
-            GpuError::InvalidState("GPU expert streaming is not open".to_string())
-        })?;
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
         state.sync_from_native(raw)?;
         state.observation(resource_id, resource_generation)
     }
 
     pub fn gpu_expert_resources(&self) -> Result<Vec<NativeStreamingObservation>, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
-            GpuError::InvalidState("GPU expert streaming is not open".to_string())
-        })?;
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
         state.sync_from_native(raw)?;
         Ok(state.resources())
     }
 
     pub fn gpu_expert_state(&self) -> Result<NativeStreamingState, GpuError> {
         let raw = self.raw;
-        let state = self.gpu_expert_streaming.as_deref().ok_or_else(|| {
-            GpuError::InvalidState("GPU expert streaming is not open".to_string())
-        })?;
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
         state.sync_from_native(raw)?;
         Ok(state.state())
     }
 
     pub fn gpu_expert_bound_ids(&self, tensor_name: &str) -> Result<Vec<u32>, GpuError> {
-        self.gpu_expert_streaming
-            .as_deref()
-            .ok_or_else(|| GpuError::InvalidState("GPU expert streaming is not open".to_string()))?
-            .bound_expert_ids(tensor_name)
+        let cell = self.gpu_expert_store()?;
+        let state = cell
+            .try_borrow()
+            .map_err(|_| GpuError::Busy("GPU expert store is currently borrowed".to_string()))?;
+        state.bound_expert_ids(tensor_name)
     }
 }

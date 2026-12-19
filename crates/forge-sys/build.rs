@@ -421,6 +421,33 @@ const STRUCTS: &[StructSpec] = &[
         ),
     },
     StructSpec {
+        name: "llama_expert_fallback_state",
+        fields: fields!(
+            "fallback_consumptions" => "fallback_consumptions",
+            "fallback_bytes" => "fallback_bytes",
+            "total_routed_tensors" => "total_routed_tensors",
+            "tracked_tensors" => "tracked_tensors",
+            "bound_experts" => "bound_experts",
+            "total_experts" => "total_experts",
+            "reserved" => "reserved",
+            "contract_version" => "contract_version",
+            "reserved2" => "reserved2",
+        ),
+    },
+    StructSpec {
+        name: "llama_expert_fallback_tensor_info",
+        fields: fields!(
+            "slice_bytes" => "slice_bytes",
+            "fallback_consumptions" => "fallback_consumptions",
+            "fallback_bytes" => "fallback_bytes",
+            "bound_experts" => "bound_experts",
+            "total_experts" => "total_experts",
+            "layer" => "layer",
+            "reserved" => "reserved",
+            "tensor_name" => "tensor_name",
+        ),
+    },
+    StructSpec {
         name: "llama_batch",
         fields: fields!(
             "n_tokens" => "n_tokens",

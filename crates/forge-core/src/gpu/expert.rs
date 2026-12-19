@@ -19,8 +19,8 @@ use crate::gpu::safety::{
     GpuStreamingSafetyObservation,
 };
 use crate::gpu::{
-    GpuBuffer, GpuBufferInfo, GpuDeviceId, GpuError, GpuMemoryOwnership, GpuMemoryPlacement,
-    GpuRuntime,
+    GpuBuffer, GpuBufferInfo, GpuDeviceId, GpuError, GpuMemoryAccess, GpuMemoryOwnership,
+    GpuMemoryPlacement, GpuRuntime, GpuTransferRequest,
 };
 use crate::native_streaming::{
     NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
@@ -37,6 +37,25 @@ use std::os::raw::{c_int, c_longlong};
 
 /// Version of the CUDA external-expert streaming contract.
 pub const CUDA_EXPERT_STREAMING_CONTRACT_VERSION: u32 = 1;
+
+/// Version of the callback-scoped CUDA expert demand contract.
+pub const CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION: u32 = 1;
+
+/// Result of one callback-scoped synchronous host-to-device expert upload.
+///
+/// `byte_length` is the explicit uploaded slice size and `host_staging_bytes`
+/// is the internal pinned staging allocation (identical to `byte_length` in
+/// this first version). Native execution copy accounting remains separate and
+/// zero (`copied_bytes = 0`) for direct external-expert consumption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuExpertUploadReport {
+    pub contract_version: u32,
+    pub device: GpuDeviceId,
+    pub offset: u64,
+    pub byte_length: u64,
+    pub host_staging_bytes: u64,
+    pub stream_wait_ns: u64,
+}
 
 const PROC_CREATE_EXPERT_BUFFER: &str = "ggml_backend_cuda_buffer_from_expert_ptrs";
 const PROC_GET_EXPERT_PTR: &str = "ggml_backend_cuda_buffer_get_expert_ptr";
@@ -144,7 +163,7 @@ type BoundExpertEntry = (
 );
 type BoundExpertTable = BTreeMap<u32, BoundExpertEntry>;
 
-fn map_streaming_error(error: StreamingError) -> GpuError {
+pub(crate) fn map_streaming_error(error: StreamingError) -> GpuError {
     match error {
         StreamingError::InvalidArgument(message) => GpuError::InvalidArgument(message),
         StreamingError::Unsupported(message) => GpuError::Unsupported(message),
@@ -1526,11 +1545,142 @@ impl ContextGpuExpertStreaming {
         let procs = resolve_cuda_expert_procs(runtime, device)?;
         Ok(Self {
             store: ExpertStore::new(),
-            runtime_owner: None,
+            runtime_owner: Some(runtime.owner_inner()),
             device,
             procs,
             backend_name: format!("CUDA{}", procs.cuda_ordinal),
         })
+    }
+
+    pub(crate) fn device(&self) -> GpuDeviceId {
+        self.device
+    }
+
+    fn runtime_handle(&self) -> Result<GpuRuntime, GpuError> {
+        let owner = self.runtime_owner.as_ref().ok_or_else(|| {
+            GpuError::InvalidState("context GPU expert runtime owner is unavailable".to_string())
+        })?;
+        Ok(GpuRuntime::from_inner(std::sync::Arc::clone(owner)))
+    }
+
+    /// Allocate one R12.0 device-local buffer on this expert session's device.
+    pub(crate) fn allocate_device_buffer(&self, byte_len: u64) -> Result<GpuBuffer, GpuError> {
+        if byte_len == 0 {
+            return Err(GpuError::InvalidArgument(
+                "expert device allocation must be non-empty".to_string(),
+            ));
+        }
+        self.runtime_handle()?
+            .allocate_device(self.device, byte_len)
+    }
+
+    /// Synchronously upload host bytes into a device-local R12.0 buffer that
+    /// belongs to this session's runtime/device. The caller remains the owner
+    /// of `target`; this helper creates temporary pinned host staging, submits
+    /// one targeted H2D transfer on the runtime default stream and waits for
+    /// that transfer only (no global device/backend synchronization).
+    pub(crate) fn upload_host_bytes(
+        &mut self,
+        target: &GpuBuffer,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<GpuExpertUploadReport, GpuError> {
+        if bytes.is_empty() {
+            return Err(GpuError::InvalidArgument(
+                "expert host upload must be non-empty".to_string(),
+            ));
+        }
+        if target.device() != self.device {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert upload target device {} does not match expert session device {}",
+                target.device().index(),
+                self.device.index()
+            )));
+        }
+        let owner = self.runtime_owner.as_ref().ok_or_else(|| {
+            GpuError::InvalidState("context GPU expert runtime owner is unavailable".to_string())
+        })?;
+        if !target.belongs_to_runtime(owner) {
+            return Err(GpuError::InvalidArgument(
+                "expert upload target belongs to a different R12.0 GPU runtime".to_string(),
+            ));
+        }
+        let info = target.info()?;
+        if info.placement != GpuMemoryPlacement::DeviceLocal {
+            return Err(GpuError::Unsupported(format!(
+                "expert upload target must be device-local; got {:?}",
+                info.placement
+            )));
+        }
+        if info.access != GpuMemoryAccess::ReadWrite {
+            return Err(GpuError::Unsupported(
+                "expert upload target must be a writable device buffer".to_string(),
+            ));
+        }
+        let byte_len = bytes.len() as u64;
+        let end = offset
+            .checked_add(byte_len)
+            .ok_or_else(|| GpuError::InvalidArgument("expert upload range overflow".to_string()))?;
+        if end > info.byte_length {
+            return Err(GpuError::SizeMismatch(format!(
+                "expert upload range [{}..{}) exceeds target length {}",
+                offset, end, info.byte_length
+            )));
+        }
+        let runtime = GpuRuntime::from_inner(std::sync::Arc::clone(owner));
+        let mut staging = runtime.allocate_host_pinned(self.device, byte_len)?;
+        staging.write_host(0, bytes)?;
+        let stream = runtime.default_stream(self.device)?;
+        let transfer = runtime.submit_transfer(
+            &stream,
+            GpuTransferRequest::between(&staging, 0, target, offset, byte_len),
+        )?;
+        let report = transfer.wait()?;
+        drop(transfer);
+        if !report.completed || report.byte_length != byte_len {
+            return Err(GpuError::Internal(
+                "expert host upload transfer did not complete with the requested length"
+                    .to_string(),
+            ));
+        }
+        staging.release()?;
+        Ok(GpuExpertUploadReport {
+            contract_version: CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
+            device: self.device,
+            offset,
+            byte_length: byte_len,
+            host_staging_bytes: byte_len,
+            stream_wait_ns: report.wait_ns,
+        })
+    }
+
+    pub(crate) fn unbind_expert_buffer(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        resource_id: u64,
+        resource_generation: u64,
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        let observation = self.store.observation(resource_id, resource_generation)?;
+        if !observation.bound {
+            return Err(GpuError::InvalidState(format!(
+                "expert resource {resource_id} is not bound"
+            )));
+        }
+        let tensor_name = observation.tensor_name.ok_or_else(|| {
+            GpuError::InvalidState(format!(
+                "bound expert resource {resource_id} is missing its tensor name"
+            ))
+        })?;
+        self.unbind_expert_group(
+            raw_ctx,
+            &tensor_name,
+            &[NativeStreamingResourceRef::new(
+                resource_id,
+                resource_generation,
+            )],
+            expected_binding_generation,
+        )
     }
 
     pub(crate) fn register_expert_buffer(

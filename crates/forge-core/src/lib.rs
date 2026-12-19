@@ -91,8 +91,10 @@ pub use gpu::backend::{
     GpuGgmlSession, GpuGgmlSynchronization,
 };
 pub use gpu::expert::{
-    GpuExpertBufferDescriptor, GpuExpertStreaming, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
+    GpuExpertBufferDescriptor, GpuExpertStreaming, GpuExpertUploadReport,
+    CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
 };
+pub use gpu::expert_demand::{GpuExpertDemandExecution, GpuExpertDemandHandler};
 pub use gpu::paged_kv::{
     GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvCopyObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvCowReport,
@@ -157,9 +159,10 @@ pub use runtime::{
 };
 pub use sampler::{SampleConfig, SamplerChain};
 pub use streaming::{
-    StreamingBindOutcome, StreamingError, StreamingExecution, StreamingExecutionState,
-    StreamingExpertHandler, StreamingHostBuffer, StreamingPlacement, StreamingResourceKind,
-    StreamingResourceObservation, STREAMING_CONTRACT_VERSION,
+    ExpertFallbackObservation, ExpertFallbackTensorObservation, StreamingBindOutcome,
+    StreamingError, StreamingExecution, StreamingExecutionState, StreamingExpertHandler,
+    StreamingHostBuffer, StreamingPlacement, StreamingResourceKind, StreamingResourceObservation,
+    EXPERT_FALLBACK_CONTRACT_VERSION, STREAMING_CONTRACT_VERSION,
 };
 pub use tensor::{Tensor, MAX_DIMS};
 pub use tokenizer::{DecodeOptions, EncodeOptions, SpecialTokens, TokenAttr, Tokenizer, VocabType};

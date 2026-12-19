@@ -10,13 +10,15 @@ use forge_core::model::set_log_quiet;
 use forge_core::{
     Backend, BatchBuilder, Buffer, Context, ContextOptions, DType, Error, ExpertBindOutcome,
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind, ExpertDemandHandler,
-    ExpertDemandRequest, ExpertLifecycleState, ExpertPlacement, ExpertReleaseRequest, ExpertSlice,
-    ExpertSliceId, ExpertTensorInfo, ExpertTensorKind, ExpertWindowOutcome, Model, ModelExpertInfo,
-    PagedKvBlockId, PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat, PagedKvLayout,
-    ResidencyError, Result, StreamingBindOutcome, StreamingError, StreamingExecutionState,
-    StreamingHostBuffer, StreamingPlacement, StreamingResourceKind, StreamingResourceObservation,
-    EXPERT_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS, PAGED_KV_CONTRACT_VERSION,
-    RESIDENCY_CONTRACT_VERSION, STREAMING_CONTRACT_VERSION,
+    ExpertDemandRequest, ExpertFallbackObservation, ExpertFallbackTensorObservation,
+    ExpertLifecycleState, ExpertPlacement, ExpertReleaseRequest, ExpertSlice, ExpertSliceId,
+    ExpertTensorInfo, ExpertTensorKind, ExpertWindowOutcome, GpuExpertUploadReport, Model,
+    ModelExpertInfo, PagedKvBlockId, PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat,
+    PagedKvLayout, ResidencyError, Result, StreamingBindOutcome, StreamingError,
+    StreamingExecutionState, StreamingHostBuffer, StreamingPlacement, StreamingResourceKind,
+    StreamingResourceObservation, CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
+    EXPERT_CONTRACT_VERSION, EXPERT_FALLBACK_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
+    PAGED_KV_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION, STREAMING_CONTRACT_VERSION,
 };
 use std::path::PathBuf;
 
@@ -275,9 +277,32 @@ fn paged_kv_public_surface_is_truthful_and_validating() {
 #[test]
 fn streaming_execution_public_surface_is_versioned_and_validating() {
     assert_eq!(STREAMING_CONTRACT_VERSION, 1);
+    assert_eq!(EXPERT_FALLBACK_CONTRACT_VERSION, 1);
+    assert_eq!(CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, 1);
     // SAFETY: pure native contract-version getter with no arguments.
     let native_version = unsafe { forge_sys::llama_streaming_contract_version() };
     assert_eq!(native_version, STREAMING_CONTRACT_VERSION);
+    let fallback_tensor = ExpertFallbackTensorObservation {
+        tensor_name: "blk.0.ffn_gate_exps.weight".to_string(),
+        layer: 0,
+        slice_bytes: 16,
+        bound_experts: 1,
+        total_experts: 2,
+        fallback_consumptions: 3,
+        fallback_bytes: 48,
+    };
+    let fallback = ExpertFallbackObservation {
+        contract_version: EXPERT_FALLBACK_CONTRACT_VERSION,
+        total_routed_tensors: 1,
+        tracked_tensors: 1,
+        bound_experts: 1,
+        total_experts: 2,
+        fallback_consumptions: 3,
+        fallback_bytes: 48,
+        tensors: vec![fallback_tensor],
+    };
+    assert_eq!(fallback.tensors[0].fallback_bytes, 48);
+    let _: Option<GpuExpertUploadReport> = None;
     let buffer = StreamingHostBuffer::from_bytes(b"stream-bytes").expect("aligned buffer");
     assert_eq!(buffer.alignment(), 64);
     assert_eq!(buffer.len(), 12);

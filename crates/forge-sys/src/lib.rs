@@ -909,6 +909,50 @@ pub struct llama_streaming_state {
     pub paged_active_sequences: u32,
 }
 
+/// `struct llama_expert_fallback_state` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct llama_expert_fallback_state {
+    pub fallback_consumptions: u64,
+    pub fallback_bytes: u64,
+    pub total_routed_tensors: u64,
+    pub tracked_tensors: u64,
+    pub bound_experts: u64,
+    pub total_experts: u64,
+    pub reserved: u64,
+    pub contract_version: u32,
+    pub reserved2: u32,
+}
+
+/// `struct llama_expert_fallback_tensor_info` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_expert_fallback_tensor_info {
+    pub slice_bytes: u64,
+    pub fallback_consumptions: u64,
+    pub fallback_bytes: u64,
+    pub bound_experts: u64,
+    pub total_experts: u64,
+    pub layer: i32,
+    pub reserved: u32,
+    pub tensor_name: [c_char; 160],
+}
+
+impl Default for llama_expert_fallback_tensor_info {
+    fn default() -> Self {
+        Self {
+            slice_bytes: 0,
+            fallback_consumptions: 0,
+            fallback_bytes: 0,
+            bound_experts: 0,
+            total_experts: 0,
+            layer: -1,
+            reserved: 0,
+            tensor_name: [0; 160],
+        }
+    }
+}
+
 /// `struct llama_batch` (`llama.h`).
 ///
 /// Always built by `forge-core` from owned `Vec`s whose storage
@@ -1482,6 +1526,16 @@ unsafe extern "C" {
         ctx: *const llama_context,
         out: *mut llama_streaming_state,
     ) -> i32;
+    pub fn llama_context_expert_fallback_state(
+        ctx: *const llama_context,
+        out: *mut llama_expert_fallback_state,
+    ) -> i32;
+    pub fn llama_context_expert_fallback_tensor_count(ctx: *const llama_context) -> i32;
+    pub fn llama_context_expert_fallback_tensor_info(
+        ctx: *const llama_context,
+        index: i32,
+        out: *mut llama_expert_fallback_tensor_info,
+    ) -> i32;
     pub fn llama_paged_kv_contract_version() -> u32;
     pub fn llama_context_paged_kv_configure(ctx: *mut llama_context, block_tokens: u32) -> i32;
     pub fn llama_context_paged_kv_register_blocks(
@@ -1980,6 +2034,29 @@ mod layout_tests {
         assert_eq!(
             offset_of!(llama_streaming_state, paged_active_sequences),
             116
+        );
+        assert_eq!(size_of::<llama_expert_fallback_state>(), 64);
+        assert_eq!(
+            offset_of!(llama_expert_fallback_state, fallback_consumptions),
+            0
+        );
+        assert_eq!(
+            offset_of!(llama_expert_fallback_state, total_routed_tensors),
+            16
+        );
+        assert_eq!(
+            offset_of!(llama_expert_fallback_state, contract_version),
+            56
+        );
+        assert_eq!(size_of::<llama_expert_fallback_tensor_info>(), 208);
+        assert_eq!(
+            offset_of!(llama_expert_fallback_tensor_info, slice_bytes),
+            0
+        );
+        assert_eq!(offset_of!(llama_expert_fallback_tensor_info, layer), 40);
+        assert_eq!(
+            offset_of!(llama_expert_fallback_tensor_info, tensor_name),
+            48
         );
     }
 

@@ -15,7 +15,7 @@ use forge_core::{
     ExpertTensorKind, ExpertWindowOutcome, FlashAttnType, GpuLayers, Model, ModelLoadMode,
     ModelOptions, PagedKvBlockId, PagedKvExecutionBlock, PagedKvFormat, PagedKvLayout,
     StreamingError, StreamingExecution, StreamingExpertHandler, StreamingHostBuffer,
-    StreamingPlacement, StreamingResourceKind,
+    StreamingPlacement, StreamingResourceKind, EXPERT_FALLBACK_CONTRACT_VERSION,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -549,6 +549,17 @@ fn dynamic_expert_streaming_binds_and_natively_consumes_external_buffers() {
     assert_eq!(lifecycle.completed_windows, 4);
     assert_eq!(lifecycle.active_windows, 0);
     assert!(context.expert_bindings().unwrap().is_empty());
+    let fallback = context.expert_fallback_observation().unwrap();
+    assert_eq!(fallback.contract_version, EXPERT_FALLBACK_CONTRACT_VERSION);
+    assert_eq!(fallback.tracked_tensors, fallback.total_routed_tensors);
+    assert_eq!(fallback.tracked_tensors, 6);
+    assert_eq!(fallback.total_experts, 12);
+    assert_eq!(fallback.bound_experts, 0);
+    assert_eq!(
+        fallback.fallback_consumptions, 0,
+        "full CPU external binding must not increment model-storage fallback"
+    );
+    assert_eq!(fallback.fallback_bytes, 0);
 
     drop(context);
 
@@ -1379,6 +1390,52 @@ fn dynamic_expert_partial_tensor_binding_falls_back_per_slot() {
     assert!(state.total_expert_consumptions > 0);
     assert_eq!(state.total_copy_bytes, 0);
     assert_eq!(context.expert_lifecycle_state().unwrap().active_windows, 0);
+    let fallback = context.expert_fallback_observation().unwrap();
+    assert_eq!(fallback.contract_version, EXPERT_FALLBACK_CONTRACT_VERSION);
+    assert_eq!(fallback.tracked_tensors, fallback.total_routed_tensors);
+    assert_eq!(fallback.tracked_tensors, 6);
+    assert_eq!(fallback.total_experts, 12);
+    assert_eq!(fallback.bound_experts, 0);
+    assert!(
+        fallback.fallback_consumptions > 0,
+        "unbound routed tensors must increment model-storage fallback"
+    );
+    assert!(
+        fallback.fallback_bytes > 0,
+        "fallback bytes must account for model-storage slots"
+    );
+    assert_eq!(
+        fallback.fallback_bytes,
+        fallback
+            .tensors
+            .iter()
+            .map(|tensor| tensor.fallback_bytes)
+            .sum::<u64>()
+    );
+    assert_eq!(
+        fallback.fallback_consumptions,
+        fallback
+            .tensors
+            .iter()
+            .map(|tensor| tensor.fallback_consumptions)
+            .sum::<u64>()
+    );
+    let mut fallback_tensors = 0usize;
+    for tensor in &fallback.tensors {
+        assert_eq!(tensor.total_experts, 2);
+        assert_eq!(tensor.bound_experts, 0);
+        assert_eq!(
+            tensor.fallback_bytes,
+            tensor.fallback_consumptions * tensor.slice_bytes
+        );
+        if tensor.fallback_consumptions > 0 {
+            fallback_tensors += 1;
+        }
+    }
+    assert_eq!(
+        fallback_tensors, 4,
+        "two unbound routed tensors per layer must fall back"
+    );
     context.clear_streaming_expert_demand_handler().unwrap();
 }
 

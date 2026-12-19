@@ -164,6 +164,22 @@
         "src/llama-context.cpp"
       ],
       "summary": "R13 CUDA asynchronous execution foundation: native CUDA backend event record/wait procs (`ggml_backend_cuda_record_event`, `ggml_backend_cuda_stream_wait_event`) exposed through the backend registry proc table, and `llama_context_cuda_record_event` / `llama_context_cuda_stream_wait_event` C API for single-CUDA-backend model contexts. Enables explicit R12.0<->ggml event ordering and targeted completion fences without a global backend synchronization."
+    },
+    {
+      "order": 13,
+      "path": "patches/0013-expert-fallback-coverage-counters.patch",
+      "sha256": "41972642ff67fb7d8eaf77dcfb8c01b740277e35cf34ffc8cb043004bba6e00b",
+      "files": [
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/iqp.cpp",
+        "ggml/src/ggml-cpu/repack.cpp",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "include/llama.h",
+        "src/llama-model.h",
+        "src/llama-model.cpp",
+        "src/llama-context.cpp"
+      ],
+      "summary": "Native routed-expert model-storage fallback/coverage accounting: per-slot fallback counters on tracked expert slot tables (incremented only on actual CPU/CUDA MUL_MAT_ID model-storage fallback branches), eager tracking tables for all routed tensors when the first expert stream resource is registered, synchronized CUDA MUL_MAT_ID path for tracked tables, and additive C API `llama_context_expert_fallback_state` / `..._tensor_count` / `..._tensor_info` reporting aggregate and per-tensor fallback consumptions/bytes and bound/total expert counts."
     }
   ],
   "applied_state": {
@@ -204,17 +220,17 @@
       "ggml/include/ggml.h": "428132e794d2ac048860d8b5d3914d4c3d6b314d951e33a63aa77efb4c452c7a",
       "ggml/src/ggml-backend-meta.cpp": "04227b1e207271996344ee768427cb05f8b8b53755ce84af74b708f599ea2725",
       "ggml/src/ggml-backend.cpp": "016fde8311c22103f11dad9d04ccbd3305573dd31f552a7bde961aeddfb21bc3",
-      "ggml/src/ggml-cpu/ggml-cpu.c": "1b26530a2bce1ebd1c0e37850df54fb53b1af0f2d02bef90b94d4787fb374eb6",
+      "ggml/src/ggml-cpu/ggml-cpu.c": "96103b48ac7f5cd288fa431a637ad26c5c2d024afeec22667c32ec274eeb5416",
       "ggml/src/ggml-cpu/ggml-cpu.cpp": "5e0f32696d63488d4902e98b79d9aca1c6cefce641bae227441e50dd61cd2a2c",
-      "ggml/src/ggml-cpu/iqp.cpp": "6cd91a64d51c847ec02cbc167c178439c3ec3b708dd8e4ecc2398396753301ee",
+      "ggml/src/ggml-cpu/iqp.cpp": "01ceba72107d48b47661b9b95d268a5dd32859fdb47b310af1990edb604c16c5",
       "ggml/src/ggml-cpu/ops.cpp": "7a6c3a1b0d8a455f18f0470d8ea8c62126ecebf279953d4693feb9b6634dfc7e",
-      "ggml/src/ggml-cpu/repack.cpp": "d40d26b97e2b5035eb706b6610d787fbf0e855517979a177649c91bd9a9c51c0",
+      "ggml/src/ggml-cpu/repack.cpp": "43170e3130b0c2b00ecc18aae201ba2a4bafd5f34224fa81d5bb1c43712ef620",
       "ggml/src/ggml-cuda/common.cuh": "a06310db3ff03438b016929312a3d82b9bc62a4283f3ccd87029da203c2a9da3",
-      "ggml/src/ggml-cuda/ggml-cuda.cu": "fd488bb2def6862d4ef69700d302f550ff47b8b9624486541c1cafbf70111733",
+      "ggml/src/ggml-cuda/ggml-cuda.cu": "03d1dadeea302ef47f9cec54fd4afad9c272c680c8bc9060e01cff756d57f920",
       "ggml/src/ggml-impl.h": "5e5c93f751580d3a3c6120834d21c9912438596a1a612f1068dd10496162209a",
       "ggml/src/ggml.c": "3ed824e67d3536521e84bd874e10affec99a0b6e57bc4f8a1068e9f546d91ce4",
-      "include/llama.h": "c3b9ae3bad1c8389c36e25ede82ce8dad61f1f0468191d14453dbacb9f4f34d6",
-      "src/llama-context.cpp": "7fde6fff5d182cdff523b55713293164167cbecadf088bf1d857e733b39a6f98",
+      "include/llama.h": "4a966127fa1fc728980241d2c8f28b27e448e968b40fd5c5a9c8a509db0dae41",
+      "src/llama-context.cpp": "6879560d29c79893a494511584627675f4b38d948bde2ef037e53de28c2c07d5",
       "src/llama-context.h": "5287fd455db7f9f93fd1b8c65ad65576cbe15f1ccef7b41fc85d256be2760866",
       "src/llama-cparams.h": "1e88fe1221c0303596e3dd1598edaacf1469f9ad98cdee809e2e9c2fcea122e6",
       "src/llama-graph.cpp": "498702d0c1e367be6ccbbc4022160edb172c0f6df566ee2fc910c2e16b2bae9c",
@@ -225,8 +241,8 @@
       "src/llama-mmap.cpp": "32efffbead71ec7f5cd7675ab197ae39430b3b6c9a3aa2b1af60845ebf76c0dc",
       "src/llama-mmap.h": "1a0edd7ab5fc2943df78a349c06db0c45d71bb2866c409c781dc21186a33ecce",
       "src/llama-model-loader.cpp": "5a51deb41407c0fae3d95125d29727d2f28402c1bbe3d9f7c9741a2c51148751",
-      "src/llama-model.cpp": "7b656735a977a7a8d3e8d7d8bf5606639ad983e7b935cbfa87353701ae2c77de",
-      "src/llama-model.h": "7e0a8ded4198b582bf9a574c46043920494bf7a960e2549f61f26d6c5dab584e",
+      "src/llama-model.cpp": "1bd692740e729679593042acd5df0fb866cb6cfe3dbcbd9e84af5de0a5030431",
+      "src/llama-model.h": "8cef8aef61d4b2277594dc96b3a5c5f3a6c61556b96a852ef510c8e33636d240",
       "src/llama.cpp": "7c4c9dbf1d3b4258155e91467cca546319bc6464ee1e9f5c481e4887329f7bf7"
     },
     "note": "Applied native tree must match every listed file hash; verified by scripts/native_patches.py."

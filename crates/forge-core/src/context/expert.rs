@@ -25,6 +25,11 @@ impl Context {
                 "a streaming expert handler is already installed; clear it first",
             ));
         }
+        if self.gpu_expert_observer.is_some() {
+            return Err(Error::context(
+                "a GPU expert demand handler is already installed; clear it first",
+            ));
+        }
         // SAFETY: model_raw is live for the context lifetime; pure getter.
         let gpu_layers = unsafe { forge_sys::llama_model_effective_gpu_layers(self.model_raw) };
         if gpu_layers > 0 {

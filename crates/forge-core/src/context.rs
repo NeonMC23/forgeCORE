@@ -429,9 +429,10 @@ pub struct Context {
     dispatch: Option<Box<DispatchState>>,
     expert_observer: Option<Box<ExpertObserverState>>,
     streaming_observer: Option<Box<StreamingObserverState>>,
+    gpu_expert_observer: Option<Box<crate::gpu::expert_demand::GpuExpertObserverState>>,
     paged_kv_enabled: bool,
     paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
-    gpu_expert_streaming: Option<Box<crate::gpu::expert::ContextGpuExpertStreaming>>,
+    gpu_expert_streaming: Option<Rc<RefCell<crate::gpu::expert::ContextGpuExpertStreaming>>>,
     gpu_paged_kv: Option<Box<gpu_paged_kv::ContextGpuPagedKv>>,
 }
 
@@ -455,6 +456,9 @@ impl Drop for Context {
             if let Some(state) = self.streaming_observer.take() {
                 std::mem::forget(state);
             }
+            if let Some(state) = self.gpu_expert_observer.take() {
+                std::mem::forget(state);
+            }
             if let Some(state) = self.gpu_expert_streaming.take() {
                 std::mem::forget(state);
             }
@@ -471,7 +475,10 @@ impl Drop for Context {
             std::mem::forget(model_share);
             return;
         }
-        if self.expert_observer.is_some() || self.streaming_observer.is_some() {
+        if self.expert_observer.is_some()
+            || self.streaming_observer.is_some()
+            || self.gpu_expert_observer.is_some()
+        {
             // SAFETY: the context is exclusively borrowed and no decode is
             // running. Clear the native observer while its Rust state is
             // still alive, then free the native context.
@@ -480,6 +487,9 @@ impl Drop for Context {
                     forge_sys::llama_context_set_expert_demand_observer(self.raw, std::ptr::null());
             }
         }
+        // Drop the CUDA demand observer state (handler and store Rc clone)
+        // before cleaning up the GPU expert store.
+        self.gpu_expert_observer = None;
         if self.dispatch.is_some() {
             // The context is exclusively borrowed and no decode is running.
             // Disable the native pointer before freeing the native context.
@@ -491,8 +501,10 @@ impl Drop for Context {
                 );
             }
         }
-        if let Some(mut state) = self.gpu_expert_streaming.take() {
-            state.cleanup(self.raw);
+        if let Some(state) = self.gpu_expert_streaming.take() {
+            if let Ok(mut state) = state.try_borrow_mut() {
+                state.cleanup(self.raw);
+            }
         }
         if self.gpu_paged_kv.is_some() {
             // SAFETY: raw is live until llama_free below; drain native work
@@ -518,9 +530,14 @@ impl Context {
                 return true;
             }
         }
-        if let Some(state) = self.gpu_expert_streaming.as_deref() {
-            if state.safety_observation().health != GpuScopeHealth::Healthy {
-                return true;
+        if let Some(cell) = &self.gpu_expert_streaming {
+            match cell.try_borrow() {
+                Ok(state) => {
+                    if state.safety_observation().health != GpuScopeHealth::Healthy {
+                        return true;
+                    }
+                }
+                Err(_) => return true,
             }
         }
         false
@@ -586,7 +603,8 @@ impl Context {
             .map(|state| state.safety_observation());
         let expert = self
             .gpu_expert_streaming
-            .as_deref()
+            .as_ref()
+            .and_then(|cell| cell.try_borrow().ok())
             .map(|state| state.safety_observation());
         let gpu_scopes = paged
             .as_ref()
@@ -835,6 +853,7 @@ impl Context {
                 dispatch: None,
                 expert_observer: None,
                 streaming_observer: None,
+                gpu_expert_observer: None,
                 paged_kv_enabled: options.paged_kv,
                 paged_kv_state: None,
                 gpu_expert_streaming: None,
@@ -1158,13 +1177,17 @@ impl Context {
         if let Some(observer) = &self.expert_observer {
             let _ = observer.take_last_error();
         }
+        if let Some(observer) = &self.gpu_expert_observer {
+            let _ = observer.take_last_error();
+        }
         // SAFETY: raw is a live context; the batch view borrows only
         // arrays the `&Batch` owns, which outlive this call; the model
         // is alive via our Rc. Upstream takes the batch by const
         // reference (`llama_context::decode(const llama_batch &)`) and
         // retains no pointers after the call returns.
         let code = unsafe { forge_sys::llama_decode(self.raw, batch.as_sys()) };
-        if code != 0 && self.uses_gpu() && code != -1 && code != 1 {
+        let callback_abort = code == 2 && self.gpu_expert_observer.is_some();
+        if code != 0 && self.uses_gpu() && code != -1 && code != 1 && !callback_abort {
             let failure = safety::new_failure(
                 GpuFailureCause::NativeStatus { status: code },
                 GpuFailureSource::ContextGraph,
@@ -1182,6 +1205,13 @@ impl Context {
                     if let Some(message) = observer.take_last_error() {
                         return Err(Error::decode(format!(
                             "execution aborted at expert demand boundary: {message}"
+                        )));
+                    }
+                }
+                if let Some(observer) = &self.gpu_expert_observer {
+                    if let Some(message) = observer.take_last_error() {
+                        return Err(Error::decode(format!(
+                            "execution aborted at GPU expert demand boundary: {message}"
                         )));
                     }
                 }

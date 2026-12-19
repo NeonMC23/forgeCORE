@@ -1,0 +1,540 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1694,8 +1694,13 @@
+         }
+ 
+         const char * src0_cur = (const char *) src0->data + cur_a * nb02;
+-        if (src0->expert_data != NULL && src0->expert_data[cur_a].data != NULL) {
+-            src0_cur = (const char *) src0->expert_data[cur_a].data;
++        if (src0->expert_data != NULL) {
++            if (src0->expert_data[cur_a].data != NULL) {
++                src0_cur = (const char *) src0->expert_data[cur_a].data;
++            }
++            // Bound slots point at the external resource consume counter;
++            // unbound slots with a tracked table point at the model-storage
++            // fallback counter. Both increment only when this slot executes.
+             if (ith == 0 && src0->expert_data[cur_a].consume_counter != NULL) {
+                 __atomic_fetch_add(src0->expert_data[cur_a].consume_counter, 1, __ATOMIC_RELAXED);
+             }
+diff --git a/ggml/src/ggml-cpu/iqp.cpp b/ggml/src/ggml-cpu/iqp.cpp
+--- a/ggml/src/ggml-cpu/iqp.cpp
++++ b/ggml/src/ggml-cpu/iqp.cpp
+@@ -1148,8 +1148,10 @@
+     block_iqp_x8 * panel = (block_iqp_x8 *) ((char *) panels + (size_t) ith * ggml_cpu_iqp_scratch_size(dst));
+ 
+     const char * src0_cur = (const char *) src0->data + cur_a * nb02;
+-    if (src0->expert_data != NULL && src0->expert_data[cur_a].data != NULL) {
+-        src0_cur = (const char *) src0->expert_data[cur_a].data;
++    if (src0->expert_data != NULL) {
++        if (src0->expert_data[cur_a].data != NULL) {
++            src0_cur = (const char *) src0->expert_data[cur_a].data;
++        }
+         if (ith == 0 && src0->expert_data[cur_a].consume_counter != NULL) {
+             __atomic_fetch_add(src0->expert_data[cur_a].consume_counter, 1, __ATOMIC_RELAXED);
+         }
+diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
+--- a/ggml/src/ggml-cpu/repack.cpp
++++ b/ggml/src/ggml-cpu/repack.cpp
+@@ -4874,8 +4874,10 @@
+             }
+ 
+             const char * src0_cur = (const char *) src0->data + cur_a*nb02;
+-            if (src0->expert_data != NULL && src0->expert_data[cur_a].data != NULL) {
+-                src0_cur = (const char *) src0->expert_data[cur_a].data;
++            if (src0->expert_data != NULL) {
++                if (src0->expert_data[cur_a].data != NULL) {
++                    src0_cur = (const char *) src0->expert_data[cur_a].data;
++                }
+                 if (ith == 0 && src0->expert_data[cur_a].consume_counter != NULL) {
+                     __atomic_fetch_add(src0->expert_data[cur_a].consume_counter, 1, __ATOMIC_RELAXED);
+                 }
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1004,6 +1004,13 @@
+     return false;
+ }
+ 
++// A model-level slot table exists even when no slot is externally bound: its
++// unbound slots carry model-storage fallback counters. Such tensors must take
++// the synchronized MUL_MAT_ID loop so fallback executions are counted.
++static bool ggml_cuda_tensor_has_expert_table(const ggml_tensor * tensor) {
++    return tensor != nullptr && tensor->expert_data != nullptr;
++}
++
+ static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
+     return 128;
+ 
+@@ -1986,7 +1993,8 @@
+     const ggml_tensor * src0 = dst->src[0];
+     const ggml_tensor * src1 = dst->src[1];
+ 
+-    if (ggml_cuda_tensor_has_external_experts(src0)) {
++    if (ggml_cuda_tensor_has_external_experts(src0) ||
++            ggml_cuda_tensor_has_expert_table(src0)) {
+         return true;
+     }
+ 
+@@ -2031,7 +2039,8 @@
+     const bool has_external_experts = ggml_cuda_tensor_has_external_experts(src0);
+ 
+     // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
+-    if (!has_external_experts && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
++    if (!has_external_experts && !ggml_cuda_tensor_has_expert_table(src0) &&
++            src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+         static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
+         if (ne2 <= MMVQ_MAX_BATCH_SIZE) {
+             if (ggml_is_quantized(src0->type)) {
+@@ -2151,6 +2160,9 @@
+             src0_slice.data = const_cast<char *>((const char *) src0->expert_data[i02].data);
+         } else {
+             src0_slice.data = (char *) src0->data + i02*nb02;
++            if (src0->expert_data != NULL && src0->expert_data[i02].consume_counter != NULL) {
++                __atomic_fetch_add(src0->expert_data[i02].consume_counter, 1, __ATOMIC_RELAXED);
++            }
+         }
+ 
+         ggml_tensor src1_slice;
+@@ -3953,7 +3965,8 @@
+     ggml_tensor * node = cgraph->nodes[i];
+ 
+     if (node->op == GGML_OP_MUL_MAT_ID && node->src[0] != nullptr &&
+-            ggml_cuda_tensor_has_external_experts(node->src[0])) {
++            (ggml_cuda_tensor_has_external_experts(node->src[0]) ||
++             ggml_cuda_tensor_has_expert_table(node->src[0]))) {
+         return 0;
+     }
+ 
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1182,6 +1182,34 @@
+         uint32_t paged_active_sequences;
+     };
+ 
++    // Native model-storage fallback observation for routed experts.
++    // `fallback_consumptions` counts actual selected (tensor, expert) slots
++    // executed from model-owned storage while not externally bound. It is
++    // incremented by the CPU and CUDA MUL_MAT_ID paths only on that fallback
++    // branch and never for externally bound slots.
++    struct llama_expert_fallback_state {
++        uint64_t fallback_consumptions;
++        uint64_t fallback_bytes;
++        uint64_t total_routed_tensors;
++        uint64_t tracked_tensors;
++        uint64_t bound_experts;
++        uint64_t total_experts;
++        uint64_t reserved;
++        uint32_t contract_version;
++        uint32_t reserved2;
++    };
++
++    struct llama_expert_fallback_tensor_info {
++        uint64_t slice_bytes;
++        uint64_t fallback_consumptions;
++        uint64_t fallback_bytes;
++        uint64_t bound_experts;
++        uint64_t total_experts;
++        int32_t  layer;
++        uint32_t reserved;
++        char     tensor_name[160];
++    };
++
+     LLAMA_API uint32_t llama_streaming_contract_version(void);
+     LLAMA_API int32_t llama_context_stream_register_resource(
+             struct llama_context * ctx,
+@@ -1212,6 +1240,15 @@
+     LLAMA_API int32_t llama_context_streaming_state(
+             const struct llama_context * ctx,
+             struct llama_streaming_state * out);
++    LLAMA_API int32_t llama_context_expert_fallback_state(
++            const struct llama_context * ctx,
++            struct llama_expert_fallback_state * out);
++    LLAMA_API int32_t llama_context_expert_fallback_tensor_count(
++            const struct llama_context * ctx);
++    LLAMA_API int32_t llama_context_expert_fallback_tensor_info(
++            const struct llama_context * ctx,
++            int32_t index,
++            struct llama_expert_fallback_tensor_info * out);
+ 
+     // Independent CUDA-resident layer storage. stage_layer_cuda allocates all
+     // blk.N weight tensors in a dedicated CUDA buffer (via the context's CUDA
+diff --git a/src/llama-model.h b/src/llama-model.h
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -793,6 +793,11 @@
+     uint64_t stream_total_consumptions(uint32_t kind) const;
+     uint64_t stream_total_copied_bytes() const;
+     uint64_t streaming_binding_generation() const;
++    int32_t ensure_stream_expert_fallback_tables();
++    int32_t stream_fallback_state(llama_expert_fallback_state * out) const;
++    int32_t stream_fallback_tensor_count() const;
++    int32_t stream_fallback_tensor_info(int32_t index,
++            llama_expert_fallback_tensor_info * out) const;
+ 
+     // total number of parameters in the model
+     uint64_t n_elements() const;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1271,7 +1271,31 @@
+ 
+ struct llama_expert_slot_table_state {
+     std::vector<ggml_expert_data> slots;
++    std::vector<uint64_t> fallback_counts;
+ };
++
++static std::unique_ptr<llama_expert_slot_table_state> llama_make_expert_slot_table(
++        const ggml_tensor * tensor) {
++    auto table = std::make_unique<llama_expert_slot_table_state>();
++    const size_t n_expert = tensor != nullptr && tensor->ne[2] > 0
++            ? static_cast<size_t>(tensor->ne[2]) : 0;
++    table->fallback_counts.assign(n_expert, 0);
++    table->slots.assign(n_expert, ggml_expert_data{ nullptr, nullptr });
++    for (size_t i = 0; i < n_expert; ++i) {
++        table->slots[i].consume_counter = &table->fallback_counts[i];
++    }
++    return table;
++}
++
++static void llama_expert_slot_clear(llama_expert_slot_table_state * table, size_t expert) {
++    if (table == nullptr || expert >= table->slots.size()) {
++        return;
++    }
++    table->slots[expert].data = nullptr;
++    table->slots[expert].consume_counter =
++            expert < table->fallback_counts.size()
++                    ? &table->fallback_counts[expert] : nullptr;
++}
+ 
+ struct llama_stream_resource_state {
+     uint64_t resource_id = 0;
+@@ -1346,6 +1370,7 @@
+     uint64_t streaming_binding_generation = 0;
+     uint64_t streaming_retired_expert_consumptions = 0;
+     uint64_t streaming_retired_dense_consumptions = 0;
++    bool stream_fallback_tables_initialized = false;
+ };
+ 
+ llama_model::llama_model(const llama_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
+@@ -3896,10 +3921,8 @@
+         for (const auto & item : prepared) {
+             if (pimpl->expert_tables.find(item->tensor) == pimpl->expert_tables.end() &&
+                 table_tensors.insert(item->tensor).second) {
+-                auto table = std::make_unique<llama_expert_slot_table_state>();
+-                table->slots.assign(static_cast<size_t>(item->tensor->ne[2]),
+-                        ggml_expert_data{ nullptr, nullptr });
+-                prepared_tables.emplace_back(item->tensor, std::move(table));
++                prepared_tables.emplace_back(
++                        item->tensor, llama_make_expert_slot_table(item->tensor));
+             }
+         }
+     } catch (const std::bad_alloc &) {
+@@ -4016,8 +4039,8 @@
+             if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
+                 (*it)->expert >= 0 &&
+                 static_cast<size_t>((*it)->expert) < table_it->second->slots.size()) {
+-                table_it->second->slots[static_cast<size_t>((*it)->expert)].data = nullptr;
+-                table_it->second->slots[static_cast<size_t>((*it)->expert)].consume_counter = nullptr;
++                llama_expert_slot_clear(table_it->second.get(),
++                        static_cast<size_t>((*it)->expert));
+             }
+         }
+         pimpl->expert_bindings.erase(it);
+@@ -4050,8 +4073,8 @@
+         if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
+             binding->expert >= 0 &&
+             static_cast<size_t>(binding->expert) < table_it->second->slots.size()) {
+-            table_it->second->slots[static_cast<size_t>(binding->expert)].data = nullptr;
+-            table_it->second->slots[static_cast<size_t>(binding->expert)].consume_counter = nullptr;
++            llama_expert_slot_clear(table_it->second.get(),
++                    static_cast<size_t>(binding->expert));
+         }
+     }
+     uint32_t removed_stream = 0;
+@@ -4066,8 +4089,8 @@
+         if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
+             state.expert >= 0 &&
+             static_cast<size_t>(state.expert) < table_it->second->slots.size()) {
+-            table_it->second->slots[static_cast<size_t>(state.expert)].data = nullptr;
+-            table_it->second->slots[static_cast<size_t>(state.expert)].consume_counter = nullptr;
++            llama_expert_slot_clear(table_it->second.get(),
++                    static_cast<size_t>(state.expert));
+         }
+         state.bound = false;
+         state.binding_generation = 0;
+@@ -4196,6 +4219,54 @@
+     return llama_stream_status::LLAMA_STREAM_OK;
+ }
+ 
++int32_t llama_model::ensure_stream_expert_fallback_tables() {
++    if (pimpl->stream_fallback_tables_initialized) {
++        return llama_stream_status::LLAMA_STREAM_OK;
++    }
++    std::vector<std::pair<ggml_tensor *, int32_t>> routed;
++    std::vector<std::pair<ggml_tensor *, int32_t>> shared;
++    llama_model_collect_expert_tensors(this, routed, shared);
++    std::vector<std::pair<ggml_tensor *,
++            std::unique_ptr<llama_expert_slot_table_state>>> prepared;
++    try {
++        for (const auto & entry : routed) {
++            if (pimpl->expert_tables.find(entry.first) == pimpl->expert_tables.end()) {
++                prepared.emplace_back(
++                        entry.first, llama_make_expert_slot_table(entry.first));
++            }
++        }
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    std::vector<ggml_tensor *> inserted;
++    try {
++        for (auto & entry : prepared) {
++            pimpl->expert_tables.emplace(entry.first, std::move(entry.second));
++            inserted.push_back(entry.first);
++        }
++    } catch (const std::bad_alloc &) {
++        for (ggml_tensor * tensor : inserted) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        for (ggml_tensor * tensor : inserted) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    for (const auto & entry : routed) {
++        auto table_it = pimpl->expert_tables.find(entry.first);
++        if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr) {
++            entry.first->expert_data = table_it->second->slots.data();
++        }
++    }
++    pimpl->stream_fallback_tables_initialized = true;
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
+ int32_t llama_model::stream_register_resource(const llama_stream_resource_desc * desc) {
+     if (desc == nullptr || desc->resource_id == 0 || desc->generation == 0 ||
+         desc->tensor_name == nullptr || desc->data == nullptr || desc->byte_size == 0 ||
+@@ -4281,6 +4352,12 @@
+     std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
+     if (pimpl->stream_resources.find(desc->resource_id) != pimpl->stream_resources.end()) {
+         return llama_stream_status::LLAMA_STREAM_DUPLICATE;
++    }
++    if (desc->kind == llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++        const int32_t tracking = ensure_stream_expert_fallback_tables();
++        if (tracking != llama_stream_status::LLAMA_STREAM_OK) {
++            return tracking;
++        }
+     }
+     try {
+         auto state = std::make_unique<llama_stream_resource_state>();
+@@ -4400,9 +4477,7 @@
+             }
+             auto table_it = pimpl->expert_tables.find(state.tensor);
+             if (table_it == pimpl->expert_tables.end()) {
+-                auto table = std::make_unique<llama_expert_slot_table_state>();
+-                table->slots.assign(static_cast<size_t>(state.tensor->ne[2]),
+-                        ggml_expert_data{ nullptr, nullptr });
++                auto table = llama_make_expert_slot_table(state.tensor);
+                 table_it = pimpl->expert_tables.emplace(state.tensor, std::move(table)).first;
+             }
+             auto old_it = pimpl->stream_expert_bindings.find(key);
+@@ -4502,8 +4577,8 @@
+         if (table_it != pimpl->expert_tables.end() && table_it->second != nullptr &&
+             state.expert >= 0 &&
+             static_cast<size_t>(state.expert) < table_it->second->slots.size()) {
+-            table_it->second->slots[static_cast<size_t>(state.expert)].data = nullptr;
+-            table_it->second->slots[static_cast<size_t>(state.expert)].consume_counter = nullptr;
++            llama_expert_slot_clear(table_it->second.get(),
++                    static_cast<size_t>(state.expert));
+         }
+         pimpl->stream_expert_bindings.erase(std::make_pair(state.tensor, state.expert));
+     } else {
+@@ -4603,6 +4678,140 @@
+ uint64_t llama_model::streaming_binding_generation() const {
+     std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
+     return pimpl->streaming_binding_generation;
++}
++
++namespace {
++struct llama_fallback_table_entry {
++    ggml_tensor * tensor = nullptr;
++    llama_expert_slot_table_state * table = nullptr;
++    int32_t layer = -1;
++};
++
++static bool llama_fallback_entry_less(
++        const llama_fallback_table_entry & left,
++        const llama_fallback_table_entry & right) {
++    if (left.layer != right.layer) {
++        return left.layer < right.layer;
++    }
++    return std::strcmp(left.tensor->name, right.tensor->name) < 0;
++}
++
++static uint64_t llama_fallback_table_count(const llama_expert_slot_table_state & table) {
++    uint64_t total = 0;
++    for (const uint64_t & count : table.fallback_counts) {
++        total += __atomic_load_n(&count, __ATOMIC_RELAXED);
++    }
++    return total;
++}
++
++static uint64_t llama_fallback_table_bound(const llama_expert_slot_table_state & table) {
++    uint64_t bound = 0;
++    for (const ggml_expert_data & slot : table.slots) {
++        if (slot.data != nullptr) {
++            ++bound;
++        }
++    }
++    return bound;
++}
++} // namespace
++
++int32_t llama_model::stream_fallback_state(llama_expert_fallback_state * out) const {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    out->contract_version = 1;
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    std::vector<std::pair<ggml_tensor *, int32_t>> routed;
++    std::vector<std::pair<ggml_tensor *, int32_t>> shared;
++    llama_model_collect_expert_tensors(this, routed, shared);
++    out->total_routed_tensors = static_cast<uint64_t>(routed.size());
++    for (const auto & entry : routed) {
++        if (entry.first != nullptr && entry.first->ne[2] > 0) {
++            out->total_experts += static_cast<uint64_t>(entry.first->ne[2]);
++        }
++    }
++    for (const auto & entry : pimpl->expert_tables) {
++        if (entry.second == nullptr || entry.first == nullptr) {
++            continue;
++        }
++        int32_t layer = -1;
++        int32_t kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++        llama_model_expert_classify(this, entry.first, &layer, &kind);
++        if (kind != llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED) {
++            continue;
++        }
++        const uint64_t fallbacks = llama_fallback_table_count(*entry.second);
++        const uint64_t slice_bytes = static_cast<uint64_t>(entry.first->nb[2]);
++        if (slice_bytes != 0 &&
++            fallbacks > std::numeric_limits<uint64_t>::max() / slice_bytes) {
++            out->fallback_bytes = std::numeric_limits<uint64_t>::max();
++        } else if (out->fallback_bytes != std::numeric_limits<uint64_t>::max()) {
++            out->fallback_bytes += fallbacks * slice_bytes;
++        }
++        out->fallback_consumptions += fallbacks;
++        out->bound_experts += llama_fallback_table_bound(*entry.second);
++        out->tracked_tensors += 1;
++    }
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_fallback_tensor_count() const {
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    int32_t count = 0;
++    for (const auto & entry : pimpl->expert_tables) {
++        if (entry.second == nullptr || entry.first == nullptr) {
++            continue;
++        }
++        int32_t layer = -1;
++        int32_t kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++        llama_model_expert_classify(this, entry.first, &layer, &kind);
++        if (kind == llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED) {
++            ++count;
++        }
++    }
++    return count;
++}
++
++int32_t llama_model::stream_fallback_tensor_info(
++        int32_t index, llama_expert_fallback_tensor_info * out) const {
++    if (out == nullptr || index < 0) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    std::vector<llama_fallback_table_entry> entries;
++    for (const auto & entry : pimpl->expert_tables) {
++        if (entry.second == nullptr || entry.first == nullptr) {
++            continue;
++        }
++        int32_t layer = -1;
++        int32_t kind = llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_OTHER;
++        llama_model_expert_classify(this, entry.first, &layer, &kind);
++        if (kind != llama_expert_tensor_kind::LLAMA_EXPERT_TENSOR_ROUTED) {
++            continue;
++        }
++        entries.push_back({ entry.first, entry.second.get(), layer });
++    }
++    std::sort(entries.begin(), entries.end(), llama_fallback_entry_less);
++    if (static_cast<size_t>(index) >= entries.size()) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    const auto & entry = entries[static_cast<size_t>(index)];
++    const uint64_t fallbacks = llama_fallback_table_count(*entry.table);
++    const uint64_t slice_bytes = static_cast<uint64_t>(entry.tensor->nb[2]);
++    out->slice_bytes = slice_bytes;
++    out->fallback_consumptions = fallbacks;
++    out->fallback_bytes = slice_bytes != 0 &&
++            fallbacks > std::numeric_limits<uint64_t>::max() / slice_bytes
++            ? std::numeric_limits<uint64_t>::max() : fallbacks * slice_bytes;
++    out->bound_experts = llama_fallback_table_bound(*entry.table);
++    out->total_experts = entry.tensor->ne[2] > 0
++            ? static_cast<uint64_t>(entry.tensor->ne[2]) : 0;
++    out->layer = entry.layer;
++    out->reserved = 0;
++    std::snprintf(out->tensor_name, sizeof(out->tensor_name), "%s", entry.tensor->name);
++    return llama_stream_status::LLAMA_STREAM_OK;
+ }
+ 
+ uint32_t llama_model_expert_contract_version(void) {
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -6147,6 +6147,39 @@
+     });
+ }
+ 
++int32_t llama_context_expert_fallback_state(
++        const struct llama_context * ctx,
++        struct llama_expert_fallback_state * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->get_model().stream_fallback_state(out);
++    });
++}
++
++int32_t llama_context_expert_fallback_tensor_count(
++        const struct llama_context * ctx) {
++    if (ctx == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->get_model().stream_fallback_tensor_count();
++    });
++}
++
++int32_t llama_context_expert_fallback_tensor_info(
++        const struct llama_context * ctx,
++        int32_t index,
++        struct llama_expert_fallback_tensor_info * out) {
++    if (ctx == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->get_model().stream_fallback_tensor_info(index, out);
++    });
++}
++
+ uint32_t llama_paged_kv_contract_version(void) {
+     return 1;
+ }
