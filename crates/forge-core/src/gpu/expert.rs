@@ -1966,6 +1966,24 @@ impl ContextGpuExpertStreaming {
         Ok(outcome)
     }
 
+    pub(crate) fn restore_bound_expert_group(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        previous: &[NativeStreamingResourceRef],
+    ) -> Result<(), GpuError> {
+        if previous.is_empty() {
+            let current = self.store.bound_refs_for_tensor(tensor_name)?;
+            if current.is_empty() {
+                return Ok(());
+            }
+            self.unbind_expert_group(raw_ctx, tensor_name, &current, 0)?;
+            return Ok(());
+        }
+        self.bind_expert_group(raw_ctx, tensor_name, previous, 0)?;
+        Ok(())
+    }
+
     pub(crate) fn release_expert_buffer(
         &mut self,
         raw_ctx: *mut forge_sys::llama_context,
@@ -2158,6 +2176,13 @@ impl ContextGpuExpertStreaming {
 
     pub(crate) fn state(&self) -> NativeStreamingState {
         self.store.state()
+    }
+
+    pub(crate) fn bound_refs_for_tensor(
+        &self,
+        tensor_name: &str,
+    ) -> Result<Vec<NativeStreamingResourceRef>, GpuError> {
+        self.store.bound_refs_for_tensor(tensor_name)
     }
 
     pub(crate) fn bound_expert_ids(&self, tensor_name: &str) -> Result<Vec<u32>, GpuError> {

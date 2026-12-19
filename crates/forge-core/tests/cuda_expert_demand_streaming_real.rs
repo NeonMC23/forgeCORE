@@ -1486,3 +1486,163 @@ fn native_cuda_callback_rollback_preserves_preexisting_full_group() {
     }
     runtime.shutdown().expect("runtime shutdown");
 }
+
+struct PreexistingBindProbe {
+    tensor_name: String,
+    resources: Vec<NativeStreamingResourceRef>,
+}
+
+impl GpuExpertDemandHandler for PreexistingBindProbe {
+    fn on_expert_demand(
+        &mut self,
+        execution: &mut GpuExpertDemandExecution<'_>,
+        _request: &ExpertDemandRequest,
+    ) -> Result<u64, String> {
+        execution
+            .bind_expert_group(&self.tensor_name, &self.resources, 0)
+            .map_err(|error| format!("probe bind pre-existing resource: {error}"))?;
+        Err("injected failure after binding pre-existing resource".to_string())
+    }
+
+    fn on_expert_release(
+        &mut self,
+        _execution: &mut GpuExpertDemandExecution<'_>,
+        _request: &ExpertReleaseRequest,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_demand_rollback_restores_preexisting_bindings() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    let (runtime, device) = mapped_cuda();
+    let mut context = Context::open(&gpu_model, &context_options()).expect("context");
+    context
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("open model GPU expert streaming");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .filter(|tensor| tensor.kind == ExpertTensorKind::Routed)
+        .find(|tensor| tensor.layer == Some(0))
+        .expect("layer 0 routed tensor");
+    let layer = tensor.layer.expect("layer");
+    let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes = tensor.slice_bytes;
+    let mut owners = Vec::new();
+    let mut refs = Vec::new();
+    for expert in 0..2u32 {
+        let owner = runtime
+            .allocate_device(device, slice_bytes)
+            .expect("allocate slice");
+        let view = owner
+            .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
+            .expect("view");
+        let id = 1200 + expert as u64;
+        context
+            .gpu_expert_register_buffer(
+                view,
+                GpuExpertBufferDescriptor::new(
+                    id,
+                    1,
+                    &tensor.name,
+                    layer,
+                    expert,
+                    tensor.n_expert,
+                    dtype,
+                    shape,
+                ),
+            )
+            .expect("register");
+        refs.push(NativeStreamingResourceRef::new(id, 1));
+        owners.push(owner);
+    }
+    context
+        .gpu_expert_bind_group(&tensor.name, &refs, 0)
+        .expect("initial bind");
+    assert_eq!(
+        context
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids"),
+        vec![0, 1]
+    );
+
+    // Phase 1: a callback mutation replaces the pre-existing full group with a
+    // subset and fails; rollback must restore the complete original group.
+    context
+        .set_gpu_expert_demand_handler(Box::new(PreexistingBindProbe {
+            tensor_name: tensor.name.clone(),
+            resources: vec![refs[0]],
+        }))
+        .expect("install handler");
+    let error = try_decode_at(&mut context, gpu_model.vocab_size().unwrap(), &[1], 0)
+        .expect_err("injected failure must abort decode");
+    assert!(
+        format!("{error:?}").contains("binding pre-existing resource"),
+        "missing injected error detail: {error:?}"
+    );
+    assert_eq!(
+        context
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids after failure"),
+        vec![0, 1],
+        "failed callback must restore the complete pre-existing group"
+    );
+    assert!(context
+        .gpu_expert_resources()
+        .expect("resources")
+        .iter()
+        .all(|observation| observation.bound));
+    context
+        .clear_gpu_expert_demand_handler()
+        .expect("clear phase 1 handler");
+
+    // Phase 2: with no pre-existing group, a callback bind left active by a
+    // failing handler must be rolled back to unbound.
+    context
+        .gpu_expert_unbind_group(&tensor.name, &refs, 0)
+        .expect("unbind initial group");
+    context
+        .set_gpu_expert_demand_handler(Box::new(PreexistingBindProbe {
+            tensor_name: tensor.name.clone(),
+            resources: vec![refs[0]],
+        }))
+        .expect("install phase 2 handler");
+    let _ = try_decode_at(&mut context, gpu_model.vocab_size().unwrap(), &[1], 0)
+        .expect_err("injected phase 2 failure must abort decode");
+    assert!(
+        context
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids phase 2")
+            .is_empty(),
+        "empty pre-existing binding must remain empty after failed callback"
+    );
+    assert_eq!(
+        context.gpu_expert_state().expect("state").bound_resources,
+        0
+    );
+    context
+        .clear_gpu_expert_demand_handler()
+        .expect("clear phase 2 handler");
+    for reference in &refs {
+        context
+            .gpu_expert_release_buffer(reference.resource_id, reference.resource_generation)
+            .expect("release");
+    }
+    drop(context);
+    for mut owner in owners {
+        assert_eq!(owner.info().unwrap().view_count, 0);
+        owner.release().expect("release owner");
+    }
+    runtime.shutdown().expect("shutdown runtime");
+}

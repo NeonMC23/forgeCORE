@@ -59,6 +59,7 @@ pub struct GpuExpertDemandExecution<'a> {
     raw_ctx: *mut forge_sys::llama_context,
     store: &'a mut ContextGpuExpertStreaming,
     created: Vec<(u64, u64)>,
+    binding_snapshots: BTreeMap<String, Vec<NativeStreamingResourceRef>>,
     _scope: PhantomData<&'a mut ()>,
 }
 
@@ -71,6 +72,7 @@ impl<'a> GpuExpertDemandExecution<'a> {
             raw_ctx,
             store,
             created: Vec::new(),
+            binding_snapshots: BTreeMap::new(),
             _scope: PhantomData,
         }
     }
@@ -79,7 +81,32 @@ impl<'a> GpuExpertDemandExecution<'a> {
         std::mem::take(&mut self.created)
     }
 
-    fn cleanup_created(&mut self) {
+    fn take_binding_snapshots(&mut self) -> BTreeMap<String, Vec<NativeStreamingResourceRef>> {
+        std::mem::take(&mut self.binding_snapshots)
+    }
+
+    fn snapshot_binding(&mut self, tensor_name: &str) -> Result<(), GpuError> {
+        if !self.binding_snapshots.contains_key(tensor_name) {
+            let previous = self.store.bound_refs_for_tensor(tensor_name)?;
+            self.binding_snapshots
+                .insert(tensor_name.to_string(), previous);
+        }
+        Ok(())
+    }
+
+    fn cleanup_created(&mut self) -> Result<(), GpuError> {
+        let mut first_error = None;
+        let snapshots = std::mem::take(&mut self.binding_snapshots);
+        for (tensor_name, previous) in snapshots.into_iter().rev() {
+            if let Err(error) =
+                self.store
+                    .restore_bound_expert_group(self.raw_ctx, &tensor_name, &previous)
+            {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
         let created = self.take_created();
         for (resource_id, generation) in created.into_iter().rev() {
             let observation = match self.store.observation(resource_id, generation) {
@@ -87,13 +114,27 @@ impl<'a> GpuExpertDemandExecution<'a> {
                 Err(_) => continue,
             };
             if observation.bound {
-                let _ = self
-                    .store
-                    .unbind_expert_buffer(self.raw_ctx, resource_id, generation, 0);
+                if let Err(error) =
+                    self.store
+                        .unbind_expert_buffer(self.raw_ctx, resource_id, generation, 0)
+                {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
             }
-            let _ = self
-                .store
-                .release_expert_buffer(self.raw_ctx, resource_id, generation);
+            if let Err(error) =
+                self.store
+                    .release_expert_buffer(self.raw_ctx, resource_id, generation)
+            {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -149,6 +190,7 @@ impl<'a> GpuExpertDemandExecution<'a> {
         resources: &[NativeStreamingResourceRef],
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
+        self.snapshot_binding(tensor_name)?;
         self.store.bind_expert_group(
             self.raw_ctx,
             tensor_name,
@@ -164,6 +206,7 @@ impl<'a> GpuExpertDemandExecution<'a> {
         resources: &[NativeStreamingResourceRef],
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
+        self.snapshot_binding(tensor_name)?;
         self.store.unbind_expert_group(
             self.raw_ctx,
             tensor_name,
@@ -179,6 +222,11 @@ impl<'a> GpuExpertDemandExecution<'a> {
         resource_generation: u64,
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
+        if let Ok(observation) = self.store.observation(resource_id, resource_generation) {
+            if let Some(tensor_name) = observation.tensor_name.as_deref() {
+                self.snapshot_binding(tensor_name)?;
+            }
+        }
         self.store.unbind_expert_buffer(
             self.raw_ctx,
             resource_id,
@@ -269,6 +317,8 @@ pub(crate) struct GpuExpertObserverState {
     pub(crate) store: Rc<RefCell<ContextGpuExpertStreaming>>,
     pub(crate) handler: RefCell<Box<dyn GpuExpertDemandHandler>>,
     pub(crate) window_resources: RefCell<BTreeMap<u64, Vec<(u64, u64)>>>,
+    pub(crate) window_bindings:
+        RefCell<BTreeMap<u64, BTreeMap<String, Vec<NativeStreamingResourceRef>>>>,
     pub(crate) last_error: RefCell<Option<String>>,
 }
 
@@ -283,6 +333,7 @@ impl GpuExpertObserverState {
             store,
             handler: RefCell::new(handler),
             window_resources: RefCell::new(BTreeMap::new()),
+            window_bindings: RefCell::new(BTreeMap::new()),
             last_error: RefCell::new(None),
         }
     }
@@ -390,36 +441,58 @@ pub(crate) unsafe extern "C" fn gpu_expert_demand_trampoline(
     match result {
         Ok(Ok(window_id)) => {
             if window_id == 0 {
-                session.cleanup_created();
-                state.record_error("GPU expert demand handler returned window id 0".to_string());
+                let cleanup = session.cleanup_created();
+                drop(session);
+                let mut message = "GPU expert demand handler returned window id 0".to_string();
+                if let Err(error) = cleanup {
+                    message = format!("{message}; cleanup failed: {error}");
+                }
+                state.record_error(message);
                 return native::ERR_CALLBACK;
             }
             if state.window_resources.borrow().contains_key(&window_id) {
-                session.cleanup_created();
-                state.record_error(format!(
-                    "GPU expert demand handler reused active window id {window_id}"
-                ));
+                let cleanup = session.cleanup_created();
+                drop(session);
+                let mut message =
+                    format!("GPU expert demand handler reused active window id {window_id}");
+                if let Err(error) = cleanup {
+                    message = format!("{message}; cleanup failed: {error}");
+                }
+                state.record_error(message);
                 return native::ERR_CALLBACK;
             }
             let created = session.take_created();
+            let snapshots = session.take_binding_snapshots();
             drop(session);
             state
                 .window_resources
                 .borrow_mut()
                 .insert(window_id, created);
+            state
+                .window_bindings
+                .borrow_mut()
+                .insert(window_id, snapshots);
             unsafe { *out_window_id = window_id };
             0
         }
         Ok(Err(message)) => {
-            session.cleanup_created();
+            let cleanup = session.cleanup_created();
             drop(session);
+            let message = match cleanup {
+                Ok(()) => message,
+                Err(error) => format!("{message}; cleanup failed: {error}"),
+            };
             state.record_error(message);
             native::ERR_CALLBACK
         }
         Err(payload) => {
-            session.cleanup_created();
+            let cleanup = session.cleanup_created();
             drop(session);
-            state.record_error(panic_message(payload));
+            let mut message = panic_message(payload);
+            if let Err(error) = cleanup {
+                message = format!("{message}; cleanup failed: {error}");
+            }
+            state.record_error(message);
             native::ERR_CALLBACK
         }
     }
@@ -453,6 +526,11 @@ pub(crate) unsafe extern "C" fn gpu_expert_release_trampoline(
         .borrow_mut()
         .remove(&window_id)
         .unwrap_or_default();
+    let window_bindings = state
+        .window_bindings
+        .borrow_mut()
+        .remove(&window_id)
+        .unwrap_or_default();
     let mut store = match state.store.try_borrow_mut() {
         Ok(store) => store,
         Err(_) => {
@@ -462,6 +540,7 @@ pub(crate) unsafe extern "C" fn gpu_expert_release_trampoline(
     };
     let mut session = GpuExpertDemandExecution::new(state.ctx, &mut store);
     session.created.extend(window_resources);
+    session.binding_snapshots.extend(window_bindings);
     let result = match state.handler.try_borrow_mut() {
         Ok(mut handler) => catch_unwind(AssertUnwindSafe(|| {
             handler.on_expert_release(&mut session, &request)
@@ -469,18 +548,33 @@ pub(crate) unsafe extern "C" fn gpu_expert_release_trampoline(
         Err(_) => Err(Box::new("GPU expert demand handler re-entered".to_string())
             as Box<dyn std::any::Any + Send>),
     };
-    // Always retire resources created during the window (including release
-    // callback errors/panics) and anything newly created during release.
-    session.cleanup_created();
+    // Always restore pre-window tensor bindings and retire resources created
+    // during the window (including release callback errors/panics) and
+    // anything newly created during release.
+    let cleanup = session.cleanup_created();
     drop(session);
     match result {
-        Ok(Ok(())) => 0,
+        Ok(Ok(())) => match cleanup {
+            Ok(()) => 0,
+            Err(error) => {
+                state.record_error(format!("GPU expert release cleanup failed: {error}"));
+                native::ERR_CALLBACK
+            }
+        },
         Ok(Err(message)) => {
+            let message = match cleanup {
+                Ok(()) => message,
+                Err(error) => format!("{message}; cleanup failed: {error}"),
+            };
             state.record_error(message);
             native::ERR_CALLBACK
         }
         Err(payload) => {
-            state.record_error(panic_message(payload));
+            let mut message = panic_message(payload);
+            if let Err(error) = cleanup {
+                message = format!("{message}; cleanup failed: {error}");
+            }
+            state.record_error(message);
             native::ERR_CALLBACK
         }
     }
