@@ -1327,3 +1327,117 @@ fn native_cuda_model_external_experts_release_syncs_native_consumption_counts() 
         .shutdown()
         .expect("runtime shutdown after release-sync proof");
 }
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_context_drop_without_sync_cleans_model_bindings() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    assert!(
+        gpu_model.effective_gpu_layers().unwrap() > 0,
+        "model must be GPU-offloaded"
+    );
+    let vocab = gpu_model.vocab_size().unwrap();
+    let (runtime, device) = mapped_cuda();
+
+    let mut normal = Context::open(&gpu_model, &context_options()).expect("normal context");
+    let baseline = decode_tokens(&mut normal, vocab, &[1, 2]);
+    drop(normal);
+
+    let mut streaming = Context::open(&gpu_model, &context_options()).expect("streaming context");
+    streaming
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("open GPU expert streaming");
+    let routed: Vec<_> = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .filter(|tensor| tensor.kind == ExpertTensorKind::Routed)
+        .collect();
+    assert_eq!(routed.len(), 6);
+    let mut owners = Vec::new();
+    let mut next_id = 700u64;
+    for tensor in &routed {
+        let layer = tensor.layer.expect("layer");
+        let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+        assert_eq!(dtype, DType::F32);
+        let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+        let slice_bytes = tensor.slice_bytes;
+        let owner = runtime
+            .allocate_device(device, slice_bytes)
+            .expect("allocate expert slice");
+        let view = owner
+            .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
+            .expect("expert view");
+        let id = next_id;
+        next_id += 1;
+        streaming
+            .gpu_expert_register_buffer(
+                view,
+                GpuExpertBufferDescriptor::new(
+                    id,
+                    1,
+                    &tensor.name,
+                    layer,
+                    0,
+                    tensor.n_expert,
+                    dtype,
+                    shape,
+                ),
+            )
+            .expect("register expert");
+        streaming
+            .gpu_expert_bind_group(&tensor.name, &[NativeStreamingResourceRef::new(id, 1)], 0)
+            .expect("bind expert");
+        owners.push(owner);
+    }
+    assert_eq!(
+        streaming
+            .streaming_state()
+            .expect("native streaming state")
+            .bound_expert_resources,
+        6
+    );
+
+    // Deliberately decode without reading logits or calling synchronize, then
+    // drop: teardown must complete native work and clear model bindings before
+    // releasing any external payload.
+    let mut builder = BatchBuilder::new(vocab);
+    builder.push(1, 0, true).expect("push token");
+    streaming
+        .decode(&builder.build().expect("batch"))
+        .expect("decode without synchronize");
+    drop(streaming);
+
+    let mut verification = Context::open(&gpu_model, &context_options()).expect("verify context");
+    let state = verification
+        .streaming_state()
+        .expect("native streaming state after drop");
+    assert_eq!(
+        state.registered_expert_resources, 0,
+        "dropped context left native expert resources registered"
+    );
+    assert_eq!(
+        state.bound_expert_resources, 0,
+        "dropped context left native expert bindings attached"
+    );
+    let logits = decode_tokens(&mut verification, vocab, &[1, 2]);
+    assert!(
+        max_abs_diff(&logits, &baseline) <= 1e-4,
+        "verification decode after context drop differs from baseline"
+    );
+    drop(verification);
+    for mut owner in owners {
+        assert_eq!(owner.info().unwrap().view_count, 0);
+        owner.release().expect("release owner");
+    }
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}

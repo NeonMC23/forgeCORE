@@ -1936,6 +1936,9 @@ impl ContextGpuExpertStreaming {
         if raw_ctx.is_null() {
             return Err(GpuError::InvalidArgument("null llama context".to_string()));
         }
+        // Snapshot the complete pre-call binding for this tensor so rollback
+        // after a mid-group native failure restores omitted resources too.
+        let previous = self.store.bound_refs_for_tensor(tensor_name)?;
         let outcome = self
             .store
             .unbind_group(resources, expected_binding_generation)?;
@@ -1949,7 +1952,7 @@ impl ContextGpuExpertStreaming {
                     }
                     let _ = self
                         .store
-                        .bind_expert_group_replacing(tensor_name, resources, 0);
+                        .bind_expert_group_replacing(tensor_name, &previous, 0);
                     return Err(error);
                 }
             }
@@ -2080,18 +2083,26 @@ impl ContextGpuExpertStreaming {
         Ok(())
     }
 
-    pub(crate) fn cleanup(&mut self, raw_ctx: *mut forge_sys::llama_context) {
+    pub(crate) fn cleanup(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+    ) -> Result<(), GpuError> {
         if raw_ctx.is_null() {
-            return;
+            return Err(GpuError::InvalidArgument("null llama context".to_string()));
         }
         let observations = self.store.observations();
+        let mut first_error = None;
         for observation in observations.iter().rev() {
             if observation.bound {
                 let reference = NativeStreamingResourceRef::new(
                     observation.resource_id,
                     observation.resource_generation,
                 );
-                let _ = self.native_unbind(raw_ctx, reference);
+                if let Err(error) = self.native_unbind(raw_ctx, reference) {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
             }
         }
         for observation in observations.iter().rev() {
@@ -2099,9 +2110,17 @@ impl ContextGpuExpertStreaming {
                 observation.resource_id,
                 observation.resource_generation,
             );
-            let _ = self.native_unregister(raw_ctx, reference);
+            if let Err(error) = self.native_unregister(raw_ctx, reference) {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         let _ = self.store.request_shutdown();
+        Ok(())
     }
 
     pub(crate) fn safety_observation(&self) -> GpuStreamingSafetyObservation {

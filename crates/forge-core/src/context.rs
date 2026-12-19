@@ -436,6 +436,45 @@ pub struct Context {
     gpu_paged_kv: Option<Box<gpu_paged_kv::ContextGpuPagedKv>>,
 }
 
+impl Context {
+    /// Retain all Rust-side native observer/store state and the model share
+    /// until process exit. Used only when teardown cannot prove the native
+    /// context is quiescent or a native observer/resource cleanup call failed;
+    /// dropping these states would leave dangling callback/resource pointers in
+    /// native objects.
+    fn leak_unsafe_teardown_state(&mut self) {
+        if let Some(state) = self.trace.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.dispatch.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.expert_observer.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.streaming_observer.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.gpu_expert_observer.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.gpu_expert_streaming.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.gpu_paged_kv.take() {
+            std::mem::forget(state);
+        }
+        if let Some(state) = self.paged_kv_state.take() {
+            // Native paged-KV registration stores raw pointers into these
+            // aligned host block allocations; retain them with the leaked
+            // native context until process exit.
+            std::mem::forget(state);
+        }
+        let model_share = Rc::clone(&self.model);
+        std::mem::forget(model_share);
+    }
+}
+
 impl Drop for Context {
     fn drop(&mut self) {
         if self.is_destroy_quarantined() {
@@ -444,71 +483,68 @@ impl Drop for Context {
             // native observer allocations, attached GPU stores and one model
             // share until process exit so field destructors cannot free
             // anything referenced by the leaked native context.
-            if let Some(state) = self.trace.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.dispatch.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.expert_observer.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.streaming_observer.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.gpu_expert_observer.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.gpu_expert_streaming.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.gpu_paged_kv.take() {
-                std::mem::forget(state);
-            }
-            if let Some(state) = self.paged_kv_state.take() {
-                // Native paged-KV registration stores raw pointers into these
-                // aligned host block allocations; retain them with the leaked
-                // native context until process exit.
-                std::mem::forget(state);
-            }
-            let model_share = Rc::clone(&self.model);
-            std::mem::forget(model_share);
+            self.leak_unsafe_teardown_state();
             return;
         }
+        // A successful decode leaves the native execution lease held until an
+        // explicit synchronize (usually via logits/embeddings). Complete it
+        // while every Rust observer/handler/store is still alive so teardown
+        // cleanup cannot race in-flight native work, and so native observer
+        // clear / resource unregister calls see a quiescent context. This can
+        // cancel active callback windows through their still-live handlers.
+        // SAFETY: raw is a live context, not quarantined, and exclusively
+        // borrowed by Drop.
+        unsafe { forge_sys::llama_synchronize(self.raw) };
+        let mut native_clear_failed = false;
         if self.expert_observer.is_some()
             || self.streaming_observer.is_some()
             || self.gpu_expert_observer.is_some()
         {
-            // SAFETY: the context is exclusively borrowed and no decode is
-            // running. Clear the native observer while its Rust state is
-            // still alive, then free the native context.
-            unsafe {
-                let _ =
-                    forge_sys::llama_context_set_expert_demand_observer(self.raw, std::ptr::null());
+            // SAFETY: raw is live and quiescent; callback state is still alive.
+            let rc = unsafe {
+                forge_sys::llama_context_set_expert_demand_observer(self.raw, std::ptr::null())
+            };
+            if rc != forge_sys::expert::OK {
+                native_clear_failed = true;
             }
         }
+        if native_clear_failed {
+            self.leak_unsafe_teardown_state();
+            return;
+        }
         // Drop the CUDA demand observer state (handler and store Rc clone)
-        // before cleaning up the GPU expert store.
+        // only after native clear succeeded.
         self.gpu_expert_observer = None;
         if self.dispatch.is_some() {
-            // The context is exclusively borrowed and no decode is running.
-            // Disable the native pointer before freeing the native context.
-            unsafe {
-                let _ = forge_sys::llama_context_set_node_dispatch_observer(
+            // SAFETY: raw is live and quiescent; dispatch state is still alive.
+            let rc = unsafe {
+                forge_sys::llama_context_set_node_dispatch_observer(
                     self.raw,
                     None,
                     std::ptr::null_mut(),
-                );
+                )
+            };
+            if rc != 0 {
+                self.leak_unsafe_teardown_state();
+                return;
             }
         }
-        if let Some(state) = self.gpu_expert_streaming.take() {
-            if let Ok(mut state) = state.try_borrow_mut() {
-                state.cleanup(self.raw);
+        if let Some(state) = &self.gpu_expert_streaming {
+            let cleanup_ok = match state.try_borrow_mut() {
+                Ok(mut state) => state.cleanup(self.raw).is_ok(),
+                Err(_) => false,
+            };
+            if !cleanup_ok {
+                // Never release backing payloads when native unbind/unregister
+                // could not be proven; retain the context/model/store state.
+                self.leak_unsafe_teardown_state();
+                return;
             }
         }
+        self.gpu_expert_streaming = None;
         if self.gpu_paged_kv.is_some() {
-            // SAFETY: raw is live until llama_free below; drain native work
-            // before dropping external block payloads/retentions.
+            // SAFETY: raw is live until llama_free below and already
+            // synchronized above; native paged-KV work is quiescent.
             unsafe { forge_sys::llama_synchronize(self.raw) };
             self.gpu_paged_kv = None;
         }

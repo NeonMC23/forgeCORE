@@ -1320,3 +1320,169 @@ fn native_cuda_callback_scoped_partial_fallback_counters() {
         second_state.total_consumptions,
     );
 }
+
+struct UnbindRollbackProbe {
+    resource_id: u64,
+    observed_error: Rc<RefCell<Option<String>>>,
+}
+
+impl GpuExpertDemandHandler for UnbindRollbackProbe {
+    fn on_expert_demand(
+        &mut self,
+        execution: &mut GpuExpertDemandExecution<'_>,
+        _request: &ExpertDemandRequest,
+    ) -> Result<u64, String> {
+        let result = execution.unbind_expert_buffer(self.resource_id, 1, 0);
+        *self.observed_error.borrow_mut() = Some(match result {
+            Ok(outcome) => format!("unexpected unbind success: {outcome:?}"),
+            Err(error) => format!("{error:?}"),
+        });
+        Err("injected unbind rollback probe".to_string())
+    }
+
+    fn on_expert_release(
+        &mut self,
+        _execution: &mut GpuExpertDemandExecution<'_>,
+        _request: &ExpertReleaseRequest,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_callback_rollback_preserves_preexisting_full_group() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    assert!(
+        gpu_model.effective_gpu_layers().unwrap() > 0,
+        "model must be GPU-offloaded"
+    );
+    let (runtime, device) = mapped_cuda();
+    let mut context = Context::open(&gpu_model, &context_options()).expect("context");
+    context
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("open model GPU expert streaming");
+
+    let tensors: Vec<_> = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .filter(|tensor| tensor.kind == ExpertTensorKind::Routed)
+        .collect();
+    let tensor = tensors
+        .iter()
+        .find(|tensor| tensor.layer == Some(0))
+        .expect("layer 0 routed tensor");
+    let layer = tensor.layer.expect("layer");
+    let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes = tensor.slice_bytes;
+    let mut owners = Vec::new();
+    let mut refs = Vec::new();
+    for expert in 0..2u32 {
+        let owner = runtime
+            .allocate_device(device, slice_bytes)
+            .expect("allocate expert device slice");
+        let view = owner
+            .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
+            .expect("expert view");
+        let id = 900 + expert as u64;
+        context
+            .gpu_expert_register_buffer(
+                view,
+                GpuExpertBufferDescriptor::new(
+                    id,
+                    1,
+                    &tensor.name,
+                    layer,
+                    expert,
+                    tensor.n_expert,
+                    dtype,
+                    shape,
+                ),
+            )
+            .expect("register expert");
+        refs.push(NativeStreamingResourceRef::new(id, 1));
+        owners.push(owner);
+    }
+    context
+        .gpu_expert_bind_group(&tensor.name, &refs, 0)
+        .expect("bind complete pre-existing group");
+    assert_eq!(
+        context
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids"),
+        vec![0, 1]
+    );
+
+    let observed_error = Rc::new(RefCell::new(None));
+    context
+        .set_gpu_expert_demand_handler(Box::new(UnbindRollbackProbe {
+            resource_id: refs[0].resource_id,
+            observed_error: Rc::clone(&observed_error),
+        }))
+        .expect("install rollback probe handler");
+    let blocker = Context::open(&gpu_model, &context_options()).expect("blocker context");
+    let error = try_decode_at(&mut context, gpu_model.vocab_size().unwrap(), &[1], 0)
+        .expect_err("injected callback unbind failure must abort decode");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("injected unbind rollback probe"),
+        "missing injected probe detail: {message}"
+    );
+    let probe_error = observed_error
+        .borrow()
+        .clone()
+        .expect("probe must observe native unbind error");
+    assert!(
+        probe_error.to_ascii_lowercase().contains("busy"),
+        "expected sole-context Busy rejection, got {probe_error}"
+    );
+    assert_eq!(
+        context
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids after rollback"),
+        vec![0, 1],
+        "rollback must restore the complete previous binding group"
+    );
+    let resources = context
+        .gpu_expert_resources()
+        .expect("resource observations after rollback");
+    assert_eq!(resources.len(), 2);
+    assert!(
+        resources.iter().all(|observation| observation.bound),
+        "both pre-existing resources must remain bound after rollback: {resources:?}"
+    );
+    assert_eq!(
+        context
+            .gpu_expert_state()
+            .expect("expert state after rollback")
+            .bound_resources,
+        2
+    );
+
+    drop(blocker);
+    context
+        .clear_gpu_expert_demand_handler()
+        .expect("clear rollback probe handler");
+    context
+        .gpu_expert_unbind_group(&tensor.name, &refs, 0)
+        .expect("unbind after rollback proof");
+    for reference in &refs {
+        context
+            .gpu_expert_release_buffer(reference.resource_id, reference.resource_generation)
+            .expect("release after rollback proof");
+    }
+    drop(context);
+    for mut owner in owners {
+        assert_eq!(owner.info().unwrap().view_count, 0);
+        owner.release().expect("release owner");
+    }
+    runtime.shutdown().expect("runtime shutdown");
+}
