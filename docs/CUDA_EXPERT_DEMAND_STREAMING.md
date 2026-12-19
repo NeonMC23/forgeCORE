@@ -266,6 +266,21 @@ injection/reset; manual validation `NOT TESTED`.
   CUDA regression results are recorded in
   `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/README.md` and logs.
 
+### Real-model MoE compatibility audit (`REAL-MOE-CUDA-VALIDATION-2026-12-19`)
+
+Independent audit at the same `55166f9` contract revision found no local
+non-fixture F32 routed-MoE artifact (RAMforge inventory: DeepSeek-Coder-V2-Lite
+Q4_K_M and Qwen3.8-177B IQ2_M only). Synthetic RTX 3050 probes exercised a
+DeepSeek2-MLA dense-lead + MoE graph and the DeepSeek dtype classes
+(`Q4_K`/`Q8_0`/`Q5_0`) through the unchanged contract; both passed. This is
+synthetic compatibility evidence, not real DeepSeek execution. Non-fixture
+CUDA execution is blocked by RAMforge's F32 admission policy plus model
+footprint (9.653 GiB / 9.527 GB routed on ~4 GiB VRAM), not a native contract
+defect; Qwen3.8-177B IQ2_M (`IQ2_S`/`IQ4_NL`) is unsupported/infeasible.
+**No code, API, contract or patch change was made.** Details, non-claims and
+next-step ownership: [`REAL_MOE_CUDA_COMPATIBILITY.md`](REAL_MOE_CUDA_COMPATIBILITY.md)
+and `docs/evidence/REAL_MOE_CUDA_VALIDATION_2026-12-19/`.
+
 ## Explicit non-claims / limitations
 
 - This first version validates callback-scoped CUDA execution on F32

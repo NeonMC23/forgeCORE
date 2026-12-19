@@ -1,0 +1,6 @@
+Date: 2026-12-19
+Rust/Cargo: rustc 1.100.1 (20ddd0171 2026-11-25); cargo 1.100.1 (3acc79c0c 2026-11-05)
+GPU: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, driver 620.85.02 (nvidia-smi reports 4096 MiB; CUDA init logs report 3790 MiB visible)
+Native pin: llama.cpp/ggml v0.5.0 7fe450e19305b828c199d602c23a8337aaa1f03b; 13 patches / 29 changed files
+forgeCORE audited contract revision: 55166f98327187c45be245c7b734e90555ab2192
+Classification: native CPU/default tests; opt-in normal-path RTX 3050 synthetic-fixture hardware tests; RAMforge metadata-only inventory is not hardware execution; manual validation NOT TESTED

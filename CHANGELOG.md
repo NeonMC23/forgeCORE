@@ -5,6 +5,21 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — REAL-MOE-CUDA-VALIDATION compatibility audit (2026-12-19)
+
+### Documentation
+
+- Published compatibility audit of the unchanged `55166f9` callback-scoped CUDA
+  demand contract against RAMforge's real local MoE inventory: no non-fixture
+  F32 routed-MoE artifact exists locally; DeepSeek-Coder-V2-Lite Q4_K_M is
+  blocked by RAMforge's F32 policy and model footprint, and Qwen3.8-177B IQ2_M
+  is unsupported/infeasible. Synthetic RTX 3050 probes (DeepSeek2-MLA graph and
+  `Q4_K`/`Q8_0`/`Q5_0` routed dtypes) passed without code change; baseline
+  regressions reconfirmed. Report:
+  `docs/REAL_MOE_CUDA_COMPATIBILITY.md`; evidence and reproducers:
+  `docs/evidence/REAL_MOE_CUDA_VALIDATION_2026-12-19/`. No API, contract,
+  native patch or dependency pin changed.
+
 ## Unreleased — NIGHT-CUDA-DEMAND-STREAMING callback CUDA demand and fallback counters (2026-12-19)
 
 ### Added

@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running tests/tmp_ds2_probe.rs (<target-dir>/debug/build/forge-core/29c008407d2ae724/out/tmp_ds2_probe-29c008407d2ae724)
+
+running 1 test
+test tmp_probe_ds2 ... cpu info Ok("deepseek2 ?B (guessed) all F32") expert [("blk.1.ffn_gate_exps.weight", Routed, 2, 512, 1024, true), ("blk.1.ffn_up_exps.weight", Routed, 2, 512, 1024, true), ("blk.1.ffn_down_exps.weight", Routed, 2, 512, 1024, true), ("blk.1.ffn_gate_shexp.weight", Shared, 1, 512, 512, false), ("blk.1.ffn_up_shexp.weight", Shared, 1, 512, 512, false), ("blk.1.ffn_down_shexp.weight", Shared, 1, 512, 512, false)]
+cpu logits [-0.03271553, 0.015269239, -0.05621431, -0.004136991]
+gpu eff 3 experts [("blk.1.ffn_gate_exps.weight", Routed, 2, 512, 1024), ("blk.1.ffn_up_exps.weight", Routed, 2, 512, 1024), ("blk.1.ffn_down_exps.weight", Routed, 2, 512, 1024), ("blk.1.ffn_gate_shexp.weight", Shared, 1, 512, 512), ("blk.1.ffn_up_shexp.weight", Shared, 1, 512, 512), ("blk.1.ffn_down_shexp.weight", Shared, 1, 512, 512)]
+gpu logits [-0.03271552, 0.015269242, -0.056214314, -0.0041369945] diff 0.000000014901161
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+

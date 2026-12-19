@@ -1,0 +1,34 @@
+   Compiling forge-sys v0.1.0 (<repo>/crates/forge-sys)
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.27s
+     Running tests/cuda_expert_demand_streaming_real.rs (<target-dir>/debug/build/forge-core/409fe58be0430030/out/cuda_expert_demand_streaming_real-409fe58be0430030)
+
+running 3 tests
+test native_cuda_callback_scoped_demand_upload_bind_consume_and_parity ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+cuda callback demand proof OK: windows=4 diff_gpu=0 diff_cpu=0.000015847385 next_diff_gpu=0 next_diff_cpu=0.000020736828 corrupted_diff=0.04974506 releases_consumed=27 registered=28
+ok
+test native_cuda_callback_scoped_failure_panic_release_and_sole_context_safety ... 
+thread 'native_cuda_callback_scoped_failure_panic_release_and_sole_context_safety' (2150396) panicked at crates/forge-core/tests/cuda_expert_demand_streaming_real.rs:367:21:
+injected callback demand panic after binding
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+cuda callback failure/rollback proof OK: failure=2 panic=2 release=6 exclusive=12
+ok
+test native_cuda_callback_scoped_partial_fallback_counters ... cuda callback fallback counters OK: first_fallback=13 first_bytes=6656 second_fallback=25 external_consumptions=2
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running tests/cuda_expert_streaming_real.rs (<target-dir>/debug/build/forge-core/ea31659b323b6e37/out/cuda_expert_streaming_real-ea31659b323b6e37)
+
+running 4 tests
+test native_cuda_external_experts_shared_sessions_validation_and_release ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_external_mul_mat_id_consumption_and_dynamic_selection ... ok
+test native_cuda_model_external_experts_real_qwen2moe ... model CUDA expert streaming OK: tensors=6 experts=24 consumed_resources=15 native_consumptions=15 corrupted_consumptions=30 parity_gpu=0 parity_cpu=0.000015847385 corrupted_logit_diff=0.04974506
+ok
+test native_cuda_model_external_experts_release_syncs_native_consumption_counts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+

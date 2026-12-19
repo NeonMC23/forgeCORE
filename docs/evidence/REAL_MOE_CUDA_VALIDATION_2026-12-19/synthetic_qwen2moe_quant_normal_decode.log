@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running tests/tmp_q2_quant_probe.rs (<target-dir>/debug/build/forge-core/2ffa881cd05d1821/out/tmp_q2_quant_probe-2ffa881cd05d1821)
+
+running 1 test
+test tmp_probe_q2_quant ... cpu Ok("qwen2moe ?B (guessed) all F32") experts [("blk.0.ffn_gate_exps.weight", Routed, 12, 4608, 18432), ("blk.0.ffn_up_exps.weight", Routed, 12, 4608, 18432), ("blk.0.ffn_down_exps.weight", Routed, 8, 8704, 34816), ("blk.1.ffn_gate_exps.weight", Routed, 12, 4608, 18432), ("blk.1.ffn_up_exps.weight", Routed, 12, 4608, 18432), ("blk.1.ffn_down_exps.weight", Routed, 6, 5632, 22528), ("blk.0.ffn_gate_shexp.weight", Shared, 0, 32768, 32768), ("blk.0.ffn_up_shexp.weight", Shared, 0, 32768, 32768), ("blk.0.ffn_down_shexp.weight", Shared, 0, 32768, 32768), ("blk.1.ffn_gate_shexp.weight", Shared, 0, 32768, 32768), ("blk.1.ffn_up_shexp.weight", Shared, 0, 32768, 32768), ("blk.1.ffn_down_shexp.weight", Shared, 0, 32768, 32768)]
+cpu logits [0.0904408, 0.16384554, -0.120735124, 0.09547319]
+gpu eff 3 storage [("blk.0.ffn_gate_exps.weight", "CUDA0", "CUDA0", "q4_K"), ("blk.0.ffn_down_exps.weight", "CUDA0", "CUDA0", "q8_0"), ("blk.0.ffn_up_exps.weight", "CUDA0", "CUDA0", "q4_K"), ("blk.1.ffn_gate_exps.weight", "CUDA0", "CUDA0", "q4_K"), ("blk.1.ffn_down_exps.weight", "CUDA0", "CUDA0", "q5_0"), ("blk.1.ffn_up_exps.weight", "CUDA0", "CUDA0", "q4_K")]
+gpu logits [0.09043055, 0.16386384, -0.120721295, 0.09553488] diff 0.00012907386
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+

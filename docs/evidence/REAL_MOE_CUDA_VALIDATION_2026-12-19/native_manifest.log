@@ -1,0 +1,3 @@
+native-patches: 13 patch hashes verified
+native-patches: applied series verified: all 29 patched files match manifest hashes
+native-patches: verified 13 patches apply cleanly to v0.5.0 7fe450e19305b828c199d602c23a8337aaa1f03b and reproduce 29 changed files

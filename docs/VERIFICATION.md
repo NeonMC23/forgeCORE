@@ -971,3 +971,10 @@ counters; no hardware fault injection/reset; no RAMforge edits/pin change;
 manual validation `NOT TESTED`. Evidence logs and per-file results:
 `docs/evidence/NIGHT_CUDA_DEMAND_STREAMING_2026-12-19/` and
 [`CUDA_EXPERT_DEMAND_STREAMING.md`](CUDA_EXPERT_DEMAND_STREAMING.md).
+
+`REAL-MOE-CUDA-VALIDATION-2026-12-19` audited this same contract and added no
+code/API change: synthetic DeepSeek2-MLA and `Q4_K`/`Q8_0`/`Q5_0` probes passed
+on RTX 3050; no local non-fixture F32 MoE artifact exists, and real DeepSeek
+execution remains blocked by consumer policy/footprint rather than a native
+contract gap. See [`REAL_MOE_CUDA_COMPATIBILITY.md`](REAL_MOE_CUDA_COMPATIBILITY.md)
+and `docs/evidence/REAL_MOE_CUDA_VALIDATION_2026-12-19/`.

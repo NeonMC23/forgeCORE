@@ -1,0 +1,20 @@
+   Compiling forge-core v0.1.0 (<repo>/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s
+     Running tests/tmp_cuda_demand_quant.rs (<target-dir>/debug/build/forge-core/a9d0b38ac04828bb/out/tmp_cuda_demand_quant-a9d0b38ac04828bb)
+
+running 3 tests
+test native_cuda_callback_scoped_demand_upload_bind_consume_and_parity ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+cuda callback demand proof OK: windows=4 diff_gpu=0 diff_cpu=0.00024099648 next_diff_gpu=0 next_diff_cpu=0.00015826523 corrupted_diff=0.60137683 releases_consumed=27 registered=28
+ok
+test native_cuda_callback_scoped_failure_panic_release_and_sole_context_safety ... 
+thread 'native_cuda_callback_scoped_failure_panic_release_and_sole_context_safety' (2122030) panicked at crates/forge-core/tests/tmp_cuda_demand_quant.rs:367:21:
+injected callback demand panic after binding
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+cuda callback failure/rollback proof OK: failure=2 panic=2 release=6 exclusive=12
+ok
+test native_cuda_callback_scoped_partial_fallback_counters ... cuda callback fallback counters OK: first_fallback=13 first_bytes=74240 second_fallback=25 external_consumptions=2
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
