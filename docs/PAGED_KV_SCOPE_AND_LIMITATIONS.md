@@ -130,3 +130,19 @@ Initial pipeline scope is **single process, single device/context owner thread, 
 | **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** | Native group calls per-resource; safe single-thread rollback hardened (`FC-STAB-D03`); no cross-thread atomicity | forgeCORE native/provider; RAMforge scheduler | Initial owner-thread serialization/publication contract; future separate prerequisite milestone for native atomic group transaction if concurrency widening |
 
 These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.
+
+## Convergence note (2026-12-19, preliminary)
+
+RAMforge's independent architecture proposal and preliminary Checkpoint 3
+comparison (public RAMforge `main` `497d73aab8df1985f6fe39fd0163b5c239c80471`,
+`docs/research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/RAMFORGE_FORGECORE_BOUNDARY.md`
+§5A) provisionally classify B1 populated model fork, B2 generic
+`Context::memory()` mutation, B3 concurrent group mutation/native atomicity
+and paged-KV COW byte-rollback dependence as `OUT OF SCOPE` for the initial
+async expert pipeline, while keeping underlying blockers/conflicts open and
+requiring guards/future prerequisites. forgeCORE accepts these initial-scope
+exclusions subject to final Checkpoint 3/4 mutual acknowledgment; they do not
+resolve `D01`/`D02`/`D03`/`D08` or remove the existing RAMforge workaround
+conflict. The separate B2 provider fail-closed guard milestone remains
+required before combining GPU paged-KV with async jobs.
+

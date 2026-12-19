@@ -70,3 +70,18 @@ If RAMforge attempted async contract implementation while retaining pin `55166f9
 - paged-KV synchronous retention/copy/COW races and native metadata default-stream ordering.
 
 Any of these can invalidate the provider invariants in [`RESOURCE_OWNERSHIP_AND_COMPLETION.md`](RESOURCE_OWNERSHIP_AND_COMPLETION.md) and [`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md). Even if first async implementation used only R12.0 runtime buffers and avoided paged-KV entirely, context/observer teardown and runtime failure/keepalive/shutdown defects still apply to external expert destinations/publication and provider teardown. Therefore `CURRENT PIN SUFFICIENT` and `CONDITIONAL` are rejected; `INCONCLUSIVE` is not appropriate because source/commit evidence and committed regression logs are available at both revisions.
+
+## Convergence note (2026-12-19, preliminary)
+
+RAMforge's independent compatibility decision and preliminary Checkpoint 3
+comparison (public RAMforge `main` `497d73aab8df1985f6fe39fd0163b5c239c80471`,
+pin `55166f9` unchanged) align on keeping the current pin during architecture
+design, separately authorizing a RAMforge provider-adoption phase before
+implementation relies on corrected provider behavior/patch 0014, and rebuilding
+and verifying a 14-patch/29-file native tree with API/ABI and regression
+evidence. RAMforge provisionally classifies the baseline-adoption row
+`AGREED WITH CONDITIONS`; forgeCORE accepts those conditions. No pin/native
+change occurs in this design campaign; final mutual Checkpoint 4 confirmation
+is recorded in `docs/evidence/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/results/DESIGN_RESULTS.md`
+and the Hub convergence record.
+
