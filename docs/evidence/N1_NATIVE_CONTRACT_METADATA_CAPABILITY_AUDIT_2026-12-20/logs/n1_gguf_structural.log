@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n1-native-contract-audit/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests/gguf_structural_fixtures.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/4b19a648cdcf19d3/out/gguf_structural_fixtures-4b19a648cdcf19d3)
+
+running 5 tests
+test valid_metadata_matrix_covers_all_supported_types ... ok
+test valid_v2_contract_is_checked ... ok
+test valid_v3_zero_tensor_and_empty_tensor_boundaries ... ok
+test invalid_fixtures_return_expected_domain_errors ... ok
+test truncating_valid_fixture_never_panics_and_is_always_an_error ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n1-native-contract-audit/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.87s
+     Running tests/quant_contract.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/f5941ddf0c838fda/out/quant_contract-f5941ddf0c838fda)
+
+running 5 tests
+test block_geometry_table ... ok
+test q4_0_multi_block_row_decodes ... ok
+test q8_0_matvec_matches_hand_computed_dot ... ok
+test qwen25_output_row_geometry_from_handoff ... ok
+test quantized_paths_reject_mismatched_buffers ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
