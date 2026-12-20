@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 2 tests
+test dtype::tests::discriminants_match_sys_constants ... ok
+test dtype::tests::from_ggml_round_trips_and_rejects_unknown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 177 filtered out; finished in 0.00s

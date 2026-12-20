@@ -1,0 +1,18 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 12 tests
+test gguf::tests::bounds_and_checked_overflow_are_rejected ... ok
+test gguf::tests::alignment_is_exact_uint32_nonzero_and_power_of_two ... ok
+test gguf::tests::bounded_reader_never_reads_tensor_payload ... ok
+test gguf::tests::malformed_magic_and_versions_are_domain_errors ... ok
+test gguf::tests::invalid_dimensions_and_padded_offsets_are_rejected ... ok
+test gguf::tests::metadata_arrays_are_owned_and_nested_arrays_are_rejected ... ok
+test gguf::tests::quantization_geometry_covers_the_inspection_contract ... ok
+test gguf::tests::rank_name_and_native_dimension_limits_are_rejected ... ok
+test gguf::tests::unsupported_dtype_is_rejected_without_native_calls ... ok
+test gguf::tests::valid_inspection_is_payload_lazy_and_checked ... ok
+test gguf::tests::zero_sized_tensors_are_owned_and_checked ... ok
+test gguf::tests::truncated_prefixes_never_panic ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 0.00s

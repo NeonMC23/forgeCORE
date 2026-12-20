@@ -1,0 +1,45 @@
+   Compiling forge-sys v0.1.0 (/tmp/opencode/forgeCORE-n2-nemochonk-execution-gap-design/crates/forge-sys)
+   Compiling forge-staging v0.1.0 (/tmp/opencode/forgeCORE-n2-nemochonk-execution-gap-design/crates/forge-staging)
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2-nemochonk-execution-gap-design/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.10s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 36 tests
+test quant::tests::q4_0_block_hand_decoded ... ok
+test quant::tests::f16_bf16_rows_decoded ... ok
+test quant::tests::q6_k_block_dot_products ... ok
+test quant::tests::q6_k_constant_block ... ok
+test quant::tests::q4_0_scale_applies ... ok
+test quant::tests::q4_0_matvec_hand_computed ... ok
+test quant::tests::q6_k_decode_is_deterministic ... ok
+test quant::tests::q6_k_nibbles_and_high_bit_positions ... ok
+test quant::tests::q6_k_rejects_bad_lengths ... ok
+test quant::tests::q6_k_row_dot_and_matvec ... ok
+test quant::tests::q6_k_row_of_two_blocks ... ok
+test quant::tests::q6_k_scale_groups_and_halves ... ok
+test quant::tests::q6_k_second_half_byte_offsets ... ok
+test quant::tests::q6_k_superblock_scale_and_negative_scales ... ok
+test quant::tests::q6_k_zero_block_decodes_to_zero ... ok
+test quant::tests::q8_0_block_hand_decoded ... ok
+test quant::tests::row_geometry_validates_block_alignment ... ok
+test quant::tests::unimplemented_formats_refuse_explicitly ... ok
+test reference::quant::tests::f16_bf16_rows_decoded ... ok
+test reference::quant::tests::q4_0_block_hand_decoded ... ok
+test reference::quant::tests::q4_0_matvec_hand_computed ... ok
+test reference::quant::tests::q4_0_scale_applies ... ok
+test reference::quant::tests::q6_k_block_dot_products ... ok
+test reference::quant::tests::q6_k_constant_block ... ok
+test reference::quant::tests::q6_k_decode_is_deterministic ... ok
+test reference::quant::tests::q6_k_nibbles_and_high_bit_positions ... ok
+test reference::quant::tests::q6_k_rejects_bad_lengths ... ok
+test reference::quant::tests::q6_k_row_of_two_blocks ... ok
+test reference::quant::tests::q6_k_row_dot_and_matvec ... ok
+test reference::quant::tests::q6_k_scale_groups_and_halves ... ok
+test reference::quant::tests::q6_k_second_half_byte_offsets ... ok
+test reference::quant::tests::q6_k_superblock_scale_and_negative_scales ... ok
+test reference::quant::tests::q6_k_zero_block_decodes_to_zero ... ok
+test reference::quant::tests::q8_0_block_hand_decoded ... ok
+test reference::quant::tests::row_geometry_validates_block_alignment ... ok
+test reference::quant::tests::unimplemented_formats_refuse_explicitly ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.00s

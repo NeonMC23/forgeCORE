@@ -1,0 +1,12 @@
+N2 read-only upstream audit evidence (2026-12-20; no upstream checkout/build/test)
+- upstream llama.cpp master observed: 9a618ae3ffc12abc4a205b6413cd7935d1c617c1 (2026-12-20T18:26:03Z)
+- src/models/nemochonk.cpp present at master (HTTP 200, 23137 bytes) and at 80ca635... (raw)
+- tekken-num3 present at master and 80ca635...; present in tags v0.9.0..v1.2.0; absent at v0.5.0
+- commits touching src/models/nemochonk.cpp:
+  80ca635e13fe0baadbb82861e5937b0400ce7ba2 2026-12-17 model : add Mistral NemoChonk Nano and Flash support (#35028)
+  3ea58b123c87a5a9f414fd9cd7476092655e6b8f 2026-12-18 model : support built-in MTP for NemoChonk (#35052)
+  b8cf501a3b19f7c474770e1af8dc87d58af4f9de 2026-12-18 llama : move create_memory into the model classes (#35070)
+- tekken-num3 commit: 78feec062d50ec9e8940244cac918ac4480b60cb 2026-10-29 model: mistral le chonk (#31376)
+- tags: v0.5.0=7fe450e19305b828c199d602c23a8337aaa1f03b (2026-09-23); v1.2.0=7b923e60af99239b876f33c192b736623ab573cf (2026-12-16; predates 80ca635)
+- compare v0.5.0...80ca635: ahead_by 2298; v0.5.0...master: ahead_by 2405; 80ca635...master: ahead_by 107; v0.5.0...v1.2.0: ahead_by 2222
+- PR #35028 body reports real NemoChonk Nano 95B-A7B (Metal) and Flash 422B-A24B (Metal/CUDA) tests; PR #35052 reports Metal slice tests; external upstream evidence only, not local validation
