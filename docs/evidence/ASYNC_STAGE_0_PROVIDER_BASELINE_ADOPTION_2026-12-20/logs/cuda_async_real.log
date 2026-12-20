@@ -1,0 +1,11 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.73s
+     Running tests/cuda_async_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/630e8c6a8ad65d2d/out/cuda_async_real-630e8c6a8ad65d2d)
+
+running 3 tests
+test native_cuda_dense_async_event_ordering_and_lifecycle ... ok
+test native_cuda_model_context_completion_fence ... ok
+test native_cuda_expert_and_paged_kv_async_variants ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+

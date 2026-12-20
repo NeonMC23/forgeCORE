@@ -1,0 +1,18 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-staging/f66d4544e39b6b74/out/forge_staging-f66d4544e39b6b74)
+
+running 11 tests
+test tests::allocation_failure_and_duplicate_release_are_typed ... ok
+test tests::pageable_transfer_is_available_and_measured ... ok
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ok
+test tests::multiple_engines_share_primary_context_retain_safely ... ok
+test tests::invalid_arguments_are_typed ... ok
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ok
+test tests::drop_while_in_flight_defers_release_until_wait ... ok
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ok
+test batch_submission_starts_and_completes_with_external_pointers ... ok
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ok
+test benchmarks::transfer_benchmark_matrix ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 3.14s
+

@@ -1,0 +1,12 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.76s
+     Running tests/cuda_deferred_release_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/c2e5ffe73e7d55d0/out/cuda_deferred_release_real-c2e5ffe73e7d55d0)
+
+running 2 tests
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+test native_cuda_deferred_release_completion_paged_standalone_and_model ... ok
+test native_cuda_deferred_release_completion_dense_lifecycle_and_aba ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
+

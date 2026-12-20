@@ -1,0 +1,15 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.10s
+     Running tests/cuda_expert_streaming_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/ea31659b323b6e37/out/cuda_expert_streaming_real-ea31659b323b6e37)
+
+running 5 tests
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+test native_cuda_external_mul_mat_id_consumption_and_dynamic_selection ... ok
+test native_cuda_external_experts_shared_sessions_validation_and_release ... ok
+test native_cuda_model_external_experts_release_syncs_native_consumption_counts ... ok
+test native_cuda_context_drop_without_sync_cleans_model_bindings ... ok
+test native_cuda_model_external_experts_real_qwen2moe ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+

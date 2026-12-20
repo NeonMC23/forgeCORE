@@ -1,0 +1,3 @@
+artifact=/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-staging/c90ebbc2926ef655/out/libforge_staging_native.a
+0000000000000000 T fstage_buffer_drop
+0000000000000000 T fstage_buffer_release

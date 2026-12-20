@@ -1,0 +1,4 @@
+   Compiling forge-sys v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-core)
+   Compiling forge-staging v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-staging)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.01s

@@ -1,0 +1,20 @@
+Cloning into '/var/tmp/forge-toolchain/stage0-audit-2026-12-20/src'...
+warning: source repository is shallow, ignoring --local
+warning: --local is ignored
+Note: switching to '7fe450e19305b828c199d602c23a8337aaa1f03b'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+

@@ -1,0 +1,37 @@
+cpu_status=CPU_BUILD_OK
+cuda_status=CUDA_BUILD_OK
+--- cpu build bin ---
+libggml-base.so
+libggml-base.so.0
+libggml-base.so.0.25.1
+libggml-cpu.so
+libggml-cpu.so.0
+libggml-cpu.so.0.25.1
+libggml.so
+libggml.so.0
+libggml.so.0.25.1
+libllama-common.so
+libllama-common.so.0
+libllama-common.so.0.5.0
+libllama.so
+libllama.so.0
+libllama.so.0.5.0
+--- cuda build bin ---
+libggml-base.so
+libggml-base.so.0
+libggml-base.so.0.25.1
+libggml-cpu.so
+libggml-cpu.so.0
+libggml-cpu.so.0.25.1
+libggml-cuda.so
+libggml-cuda.so.0
+libggml-cuda.so.0.25.1
+libggml.so
+libggml.so.0
+libggml.so.0.25.1
+libllama-common.so
+libllama-common.so.0
+libllama-common.so.0.5.0
+libllama.so
+libllama.so.0
+libllama.so.0.5.0

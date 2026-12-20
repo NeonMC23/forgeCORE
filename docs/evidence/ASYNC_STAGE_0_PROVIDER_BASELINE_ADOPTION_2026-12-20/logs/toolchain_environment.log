@@ -1,0 +1,13 @@
+date_utc=2026-12-20T12:17:55Z
+host_kernel=Linux 7.3.8-1-cachyos x86_64
+nproc=12
+gcc=gcc (GCC) 16.2.1 20261122
+g++=g++ (GCC) 16.2.1 20261122
+cmake=cmake version 4.5.1
+nvcc=Build cuda_13.5.r13.5/compiler.39125733_0
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo=cargo 1.100.1 (3acc79c0c 2026-11-05)
+gpu=NVIDIA GeForce RTX 3050 Laptop GPU, 620.85.02, 4096 MiB, 8.6
+isolated_native_root=/var/tmp/forge-toolchain/stage0-audit-2026-12-20
+existing_native_root=/var/tmp/forge-toolchain/native-r1211
+cargo_target_dir=/var/tmp/forge-toolchain/target/forgeCore

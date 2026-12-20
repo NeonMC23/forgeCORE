@@ -85,3 +85,19 @@ relies on corrected provider behavior/patch 0014; no mixed 13/14-patch native
 tree. No pin/native change occurs in this design campaign; adoption alone does
 not authorize async contract or pipeline implementation (still NO-GO).
 
+## Stage 0 audit outcome (2026-12-20; `ASYNC-STAGE-0-PROVIDER-BASELINE-ADOPTION`)
+
+The forgeCORE-only Stage 0 audit independently re-verified the audited baseline
+(`ed24ac2` docs HEAD / `635cc40` code baseline), manifest integrity and isolated
+14-patch/29-file clean replay including patch 0014, fresh isolated CPU/CUDA native
+builds, workspace/focused CPU tests and RTX 3050 CUDA suites; details and logs are
+in
+[`docs/evidence/ASYNC_STAGE_0_PROVIDER_BASELINE_ADOPTION_2026-12-20/`](evidence/ASYNC_STAGE_0_PROVIDER_BASELINE_ADOPTION_2026-12-20/README.md).
+The audit confirms the `ADOPTION REQUIRED BEFORE IMPLEMENTATION` recommendation and
+records provider baseline adoption readiness for RAMforge's separate
+pin-adoption/native-rebuild milestone as **GO WITH PREREQUISITES**. It does not
+change RAMforge's pin (`55166f9`), does not perform adoption, does not fix
+`FC-ASYNC-F01..F10` or B1/B2/B3/COW/sequence blockers, and does not authorize async
+contract/pipeline implementation, real overlap or production readiness (still
+**NO-GO**); manual validation remains **NOT TESTED**.
+

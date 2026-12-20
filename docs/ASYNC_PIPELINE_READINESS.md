@@ -178,3 +178,23 @@ jointly accepted contract); provider baseline adoption before implementation
 is recommended as `ADOPTION REQUIRED BEFORE IMPLEMENTATION`. Manual validation
 remains **NOT TESTED**.
 
+## Stage 0 provider-baseline audit follow-up (2026-12-20; `ASYNC-STAGE-0-PROVIDER-BASELINE-ADOPTION`)
+
+The forgeCORE-only Stage 0 audit independently verified the public baseline
+(`ed24ac2` docs HEAD / `635cc40` code baseline), the 14-patch/29-file native
+manifest and isolated clean replay (including patch 0014), fresh isolated CPU/CUDA
+native builds, workspace/focused CPU tests (544 passed / 0 failed / 78 ignored) and
+44 RTX 3050 CUDA tests across the documented suites. Audit-only scope: no async
+job/pipeline/scheduler implementation, no source/API/ABI/pin/native patch change,
+no RAMforge edits and no model access. Findings `FC-ASYNC-F01..F10` and blockers
+B1/B2/B3/COW/sequence limits remain open; hardware fault injection/device-loss,
+live cancellation, quarantine recovery and manual validation remain untested
+(**NOT TESTED**). Provider baseline adoption readiness for RAMforge's separate
+pin-adoption/native-rebuild milestone is **Go with prerequisites** (see
+[`docs/evidence/ASYNC_STAGE_0_PROVIDER_BASELINE_ADOPTION_2026-12-20/RAMFORGE_ADOPTION_HANDOFF.md`](evidence/ASYNC_STAGE_0_PROVIDER_BASELINE_ADOPTION_2026-12-20/RAMFORGE_ADOPTION_HANDOFF.md));
+RAMforge adoption is **not complete** and remains RAMforge-owned. The original
+capability verdicts are unchanged: bounded asynchronous architecture design
+**Go with prerequisites**; async contract implementation, pipeline implementation,
+real SSD→RAM→VRAM overlap and production readiness remain **No-Go**. Baseline
+adoption does not authorize implementation.
+

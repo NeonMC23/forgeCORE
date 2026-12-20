@@ -1,0 +1,15 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-stage0-provider-adoption/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.99s
+     Running tests/cuda_paged_kv_real.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/build/forge-core/8ce2ef223d69a685/out/cuda_paged_kv_real-8ce2ef223d69a685)
+
+running 5 tests
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+test native_cuda_standalone_sync_store_and_attn_hold_leases_until_sync ... ok
+test native_cuda_external_paged_kv_standalone_attention_append_and_lifecycle ... ok
+test native_cuda_external_paged_kv_gqa_head_dim_128_dtypes ... ok
+test native_cuda_model_paged_kv_multisequence_cow_and_errors ... ok
+test native_cuda_model_paged_kv_qwen2moe_prefill_decode_append ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.89s
+
