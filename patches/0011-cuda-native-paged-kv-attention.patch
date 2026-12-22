@@ -843,7 +843,7 @@ index 65e176d0f..3a1b795e8 100644
          cb(cur, "kqv_out", il);
      } else {
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a9aa07ca7..7c3158130 100644
+index b11793770..0e5ab6e8d 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -4,6 +4,7 @@
@@ -905,7 +905,7 @@ index a9aa07ca7..7c3158130 100644
              }
          }
          if (hparams.n_layer() != layers.size()) {
-@@ -3418,8 +3451,21 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl
+@@ -3424,8 +3457,21 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl
              if (src.k_bytes != paged_block_bytes_k || src.v_bytes != paged_block_bytes_v) {
                  return LLAMA_PAGED_KV_INVALID_ARGUMENT;
              }
@@ -929,7 +929,7 @@ index a9aa07ca7..7c3158130 100644
              }
              if (paged_blocks.find(src.id) != paged_blocks.end() || seen.find(src.id) != seen.end()) {
                  return LLAMA_PAGED_KV_INVALID_ARGUMENT;
-@@ -3576,6 +3622,7 @@ int32_t llama_kv_cache::paged_kv_get_state(llama_paged_kv_state * out) const {
+@@ -3620,6 +3666,7 @@ int32_t llama_kv_cache::paged_kv_get_state(llama_paged_kv_state * out) const {
      out->total_block_reads = paged_total_block_reads.load(std::memory_order_relaxed);
      out->total_token_writes = paged_total_token_writes.load(std::memory_order_relaxed);
      out->last_table_generation = paged_last_table_generation;
@@ -937,7 +937,7 @@ index a9aa07ca7..7c3158130 100644
      return LLAMA_PAGED_KV_OK;
  }
  
-@@ -3648,7 +3695,9 @@ int32_t llama_kv_cache::streaming_kv_block_info(uint32_t index,
+@@ -3692,7 +3739,9 @@ int32_t llama_kv_cache::streaming_kv_block_info(uint32_t index,
      out->kind = llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_PAGED_KV;
      out->bound = refs > 0 ? 1u : 0u;
      out->immutable = block.immutable ? 1u : 0u;
@@ -948,7 +948,7 @@ index a9aa07ca7..7c3158130 100644
      out->expert = -1;
      out->layer = -1;
      out->ref_count = refs;
-@@ -4086,6 +4135,210 @@ void llama_kv_cache::paged_kv_attn_layer(
+@@ -4130,6 +4179,210 @@ void llama_kv_cache::paged_kv_attn_layer(
      }
  }
  

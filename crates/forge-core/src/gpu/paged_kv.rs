@@ -889,14 +889,11 @@ impl PagedKvStore {
         })
     }
 
-    pub(crate) fn register_block(
-        &mut self,
-        k_buffer: GpuBuffer,
-        v_buffer: GpuBuffer,
+    pub(crate) fn validate_block_registration(
+        &self,
         descriptor: &GpuPagedKvBlockDescriptor,
-        prepared: PreparedPagedKvBlock,
-        evidence: NativeBindingEvidence,
-    ) -> Result<NativeStreamingObservation, GpuError> {
+        prepared: &PreparedPagedKvBlock,
+    ) -> Result<NativeStreamingResourceDescriptor, GpuError> {
         if self.blocks.contains_key(&descriptor.block_id) {
             return Err(GpuError::InvalidArgument(format!(
                 "paged KV block_id {} is already registered",
@@ -926,21 +923,55 @@ impl PagedKvStore {
             immutable: descriptor.immutable,
             device: Some(prepared.device),
         };
+        self.registry
+            .validate_registration(&resource_descriptor)
+            .map_err(map_streaming_error)?;
+        Ok(resource_descriptor)
+    }
+
+    pub(crate) fn commit_block_registration(
+        &mut self,
+        k_buffer: GpuBuffer,
+        v_buffer: GpuBuffer,
+        descriptor: &GpuPagedKvBlockDescriptor,
+        prepared: PreparedPagedKvBlock,
+        resource_descriptor: NativeStreamingResourceDescriptor,
+        evidence: NativeBindingEvidence,
+    ) -> GpuPagedKvBlockObservation {
+        assert!(
+            !self.blocks.contains_key(&descriptor.block_id),
+            "prevalidated paged KV block_id {} is already registered",
+            descriptor.block_id
+        );
+        assert!(
+            !self
+                .by_resource
+                .contains_key(&(descriptor.resource_id, descriptor.resource_generation)),
+            "prevalidated paged KV resource {} generation {} is already registered",
+            descriptor.resource_id,
+            descriptor.resource_generation
+        );
         let k_buffer_shared = Rc::new(k_buffer);
         let v_buffer_shared = Rc::new(v_buffer);
-        let core = self
-            .registry
-            .register(
-                resource_descriptor,
-                Box::new(PagedKvBlockPayload {
-                    _k_buffer: Rc::clone(&k_buffer_shared),
-                    _v_buffer: Rc::clone(&v_buffer_shared),
-                    _keepalive: prepared.keepalive,
-                }),
-                evidence,
-            )
-            .map_err(map_streaming_error)?;
-        let _ = core;
+        let observation = self.registry.register_prevalidated(
+            resource_descriptor,
+            Box::new(PagedKvBlockPayload {
+                _k_buffer: Rc::clone(&k_buffer_shared),
+                _v_buffer: Rc::clone(&v_buffer_shared),
+                _keepalive: prepared.keepalive,
+            }),
+            evidence,
+        );
+        let block_observation = GpuPagedKvBlockObservation {
+            observation,
+            block_id: descriptor.block_id,
+            block_generation: descriptor.block_generation,
+            k_bytes: prepared.k_bytes,
+            v_bytes: prepared.v_bytes,
+            sequence_refs: 0,
+            mapped_logical_blocks: 0,
+            device_pointer_verified: true,
+        };
         self.blocks.insert(
             descriptor.block_id,
             PagedKvBlockMeta {
@@ -963,9 +994,28 @@ impl PagedKvStore {
             (descriptor.resource_id, descriptor.resource_generation),
             descriptor.block_id,
         );
-        self.registry
-            .observation(descriptor.resource_id, descriptor.resource_generation)
-            .map_err(map_streaming_error)
+        block_observation
+    }
+
+    pub(crate) fn register_block(
+        &mut self,
+        k_buffer: GpuBuffer,
+        v_buffer: GpuBuffer,
+        descriptor: &GpuPagedKvBlockDescriptor,
+        prepared: PreparedPagedKvBlock,
+        evidence: NativeBindingEvidence,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        let resource_descriptor = self.validate_block_registration(descriptor, &prepared)?;
+        Ok(self
+            .commit_block_registration(
+                k_buffer,
+                v_buffer,
+                descriptor,
+                prepared,
+                resource_descriptor,
+                evidence,
+            )
+            .observation)
     }
 
     fn sequence_ref_counts(&self) -> BTreeMap<u64, u32> {

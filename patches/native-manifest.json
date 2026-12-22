@@ -69,7 +69,7 @@
     {
       "order": 6,
       "path": "patches/0006-paged-kv-native-execution.patch",
-      "sha256": "fc2ac232f99f223ad20b2daa8056584b054c07d17c3f2d2b144876bd670e09df",
+      "sha256": "6d383e1502c07d0a131bf6fb3a702c748b8cd1fb5b228edfa6019f028a4a2563",
       "files": [
         "include/llama.h",
         "src/llama-context.cpp",
@@ -81,12 +81,12 @@
         "src/llama-memory.h",
         "src/llama-model.cpp"
       ],
-      "summary": "R11.7 opt-in native CPU paged-KV execution: external block registry, per-sequence block tables, direct paged K/V store and attention kernels; adapted to target memory/KV transaction and graph nodes (metadata-only cache; rejected on target model-specific memory overrides at context construction). Multi-stream paged batches use target split_equal grouping (single-stream-only simple split)."
+      "summary": "R11.7 opt-in native CPU paged-KV execution: external block registry, per-sequence block tables, direct paged K/V store and attention kernels; adapted to target memory/KV transaction and graph nodes (metadata-only cache; rejected on target model-specific memory overrides at context construction). Multi-stream paged batches use target split_equal grouping (single-stream-only simple split). Paged-block registration and sequence-table replacement are strongly exception-safe: multi-block insertion rolls back on allocation/length failure, set_sequence stages replacement refcounts off to the side and commits non-throwing, and the FFI guard is templated so allocation failure returns a status instead of escaping before its try block (FC-N23-07-A1/A2)."
     },
     {
       "order": 7,
       "path": "patches/0007-streaming-execution-resources.patch",
-      "sha256": "347a32e780332d50d053ceceb9d3be645c400a4070874efff09e3cc16b259bf1",
+      "sha256": "e5503a53df7ed4ab0c37544d71df17bfd8a02719368f31463951132e49a8deaf",
       "files": [
         "ggml/src/ggml-cpu/ggml-cpu.c",
         "include/llama.h",
@@ -103,7 +103,7 @@
     {
       "order": 8,
       "path": "patches/0008-paged-kv-qwen2moe.patch",
-      "sha256": "8b79053e0a7ec09c0f6580a917f34640bc9ac196cc29439bd659625c1308b718",
+      "sha256": "9cbca8af093e38b375d4395ca085031489c486ddb5278eacabffec43a6a1fd7f",
       "files": [
         "src/llama-kv-cache.cpp",
         "src/llama-model.cpp"
@@ -138,7 +138,7 @@
     {
       "order": 11,
       "path": "patches/0011-cuda-native-paged-kv-attention.patch",
-      "sha256": "49b6b091ae19b386c0b987abf0ad3590310c4e68879f359fb1f257a654ea3bca",
+      "sha256": "d7ddbdb3a4ba9c5adb1208c0fd18fbf4b973d08c66c586e242dda9f68d21c65c",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/include/ggml.h",
@@ -157,7 +157,7 @@
     {
       "order": 12,
       "path": "patches/0012-cuda-async-event-interop.patch",
-      "sha256": "cb685afbea5b08cb5198ae100117fd51d1b3e51baa001a841a692e039ea93254",
+      "sha256": "c28e89401c36d4664bfdb6fdfb51c8a3aa6974c2198b7eb75bc04954d2eab4a1",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/src/ggml-cuda/ggml-cuda.cu",
@@ -169,7 +169,7 @@
     {
       "order": 13,
       "path": "patches/0013-expert-fallback-coverage-counters.patch",
-      "sha256": "d4691b6cb77e6d5f47629c415549a5fa3bad2884145d1fd8c4e377f676c3d46b",
+      "sha256": "bfd1c8f8d2d10534ac75d1a3ef1226513935d97f07805c744d160d9b615148ae",
       "files": [
         "ggml/src/ggml-cpu/ggml-cpu.c",
         "ggml/src/ggml-cpu/repack.cpp",
@@ -243,12 +243,12 @@
       "ggml/src/ggml-impl.h": "da5cea03c979df3268d46baa57462f2f5f1f93518125021eddb50f4ac02cc6dd",
       "ggml/src/ggml.c": "c73d5b4632be456a22a7d6a1fc8431b073c837dcf1995674f510ec75f8fb2fd4",
       "include/llama.h": "5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714",
-      "src/llama-context.cpp": "5ee7f9c77edeed3d2d7c76e7b8be5ecb61f7917cc599a93134747b6d3c98589e",
+      "src/llama-context.cpp": "b9f05e8e54aca35984914226d1db4cbc2ecb18dba40d31013bd0774c5626ec5c",
       "src/llama-context.h": "fe80522b5b7b70d4811cdcc7d3809b13413500f74ec599f2159f328132ec8c24",
       "src/llama-cparams.h": "b3181f0f210948e65577e7b9d63880b2d34b5b354eadeeb246469795ac757fd8",
       "src/llama-graph.cpp": "ef22d534bb752aad240f4f540a86ebd5464bd14def51e1fa75e3d8802f53f9ab",
       "src/llama-graph.h": "9b4477b1a8f29ea506c4cb11162cd7660f839938be5e153bc878a28ac198784f",
-      "src/llama-kv-cache.cpp": "19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc",
+      "src/llama-kv-cache.cpp": "c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426",
       "src/llama-kv-cache.h": "57afa109271ab143ea82d79d94f7807f3cbc2690c1a176333efd489dfbe92bd7",
       "src/llama-memory.h": "88012facae5520ec54311ca18d2671f90a7dd6774c0a99b4459d78bc626e55fd",
       "src/llama-mmap.cpp": "cd2a9b5b46260eb5da096a8892d9e73c098c3a60e36b5bd29a2a54141169f942",

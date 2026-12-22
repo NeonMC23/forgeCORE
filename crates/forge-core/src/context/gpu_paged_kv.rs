@@ -134,6 +134,13 @@ impl ContextGpuPagedKv {
                 self.device.index()
             )));
         }
+        // Preflight every fallible Rust-registry condition before the native
+        // mutation. The post-native Rust commit is then infallible, so a
+        // failed native registration leaves Rust untouched and never needs a
+        // cleanup unregister whose status could be lost.
+        let resource_descriptor = self
+            .store
+            .validate_block_registration(&descriptor, &prepared)?;
         let native = forge_sys::llama_paged_kv_block {
             id: descriptor.block_id,
             generation: descriptor.block_generation,
@@ -158,28 +165,18 @@ impl ContextGpuPagedKv {
             direct_pointer_binding_verified: true,
             bound_backend_name: Some(self.backend_name.clone()),
         };
-        match self
-            .store
-            .register_block(k_buffer, v_buffer, &descriptor, prepared, evidence)
-        {
-            Ok(_) => {
-                if self.runtime_owner.is_none() {
-                    self.runtime_owner = Some(owner);
-                }
-                self.store
-                    .block_observation(descriptor.resource_id, descriptor.resource_generation)
-            }
-            Err(error) => {
-                let _ = unsafe {
-                    forge_sys::llama_context_paged_kv_unregister_block(
-                        raw_ctx,
-                        descriptor.block_id,
-                        descriptor.block_generation,
-                    )
-                };
-                Err(error)
-            }
+        let observation = self.store.commit_block_registration(
+            k_buffer,
+            v_buffer,
+            &descriptor,
+            prepared,
+            resource_descriptor,
+            evidence,
+        );
+        if self.runtime_owner.is_none() {
+            self.runtime_owner = Some(owner);
         }
+        Ok(observation)
     }
 
     fn bind_sequence(

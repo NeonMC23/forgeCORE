@@ -745,14 +745,12 @@ impl NativeStreamingRegistry {
         Ok(())
     }
 
-    pub(crate) fn register(
+    pub(crate) fn validate_registration(
         &self,
-        descriptor: NativeStreamingResourceDescriptor,
-        payload: Box<dyn Any>,
-        evidence: NativeBindingEvidence,
-    ) -> Result<Rc<ResourceCore>, StreamingError> {
-        Self::validate_descriptor(&descriptor)?;
-        let mut inner = self.inner.borrow_mut();
+        descriptor: &NativeStreamingResourceDescriptor,
+    ) -> Result<(), StreamingError> {
+        Self::validate_descriptor(descriptor)?;
+        let inner = self.inner.borrow();
         if inner.shutdown {
             return Err(StreamingError::Native {
                 operation: "register_resource",
@@ -776,6 +774,34 @@ impl NativeStreamingRegistry {
                 descriptor.resource_id, descriptor.resource_generation
             )));
         }
+        Ok(())
+    }
+
+    fn commit_registration(
+        &self,
+        descriptor: NativeStreamingResourceDescriptor,
+        payload: Box<dyn Any>,
+        evidence: NativeBindingEvidence,
+    ) -> Rc<ResourceCore> {
+        assert!(
+            Self::validate_descriptor(&descriptor).is_ok(),
+            "prevalidated registration has an invalid descriptor"
+        );
+        let mut inner = self.inner.borrow_mut();
+        assert!(
+            !inner.shutdown,
+            "prevalidated registration after registry shutdown"
+        );
+        assert!(
+            !inner.resources.contains_key(&descriptor.resource_id),
+            "prevalidated registration reuses live resource_id"
+        );
+        assert!(
+            !inner
+                .released
+                .contains_key(&(descriptor.resource_id, descriptor.resource_generation)),
+            "prevalidated registration reuses released resource generation"
+        );
         let resource_id = descriptor.resource_id;
         let tracker = Rc::new(RefCell::new(ReleaseTracker::new(
             descriptor.resource_id,
@@ -804,7 +830,31 @@ impl NativeStreamingRegistry {
         });
         inner.resources.insert(resource_id, Rc::clone(&core));
         self.metrics.borrow_mut().live_resources += 1;
-        Ok(core)
+        core
+    }
+
+    pub(crate) fn register(
+        &self,
+        descriptor: NativeStreamingResourceDescriptor,
+        payload: Box<dyn Any>,
+        evidence: NativeBindingEvidence,
+    ) -> Result<Rc<ResourceCore>, StreamingError> {
+        self.validate_registration(&descriptor)?;
+        Ok(self.commit_registration(descriptor, payload, evidence))
+    }
+
+    /// Commit a registration whose fallible preconditions were already checked
+    /// in the same single-threaded mutation sequence. This lets callers perform
+    /// all Rust-side validation before a native mutation and commit the Rust
+    /// mirror afterward without another fallible cleanup boundary.
+    pub(crate) fn register_prevalidated(
+        &self,
+        descriptor: NativeStreamingResourceDescriptor,
+        payload: Box<dyn Any>,
+        evidence: NativeBindingEvidence,
+    ) -> NativeStreamingObservation {
+        self.commit_registration(descriptor, payload, evidence)
+            .observation()
     }
 
     fn find_locked(

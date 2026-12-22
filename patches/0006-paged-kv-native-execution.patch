@@ -130,7 +130,7 @@ index f774fe803..063e35b38 100644
      // Performance utils
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index dae112b6f..752db6641 100644
+index dae112b6f..25501ca6c 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -23,6 +23,7 @@
@@ -175,7 +175,7 @@ index dae112b6f..752db6641 100644
      };
  
      return result;
-@@ -7036,6 +7043,159 @@ bool llama_get_compute_shareable(const struct llama_context * ctx) {
+@@ -7036,6 +7043,160 @@ bool llama_get_compute_shareable(const struct llama_context * ctx) {
      return ctx->sched_shareable();
  }
  
@@ -183,7 +183,8 @@ index dae112b6f..752db6641 100644
 +    return 1;
 +}
 +
-+static int32_t llama_paged_kv_ffi_guard(const std::function<int32_t()> & fn) {
++template <typename Fn>
++static int32_t llama_paged_kv_ffi_guard(Fn && fn) {
 +    try {
 +        return fn();
 +    } catch (const std::bad_alloc &) {
@@ -586,7 +587,7 @@ index b830d5059..d5f91b2df 100644
      //       need to carry these parameters with them. otherwise, they can point to freed
      //       llm_graph_params from a previous batch, causing stack-use-after-return
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 129bb6da5..aab496af4 100644
+index 129bb6da5..09f050027 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -14,6 +14,10 @@
@@ -904,7 +905,7 @@ index 129bb6da5..aab496af4 100644
  
      if ((flags & LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) && swa_type == LLAMA_SWA_TYPE_NONE) {
          return;
-@@ -3130,6 +3304,737 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
+@@ -3130,6 +3304,781 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
      }
  }
  
@@ -1010,6 +1011,12 @@ index 129bb6da5..aab496af4 100644
 +    if (n_blocks > 0 && blocks == nullptr) {
 +        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
 +    }
++    std::vector<uint64_t> inserted;
++    auto rollback = [&]() {
++        for (uint64_t id : inserted) {
++            paged_blocks.erase(id);
++        }
++    };
 +    try {
 +        std::vector<llama_paged_kv_block> validated;
 +        validated.reserve(n_blocks);
@@ -1031,6 +1038,7 @@ index 129bb6da5..aab496af4 100644
 +            seen[src.id] = true;
 +            validated.push_back(src);
 +        }
++        inserted.reserve(validated.size());
 +        for (const auto & src : validated) {
 +            paged_block block;
 +            block.id = src.id;
@@ -1040,10 +1048,22 @@ index 129bb6da5..aab496af4 100644
 +            block.k_bytes = src.k_bytes;
 +            block.v_bytes = src.v_bytes;
 +            block.immutable = src.immutable != 0;
-+            paged_blocks.emplace(src.id, block);
++            auto result = paged_blocks.emplace(src.id, block);
++            if (!result.second) {
++                rollback();
++                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++            }
++            inserted.push_back(src.id);
 +        }
 +    } catch (const std::bad_alloc &) {
++        rollback();
 +        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        rollback();
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    } catch (...) {
++        rollback();
++        throw;
 +    }
 +    return LLAMA_PAGED_KV_OK;
 +}
@@ -1116,20 +1136,45 @@ index 129bb6da5..aab496af4 100644
 +                return LLAMA_PAGED_KV_INVALID_ARGUMENT;
 +            }
 +        }
++        // Strong exception safety: prepare the complete replacement refcount
++        // map off to the side before mutating the live refs or sequence table.
++        std::unordered_map<uint64_t, uint32_t> new_refs = paged_block_refs;
 +        if (existing != paged_sequences.end()) {
-+            paged_remove_sequence_refs(seq_id);
++            for (uint64_t block_id : existing->second.block_ids) {
++                auto rit = new_refs.find(block_id);
++                if (rit != new_refs.end()) {
++                    if (rit->second > 1) {
++                        --rit->second;
++                    } else {
++                        new_refs.erase(rit);
++                    }
++                }
++            }
 +        }
-+        paged_sequence seq;
-+        seq.generation = generation;
-+        seq.block_ids = std::move(new_blocks);
-+        for (uint64_t block_id : seq.block_ids) {
-+            paged_block_refs[block_id]++;
++        for (uint64_t block_id : new_blocks) {
++            auto res = new_refs.try_emplace(block_id, 0);
++            res.first->second++;
 +        }
-+        paged_sequences[seq_id] = std::move(seq);
++        // All fallible work is complete. Commit with non-throwing mutations.
++        if (existing != paged_sequences.end()) {
++            existing->second.generation = generation;
++            existing->second.block_ids = std::move(new_blocks);
++        } else {
++            paged_sequence seq;
++            seq.generation = generation;
++            seq.block_ids = std::move(new_blocks);
++            auto inserted = paged_sequences.emplace(seq_id, std::move(seq));
++            if (!inserted.second) {
++                return LLAMA_PAGED_KV_INVALID_STATE;
++            }
++        }
++        paged_block_refs.swap(new_refs);
 +        if (generation > paged_last_table_generation) {
 +            paged_last_table_generation = generation;
 +        }
 +    } catch (const std::bad_alloc &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
 +        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
 +    }
 +    return LLAMA_PAGED_KV_OK;

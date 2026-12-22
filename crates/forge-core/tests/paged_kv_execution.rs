@@ -463,6 +463,89 @@ fn multi_sequence_mixed_batch_matches_contiguous() {
 }
 
 #[test]
+fn duplicate_registration_is_atomic_and_retryable() {
+    set_log_quiet(true);
+    let model = Model::load(&fixture()).unwrap();
+    let vocab = model.vocab_size().unwrap();
+    let layout = layout_for(&model, PagedKvFormat::F32, 2);
+    let mut paged = open_paged(&model, FlashAttnType::Disabled, DType::F32, 1, &layout);
+    paged
+        .paged_kv_register_blocks(blocks_for(&[100, 101], 7, &layout, false))
+        .unwrap();
+
+    // A mixed batch containing one already-registered ID is rejected before
+    // native mutation; the existing registry and block 102 remain untouched.
+    let error = paged
+        .paged_kv_register_blocks(blocks_for(&[101, 102], 7, &layout, false))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            PagedKvError::InvalidTable(_) | PagedKvError::DuplicateBlock(_)
+        ),
+        "unexpected duplicate registration error: {error:?}"
+    );
+    assert_eq!(
+        paged.paged_kv_execution_state().unwrap().registered_blocks,
+        2
+    );
+    assert!(matches!(
+        paged.paged_kv_unregister_block(PagedKvBlockId::new(102), 7),
+        Err(PagedKvError::MissingBlock(_))
+    ));
+
+    // Existing blocks and sequence tables remain usable after the rejected
+    // attempt.
+    let ids = [PagedKvBlockId::new(100), PagedKvBlockId::new(101)];
+    bind_sequence(&mut paged, 0, 1, 0, &ids, 0);
+    let got = last_logits(&mut paged, vocab, 0, &[1, 5], 0);
+    paged.synchronize();
+    let mut baseline = Context::open(
+        &model,
+        &options(FlashAttnType::Disabled, DType::F32, false, 1),
+    )
+    .unwrap();
+    let expected = last_logits(&mut baseline, vocab, 0, &[1, 5], 0);
+    assert!(max_abs_diff(&got, &expected) <= 1e-5);
+
+    // Retrying the previously rejected block ID succeeds, and a multi-block
+    // sequence replacement over the expanded registry retains normal behavior.
+    paged
+        .paged_kv_register_blocks(blocks_for(&[102], 7, &layout, false))
+        .unwrap();
+    assert_eq!(
+        paged.paged_kv_execution_state().unwrap().registered_blocks,
+        3
+    );
+    let ids3 = [
+        PagedKvBlockId::new(100),
+        PagedKvBlockId::new(101),
+        PagedKvBlockId::new(102),
+    ];
+    let info = paged
+        .paged_kv_set_sequence(0, 2, 1, &ids3, 2)
+        .expect("same-size multi-block replacement");
+    assert_eq!(info.generation, 2);
+    assert_eq!(info.n_blocks, 3);
+    assert_eq!(info.committed_tokens, 2);
+    let got_next = last_logits(&mut paged, vocab, 0, &[7], 2);
+    paged.synchronize();
+    let expected_next = last_logits(&mut baseline, vocab, 0, &[7], 2);
+    assert!(max_abs_diff(&got_next, &expected_next) <= 1e-5);
+
+    paged.paged_kv_remove_sequence(0, 2).unwrap();
+    for id in [100, 101, 102] {
+        paged
+            .paged_kv_unregister_block(PagedKvBlockId::new(id), 7)
+            .unwrap();
+    }
+    assert_eq!(
+        paged.paged_kv_execution_state().unwrap().registered_blocks,
+        0
+    );
+}
+
+#[test]
 fn shared_prefix_cow_and_immutable_blocks() {
     set_log_quiet(true);
     let model = Model::load(&fixture()).unwrap();

@@ -993,6 +993,140 @@ fn native_cuda_model_paged_kv_multisequence_cow_and_errors() {
         refs.push((resource_id, 1u64));
     }
 
+    let make_views = || {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .expect("temp alloc k");
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .expect("temp alloc v");
+        upload_zero(&runtime, &stream, &owner_k, derived.block_bytes_k as usize);
+        upload_zero(&runtime, &stream, &owner_v, derived.block_bytes_v as usize);
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .expect("temp view k");
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .expect("temp view v");
+        (owner_k, owner_v, view_k, view_v)
+    };
+    let native_and_rust_counts = |paged: &Context| {
+        (
+            paged.gpu_paged_kv_state().unwrap().registered_blocks,
+            paged.streaming_state().unwrap().paged_registered_blocks,
+        )
+    };
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+
+    // Rust preflight must reject a duplicate live resource id before native
+    // mutation; retrying the same block id with a fresh resource id succeeds.
+    let (owner_k, owner_v, view_k, view_v) = make_views();
+    let duplicate_resource = paged
+        .gpu_paged_kv_register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(1001, 1, 58, 1, false),
+        )
+        .expect_err("duplicate live resource id");
+    assert!(
+        matches!(duplicate_resource, GpuError::InvalidArgument(_)),
+        "{duplicate_resource:?}"
+    );
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+    assert!(matches!(
+        paged.gpu_paged_kv_bind_sequence(2, 1, 0, &[58], 0),
+        Err(GpuError::NotFound(_))
+    ));
+    let retry_k = owner_k
+        .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+        .expect("retry view k");
+    let retry_v = owner_v
+        .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+        .expect("retry view v");
+    paged
+        .gpu_paged_kv_register_block(
+            retry_k,
+            retry_v,
+            GpuPagedKvBlockDescriptor::new(1099, 1, 58, 1, false),
+        )
+        .expect("retry after preflight rejection");
+    assert_eq!(native_and_rust_counts(&paged), (7, 7));
+    let released = paged
+        .gpu_paged_kv_release_block(1099, 1)
+        .expect("release temporary block");
+    assert!(!released.was_bound);
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+    owners.push((owner_k, owner_v, 1099));
+
+    // Released (resource_id, generation) history is checked before native
+    // registration; a fresh generation is required to reuse the resource id.
+    let (owner_k, owner_v, view_k, view_v) = make_views();
+    let released_generation = paged
+        .gpu_paged_kv_register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(1099, 1, 59, 1, false),
+        )
+        .expect_err("released generation reuse");
+    assert!(
+        matches!(released_generation, GpuError::InvalidArgument(_)),
+        "{released_generation:?}"
+    );
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+    let fresh_k = owner_k
+        .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+        .expect("fresh view k");
+    let fresh_v = owner_v
+        .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+        .expect("fresh view v");
+    paged
+        .gpu_paged_kv_register_block(
+            fresh_k,
+            fresh_v,
+            GpuPagedKvBlockDescriptor::new(1099, 2, 59, 1, false),
+        )
+        .expect("fresh generation registration");
+    assert_eq!(native_and_rust_counts(&paged), (7, 7));
+    paged
+        .gpu_paged_kv_release_block(1099, 2)
+        .expect("release fresh generation block");
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+    owners.push((owner_k, owner_v, 1099));
+
+    // Duplicate native block id is also rejected before native mutation.
+    let (owner_k, owner_v, view_k, view_v) = make_views();
+    let duplicate_block = paged
+        .gpu_paged_kv_register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(1100, 1, 41, 1, false),
+        )
+        .expect_err("duplicate block id");
+    assert!(
+        matches!(duplicate_block, GpuError::InvalidArgument(_)),
+        "{duplicate_block:?}"
+    );
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+    let retry_k = owner_k
+        .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+        .expect("block retry view k");
+    let retry_v = owner_v
+        .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+        .expect("block retry view v");
+    paged
+        .gpu_paged_kv_register_block(
+            retry_k,
+            retry_v,
+            GpuPagedKvBlockDescriptor::new(1100, 1, 60, 1, false),
+        )
+        .expect("retry distinct block id");
+    assert_eq!(native_and_rust_counts(&paged), (7, 7));
+    paged
+        .gpu_paged_kv_release_block(1100, 1)
+        .expect("release block 60");
+    assert_eq!(native_and_rust_counts(&paged), (6, 6));
+    owners.push((owner_k, owner_v, 1100));
+
     // Two independent sequences mapped to different non-contiguous physical blocks.
     paged
         .gpu_paged_kv_bind_sequence(0, 1, 0, &[41, 7], 0)
