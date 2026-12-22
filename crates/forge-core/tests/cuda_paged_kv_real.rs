@@ -1008,6 +1008,34 @@ fn native_cuda_model_paged_kv_multisequence_cow_and_errors() {
     let diff_b = max_abs_diff(&expected_b, &got_b);
     assert!(diff_a <= 2e-4, "sequence 0 parity diff {diff_a}");
     assert!(diff_b <= 2e-4, "sequence 1 parity diff {diff_b}");
+
+    // One batch mixing both sequences (unequal-length continuation from the
+    // already-committed state) must split per sequence and stay isolated.
+    let expected_next_a = decode_step(&mut baseline_a, vocab, 7, 3);
+    let expected_next_b = decode_step(&mut baseline_b, vocab, 8, 3);
+    let mut mixed = BatchBuilder::new(vocab);
+    mixed
+        .push_on_sequences(7, 3, &[0], true)
+        .expect("push seq 0 continuation");
+    mixed
+        .push_on_sequences(8, 3, &[1], true)
+        .expect("push seq 1 continuation");
+    paged
+        .decode(&mixed.build().expect("mixed batch"))
+        .expect("decode mixed multi-sequence batch");
+    let got_next_a = paged.logits(0).expect("seq 0 logits").values().to_vec();
+    let got_next_b = paged.logits(1).expect("seq 1 logits").values().to_vec();
+    paged.synchronize();
+    let diff_next_a = max_abs_diff(&expected_next_a, &got_next_a);
+    let diff_next_b = max_abs_diff(&expected_next_b, &got_next_b);
+    assert!(
+        diff_next_a <= 2e-4,
+        "mixed batch sequence 0 parity diff {diff_next_a}"
+    );
+    assert!(
+        diff_next_b <= 2e-4,
+        "mixed batch sequence 1 parity diff {diff_next_b}"
+    );
     let state = paged.gpu_paged_kv_state().expect("state");
     assert_eq!(state.registered_blocks, 6);
     assert_eq!(state.mapped_blocks, 4);
@@ -1133,7 +1161,7 @@ fn native_cuda_model_paged_kv_multisequence_cow_and_errors() {
     assert_eq!(stats.inflight_operations, 0);
     runtime.shutdown().expect("runtime shutdown");
     println!(
-        "model CUDA paged KV multi-sequence/COW OK: seq0_diff={diff_a:.9} seq1_diff={diff_b:.9} single_diff={diff_single:.9}"
+        "model CUDA paged KV multi-sequence/COW OK: seq0_diff={diff_a:.9} seq1_diff={diff_b:.9} mixed0_diff={diff_next_a:.9} mixed1_diff={diff_next_b:.9} single_diff={diff_single:.9}"
     );
 }
 

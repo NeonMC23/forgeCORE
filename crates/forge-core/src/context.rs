@@ -382,6 +382,22 @@ struct ContextSafety {
     resources_quarantined: u64,
 }
 
+/// Architectures routed to the DSV4 memory class in the pinned native
+/// factory. `deepseek41` is a target-added architecture that inherits
+/// `llama_model_deepseek4::create_memory` and the same strict per-sequence
+/// `n_seq_max` asserts, so it shares the detection branch with `deepseek4`.
+fn uses_dsv4_memory_class(architecture: &str) -> bool {
+    matches!(architecture, "deepseek4" | "deepseek41")
+}
+
+/// Effective unified-KV mode after the native context constructor resolves
+/// target model-class requirements. `hy_v4_flash` forces a unified cache when
+/// the request leaves it split and `n_seq_max > 1`; every other architecture
+/// keeps the requested value.
+fn resolved_kv_unified(requested: bool, architecture: &str, n_seq_max: u32) -> bool {
+    requested || (architecture == "hy_v4_flash" && n_seq_max > 1)
+}
+
 /// An owned libllama execution context bound to one [`Model`].
 pub struct Context {
     raw: *mut forge_sys::llama_context,
@@ -405,7 +421,7 @@ pub struct Context {
     causal_attn: bool,
     pooling: PoolingType,
     kv_unified: bool,
-    // DeepSeek-V4 memory detection (read once at `open` from the
+    // DeepSeek-V4/V4.1 memory detection (read once at `open` from the
     // `general.architecture` metadata): the DSV4 memory class forces
     // per-sequence inner streams even when unified and asserts `seq <
     // n_seq_max` on every sequence op, so the unified relaxation of
@@ -804,15 +820,15 @@ impl Context {
             let rope = forge_sys::llama_model_rope_type(model.raw());
             let shift_allowed =
                 rope != forge_sys::rope_type::MROPE && rope != forge_sys::rope_type::IMROPE;
-            // DeepSeek-V4 detection: `general.architecture ==
-            // "deepseek4"` routes to the DSV4 memory class in the
-            // native factory (the only such construction site at the
-            // pin), and ForgeCore never sets `ctx_type`, so the
-            // non-MTP branch always applies. A loaded model always
-            // carries a recognized architecture string (the loader
-            // throws otherwise), so only an exact match enables the
-            // strict bound; anything else keeps the relaxed unified
-            // behavior bit-for-bit.
+            // DeepSeek-V4/V4.1 detection: target routes both
+            // `"deepseek4"` and `"deepseek41"` to the DSV4 memory class
+            // in the native factory (with ForgeCore never setting
+            // `ctx_type`, the non-MTP branch applies to both), and both
+            // keep strict per-sequence `n_seq_max` bounds even when
+            // unified. A loaded model always carries a recognized
+            // architecture string (the loader throws otherwise), so only
+            // exact matches enable the strict bound; anything else keeps
+            // the relaxed unified behavior bit-for-bit.
             let architecture = {
                 let mut buf = [0u8; 64];
                 let len = forge_sys::llama_model_meta_val_str(
@@ -824,7 +840,11 @@ impl Context {
                 let n = usize::try_from(len).unwrap_or(0).min(buf.len());
                 String::from_utf8_lossy(&buf[..n]).into_owned()
             };
-            let dsv4_memory = architecture == "deepseek4";
+            let dsv4_memory = uses_dsv4_memory_class(&architecture);
+            // Cache the effective unified mode native resolves, not
+            // just the request: target forces unified KV for hy_v4_flash
+            // when requested split with `n_seq_max > 1`.
+            let kv_unified = resolved_kv_unified(options.kv_unified, &architecture, n_seq_max);
             let n_vocab = model.vocab_size()?;
             let n_embd_out = model.n_embd_out()?;
             let n_cls_out = model.n_cls_out();
@@ -868,7 +888,7 @@ impl Context {
                 n_threads_batch: threads_batch,
                 causal_attn,
                 pooling,
-                kv_unified: options.kv_unified,
+                kv_unified,
                 dsv4_memory,
                 architecture,
                 kv_type_k: options.type_k,
@@ -1161,11 +1181,11 @@ impl Context {
     /// empty batch, a batch larger than the effective `n_batch`, a
     /// batch larger than the effective `n_ubatch` under non-causal
     /// attention (both are upstream aborts, verified by probe), and
-    /// sequence ids outside the effective `n_seq_max` (unless
-    /// [`ContextOptions::kv_unified`] defers sequence validation to
-    /// upstream, whose 256-sequence bound fails safely — except on
-    /// DeepSeek-V4, whose unified memory still asserts `n_seq_max`,
-    /// so the bound holds there too). Token ranges,
+    /// sequence ids outside the effective `n_seq_max` (unless the
+    /// effective unified mode — including target `hy_v4_flash`'s forced
+    /// unified cache — defers sequence validation to upstream, whose
+    /// 256-sequence bound fails safely; DeepSeek-V4/V4.1 unified memory
+    /// still asserts `n_seq_max`, so the bound holds there too). Token ranges,
     /// position consecutiveness, and KV capacity stay upstream's
     /// domain: violations come back as error codes and map to
     /// [`Error::decode`] with the code's meaning — nothing is hidden
@@ -1189,12 +1209,12 @@ impl Context {
                 self.n_ubatch
             )));
         }
-        // Under unified KV, upstream validates sequence ids against
-        // its internal 256-sequence bound (a safe native error, not an
-        // abort), so there is nothing to pre-check — except on
-        // DeepSeek-V4, whose unified memory asserts `n_seq_max`
-        // instead (verified SIGABRT); otherwise the effective
-        // n_seq_max applies.
+        // Under effective unified KV, upstream validates sequence ids
+        // against its internal 256-sequence bound (a safe native error,
+        // not an abort), so there is nothing to pre-check — except on
+        // DeepSeek-V4/V4.1, whose unified memory asserts `n_seq_max`
+        // instead (verified SIGABRT for deepseek4; source-identical for
+        // target deepseek41); otherwise the effective n_seq_max applies.
         if !self.kv_unified || self.dsv4_memory {
             if let Some(bad) = batch.all_seq_ids().find(|seq| *seq >= self.n_seq_max) {
                 return Err(Error::invalid(format!(
@@ -1516,9 +1536,9 @@ impl Context {
 
     /// Validate a sequence id for state *export*-side calls (general
     /// bound: `n_seq_max`, or the native parallel-sequence limit when
-    /// unified — except on DeepSeek-V4, whose unified export asserts
-    /// `n_seq_max`). Restore-side calls use the tighter `n_seq_max`
-    /// inline; see [`Context::import_seq_state`].
+    /// effectively unified — except on DeepSeek-V4/V4.1, whose unified
+    /// export asserts `n_seq_max`). Restore-side calls use the tighter
+    /// `n_seq_max` inline; see [`Context::import_seq_state`].
     fn check_state_seq(&self, seq: SeqId, op: &str) -> Result<c_int> {
         let bound = if self.kv_unified && !self.dsv4_memory {
             self.max_parallel_seqs
@@ -1634,6 +1654,39 @@ mod tests {
         assert_eq!(FlashAttnType::Auto.as_native(), -1);
         assert_eq!(FlashAttnType::Disabled.as_native(), 0);
         assert_eq!(FlashAttnType::Enabled.as_native(), 1);
+    }
+
+    #[test]
+    fn dsv4_memory_class_covers_target_deepseek_variants() {
+        assert!(uses_dsv4_memory_class("deepseek4"));
+        assert!(uses_dsv4_memory_class("deepseek41"));
+        for architecture in [
+            "llama",
+            "qwen2",
+            "qwen2moe",
+            "hy_v4_flash",
+            "deepseek",
+            "deepseek4-flash",
+            "deepseek41x",
+        ] {
+            assert!(
+                !uses_dsv4_memory_class(architecture),
+                "unexpected DSV4 match for {architecture}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_kv_unified_tracks_native_hy4_forcing() {
+        assert!(resolved_kv_unified(true, "llama", 1));
+        assert!(resolved_kv_unified(true, "llama", 4));
+        assert!(!resolved_kv_unified(false, "llama", 4));
+        assert!(!resolved_kv_unified(false, "deepseek4", 4));
+        assert!(!resolved_kv_unified(false, "deepseek41", 4));
+        assert!(!resolved_kv_unified(false, "hy_v4_flash", 1));
+        assert!(resolved_kv_unified(false, "hy_v4_flash", 2));
+        assert!(resolved_kv_unified(false, "hy_v4_flash", 256));
+        assert!(resolved_kv_unified(true, "hy_v4_flash", 1));
     }
 
     #[test]

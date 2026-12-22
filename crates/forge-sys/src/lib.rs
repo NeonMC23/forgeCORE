@@ -1806,8 +1806,9 @@ unsafe extern "C" {
     // `key` into `buf` (`snprintf` semantics, returns the would-be
     // length, or -1 when the key is absent). `forge-core` reads
     // `general.architecture` once at context creation to detect
-    // DeepSeek-V4, whose memory keeps per-sequence streams even when
-    // unified (so `seq < n_seq_max` binds there too).
+    // DeepSeek-V4/V4.1 (`deepseek4`/`deepseek41`), whose memory keeps
+    // per-sequence streams even when unified (so `seq < n_seq_max`
+    // binds there too), and target `hy_v4_flash`'s forced unified mode.
     pub fn llama_model_meta_val_str(
         model: *const llama_model,
         key: *const c_char,

@@ -69,7 +69,7 @@
     {
       "order": 6,
       "path": "patches/0006-paged-kv-native-execution.patch",
-      "sha256": "7be712c93504e850d3dcfccef7f41efdf46177ab689f285675362091ae3b24fd",
+      "sha256": "fc2ac232f99f223ad20b2daa8056584b054c07d17c3f2d2b144876bd670e09df",
       "files": [
         "include/llama.h",
         "src/llama-context.cpp",
@@ -81,12 +81,12 @@
         "src/llama-memory.h",
         "src/llama-model.cpp"
       ],
-      "summary": "R11.7 opt-in native CPU paged-KV execution: external block registry, per-sequence block tables, direct paged K/V store and attention kernels; adapted to target memory/KV transaction and graph nodes (metadata-only cache; rejected on target model-specific memory overrides at context construction)."
+      "summary": "R11.7 opt-in native CPU paged-KV execution: external block registry, per-sequence block tables, direct paged K/V store and attention kernels; adapted to target memory/KV transaction and graph nodes (metadata-only cache; rejected on target model-specific memory overrides at context construction). Multi-stream paged batches use target split_equal grouping (single-stream-only simple split)."
     },
     {
       "order": 7,
       "path": "patches/0007-streaming-execution-resources.patch",
-      "sha256": "19bd5d3f2739271b6512b08b5f516b4b44216bad966bab02627b6528d068ee39",
+      "sha256": "347a32e780332d50d053ceceb9d3be645c400a4070874efff09e3cc16b259bf1",
       "files": [
         "ggml/src/ggml-cpu/ggml-cpu.c",
         "include/llama.h",
@@ -103,7 +103,7 @@
     {
       "order": 8,
       "path": "patches/0008-paged-kv-qwen2moe.patch",
-      "sha256": "674e86ab6d19ee7034cc596d7e8a329db9f5204d0b286ee44d12ed879427d1c6",
+      "sha256": "8b79053e0a7ec09c0f6580a917f34640bc9ac196cc29439bd659625c1308b718",
       "files": [
         "src/llama-kv-cache.cpp",
         "src/llama-model.cpp"
@@ -138,7 +138,7 @@
     {
       "order": 11,
       "path": "patches/0011-cuda-native-paged-kv-attention.patch",
-      "sha256": "c2c26ec0ad94173da37e33172b52c819f75d8f97dc8f6a4e268a622870af3c52",
+      "sha256": "49b6b091ae19b386c0b987abf0ad3590310c4e68879f359fb1f257a654ea3bca",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/include/ggml.h",
@@ -248,7 +248,7 @@
       "src/llama-cparams.h": "b3181f0f210948e65577e7b9d63880b2d34b5b354eadeeb246469795ac757fd8",
       "src/llama-graph.cpp": "ef22d534bb752aad240f4f540a86ebd5464bd14def51e1fa75e3d8802f53f9ab",
       "src/llama-graph.h": "9b4477b1a8f29ea506c4cb11162cd7660f839938be5e153bc878a28ac198784f",
-      "src/llama-kv-cache.cpp": "388fb53cdee88bf1a3d4823e61aa8a129a03698d7caee648e47c5709b7cb6d13",
+      "src/llama-kv-cache.cpp": "19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc",
       "src/llama-kv-cache.h": "57afa109271ab143ea82d79d94f7807f3cbc2690c1a176333efd489dfbe92bd7",
       "src/llama-memory.h": "88012facae5520ec54311ca18d2671f90a7dd6774c0a99b4459d78bc626e55fd",
       "src/llama-mmap.cpp": "cd2a9b5b46260eb5da096a8892d9e73c098c3a60e36b5bd29a2a54141169f942",

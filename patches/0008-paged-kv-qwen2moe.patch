@@ -1,5 +1,5 @@
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index ce2274399..112905140 100644
+index 25b4b8eaf..a9aa07ca7 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -257,8 +257,8 @@ llama_kv_cache::llama_kv_cache(

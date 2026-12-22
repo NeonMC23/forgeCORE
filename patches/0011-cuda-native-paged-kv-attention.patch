@@ -843,7 +843,7 @@ index 65e176d0f..3a1b795e8 100644
          cb(cur, "kqv_out", il);
      } else {
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 112905140..c4dfc73fa 100644
+index a9aa07ca7..7c3158130 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -4,6 +4,7 @@

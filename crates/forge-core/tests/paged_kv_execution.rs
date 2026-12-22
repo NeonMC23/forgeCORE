@@ -332,6 +332,137 @@ fn multiple_sequences_different_block_tables() {
 }
 
 #[test]
+fn multi_sequence_mixed_batch_matches_contiguous() {
+    set_log_quiet(true);
+    let model = Model::load(&fixture()).unwrap();
+    let vocab = model.vocab_size().unwrap();
+    let layout = layout_for(&model, PagedKvFormat::F32, 2);
+    let seq_tokens: [&[u32]; 3] = [&[1, 5, 6], &[2], &[3, 7]];
+    let next_tokens = [8u32, 4, 9];
+
+    // Per-sequence contiguous baselines: every token output for the mixed
+    // prefill batch, then one continuation token per sequence.
+    let mut expected = vec![Vec::new(); seq_tokens.len()];
+    let mut next_expected = Vec::with_capacity(seq_tokens.len());
+    for (index, tokens) in seq_tokens.iter().enumerate() {
+        let mut baseline = Context::open(
+            &model,
+            &options(FlashAttnType::Disabled, DType::F32, false, 1),
+        )
+        .unwrap();
+        let mut rows = Vec::with_capacity(tokens.len());
+        for (position, &token) in tokens.iter().enumerate() {
+            let mut builder = BatchBuilder::new(vocab);
+            builder.push(token, position as u32, true).unwrap();
+            baseline.decode(&builder.build().unwrap()).unwrap();
+            rows.push(baseline.logits(0).unwrap().values().to_vec());
+        }
+        expected[index] = rows;
+        let mut builder = BatchBuilder::new(vocab);
+        builder
+            .push(next_tokens[index], tokens.len() as u32, true)
+            .unwrap();
+        baseline.decode(&builder.build().unwrap()).unwrap();
+        next_expected.push(baseline.logits(0).unwrap().values().to_vec());
+    }
+
+    for unified in [false, true] {
+        let mut context_options = options(FlashAttnType::Disabled, DType::F32, true, 3);
+        context_options.kv_unified = unified;
+        let mut paged = Context::open(&model, &context_options).unwrap();
+        paged.paged_kv_configure(&layout).unwrap();
+        paged
+            .paged_kv_register_blocks(blocks_for(
+                &[100, 101, 200, 201, 300, 301],
+                11,
+                &layout,
+                false,
+            ))
+            .unwrap();
+        let ids = [
+            [PagedKvBlockId::new(100), PagedKvBlockId::new(101)],
+            [PagedKvBlockId::new(200), PagedKvBlockId::new(201)],
+            [PagedKvBlockId::new(300), PagedKvBlockId::new(301)],
+        ];
+        for (sequence, blocks) in ids.iter().enumerate() {
+            bind_sequence(&mut paged, sequence as u32, 1, 0, blocks, 0);
+        }
+
+        // Unequal token counts in one batch, interleaved across sequence 0
+        // (3 tokens), sequence 2 (2 tokens) and sequence 1 (1 token).
+        let prefill = [
+            (0usize, 0u32, 1u32),
+            (2, 0, 3),
+            (1, 0, 2),
+            (0, 1, 5),
+            (2, 1, 7),
+            (0, 2, 6),
+        ];
+        let mut builder = BatchBuilder::new(vocab);
+        for &(sequence, position, token) in &prefill {
+            builder
+                .push_on_sequences(token, position, &[sequence as u32], true)
+                .unwrap();
+        }
+        paged.decode(&builder.build().unwrap()).unwrap();
+        for (index, &(sequence, position, _)) in prefill.iter().enumerate() {
+            let got = paged.logits(index as u32).unwrap().values().to_vec();
+            let diff = max_abs_diff(&got, &expected[sequence][position as usize]);
+            assert!(
+                diff <= 1e-5,
+                "mixed prefill mismatch (unified={unified}) seq={sequence} pos={position}: diff {diff}"
+            );
+        }
+
+        // Continue all three sequences in a second mixed batch with a
+        // different order; state must stay isolated per sequence.
+        let continuation = [
+            (2usize, 2u32, next_tokens[2]),
+            (0, 3, next_tokens[0]),
+            (1, 1, next_tokens[1]),
+        ];
+        let mut builder = BatchBuilder::new(vocab);
+        for &(sequence, position, token) in &continuation {
+            builder
+                .push_on_sequences(token, position, &[sequence as u32], true)
+                .unwrap();
+        }
+        paged.decode(&builder.build().unwrap()).unwrap();
+        for (index, &(sequence, _, _)) in continuation.iter().enumerate() {
+            let got = paged.logits(index as u32).unwrap().values().to_vec();
+            let diff = max_abs_diff(&got, &next_expected[sequence]);
+            assert!(
+                diff <= 1e-5,
+                "mixed continuation mismatch (unified={unified}) seq={sequence}: diff {diff}"
+            );
+        }
+        paged.synchronize();
+        let state = paged.paged_kv_execution_state().unwrap();
+        assert_eq!(state.active_sequences, 3);
+        assert_eq!(state.registered_blocks, 6);
+        assert_eq!(
+            state.total_token_writes,
+            9 * model.n_layer().unwrap() as u64
+        );
+        for sequence in 0..3 {
+            assert_eq!(
+                paged
+                    .paged_kv_sequence_info(sequence)
+                    .unwrap()
+                    .committed_tokens,
+                seq_tokens[sequence as usize].len() as u32 + 1
+            );
+            paged.paged_kv_remove_sequence(sequence, 1).unwrap();
+        }
+        for block_id in [100, 101, 200, 201, 300, 301] {
+            paged
+                .paged_kv_unregister_block(PagedKvBlockId::new(block_id), 11)
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn shared_prefix_cow_and_immutable_blocks() {
     set_log_quiet(true);
     let model = Model::load(&fixture()).unwrap();

@@ -562,7 +562,7 @@ index 0a178ca7d..ebbe1dd7f 100644
              uint64_t expected_generation, llama_expert_bind_result * out);
      int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index b1faa5df3..ce2274399 100644
+index aab496af4..25b4b8eaf 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -3436,6 +3436,8 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl

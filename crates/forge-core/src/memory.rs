@@ -15,7 +15,9 @@
 //! dsv4 caches):
 //!
 //! * The *general* bound is `n_seq_max` on split caches and
-//!   `llama_max_parallel_sequences` (256) on unified caches. It
+//!   `llama_max_parallel_sequences` (256) on effectively unified
+//!   caches (including target `hy_v4_flash`, whose context constructor
+//!   forces unified KV when requested split with `n_seq_max > 1`). It
 //!   applies to [`Memory::remove_range`], [`Memory::copy_seq`],
 //!   [`Memory::shift_positions`], [`Memory::scale_positions`],
 //!   [`Memory::pos_min`]/[`Memory::pos_max`], and sequence-state
@@ -26,16 +28,17 @@
 //!   asserts that tighter bound (and the recurrent cache does once
 //!   rollback snapshots are enabled). That pair applies uniformly
 //!   because no per-operation implementation getter exists at the pin.
-//! * On DeepSeek-V4-architecture models the *whole* general bound
+//! * On DeepSeek-V4/V4.1-architecture models the *whole* general bound
 //!   collapses to `n_seq_max`, unified or not: the DSV4 memory class
 //!   forces per-sequence inner streams (`unified_compressed = false`,
 //!   hardcoded) and asserts `seq < n_seq_max` in `seq_rm`,
 //!   `seq_cp`, `seq_keep`, shifts, state export, and state restore
-//!   (verified SIGABRT each). ForgeCore detects the architecture via
-//!   the `general.architecture` GGUF metadata (`"deepseek4"` routes to
-//!   the DSV4 class in the native factory — the only such site at the
-//!   pin), so every other implementation keeps the relaxed unified
-//!   bound. See the P5 report.
+//!   (verified SIGABRT on `deepseek4`; `deepseek41` inherits the same
+//!   memory class/create_memory override in target). ForgeCore detects
+//!   the architecture via the `general.architecture` metadata
+//!   (`"deepseek4"` and target `"deepseek41"` route to the DSV4 class
+//!   in the native factory), so every other implementation keeps the
+//!   relaxed unified bound. See the P5 report.
 //!
 //! Position shifts ([`Memory::shift_positions`]) are refused on
 //! multi-position (MROPE/IMROPE) models — upstream aborts there — and
@@ -105,9 +108,10 @@ impl<'a> Memory<'a> {
     /// Exclusive upper bound for sequence ids on the general
     /// operations (`remove_range`, `copy_seq`, shifts, position
     /// queries, sequence-state export): `n_seq_max` on split caches,
-    /// the native parallel-sequence limit on unified caches — except
-    /// on DeepSeek-V4 models, where the DSV4 memory class asserts `seq
-    /// < n_seq_max` even when unified, so the bound stays `n_seq_max`.
+    /// the native parallel-sequence limit on effectively unified caches
+    /// — except on DeepSeek-V4/V4.1 models, where the DSV4 memory class
+    /// asserts `seq < n_seq_max` even when unified, so the bound stays
+    /// `n_seq_max`.
     /// [`Memory::keep_seq`] and sequence-state restore accept only
     /// `n_seq_max` (see the module docs).
     pub fn seq_limit(&self) -> u32 {
