@@ -1,0 +1,36 @@
+2026-12-22T13:22:44Z
+N2.1 campaign worktree: /tmp/opencode/forgeCORE-n21-native-baseline-advancement
+branch: campaign/n21-native-baseline-advancement
+baseline HEAD (pre-publication): 3b9632a1cf17a68b6797ec4b9c84061d70d1ebce
+remote origin main (pre-publication): 3b9632a1cf17a68b6797ec4b9c84061d70d1ebce
+status (pre-commit):
+ M docs/README.md
+?? docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/
+diff --check:
+clean
+tracked docs diffstat:
+ docs/README.md | 1 +
+ 1 file changed, 1 insertion(+)
+new evidence files:
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/ABI_FORGE_SYS_AND_PROVIDER_COMPATIBILITY.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_c_abi_probe_old.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_c_abi_probe_target.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_coordination_start.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_docs_links_baseline.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_docs_links_final.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_forge_sys_symbol_check.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_git_baseline.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_git_final.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_patch_apply_check.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_pin_reference_files.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_ramforge_observation.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_target_diffstat.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/logs/n21_target_revision_checks.log
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/PATCH_RECONCILIATION_MATRIX.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/results/N21_FINAL_REPORT.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/RISKS_DECISIONS_AND_RAMFORGE_COORDINATION.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/TARGET_SELECTION_AND_UPSTREAM_ANALYSIS.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/VALIDATION_AND_GIT_STATE.md
+docs/evidence/N21_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/VALIDATION_AND_MIGRATION_GATES.md
+note: final public commit SHA after fast-forward push is recorded in forgeCORE #11 closeout comment and Project #6 README

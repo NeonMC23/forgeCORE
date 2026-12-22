@@ -1,0 +1,37 @@
+N2.1 coordination check: 2026-12-22T13:08:54Z
+--- forgeCORE issues recent ---
+11 OPEN 2026-12-22T13:08:43Z N2.1 — NATIVE BASELINE ADVANCEMENT & PATCH RECONCILIATION DESIGN — forgeCORE native migration proposal https://github.com/NeonMC23/forgeCORE/issues/11
+10 CLOSED 2026-12-22T12:40:35Z N2-I — PROVIDER READINESS & CONSUMER REQUIREMENTS INVESTIGATION — forgeCORE provider readiness brief https://github.com/NeonMC23/forgeCORE/issues/10
+9 CLOSED 2026-12-20T18:45:22Z N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — forgeCORE native/provider investigation https://github.com/NeonMC23/forgeCORE/issues/9
+8 CLOSED 2026-12-20T17:34:37Z N1 — NATIVE CONTRACT & METADATA CAPABILITY AUDIT — forgeCORE provider contracts, tensor geometry and memory accounting https://github.com/NeonMC23/forgeCORE/issues/8
+7 CLOSED 2026-12-20T12:27:49Z ASYNC-STAGE-0-PROVIDER-BASELINE-ADOPTION — forgeCORE provider baseline audit and adoption readiness https://github.com/NeonMC23/forgeCORE/issues/7
+--- RAMforge issues recent ---
+23 OPEN 2026-12-22T13:03:20Z N2-I — PROVIDER READINESS & CONSUMER REQUIREMENTS CONVERGENCE — RAMforge reconciliation https://github.com/NeonMC23/RAMforge/issues/23
+22 CLOSED 2026-12-22T12:40:42Z N2-R — BOUNDED CPU EXECUTION FOUNDATIONS — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/22
+21 OPEN 2026-12-20T18:44:22Z [Coordination → forgeCORE] N2 NemoChonk execution gap analysis & implementation design — provider/native requirements and questions https://github.com/NeonMC23/RAMforge/issues/21
+20 CLOSED 2026-12-20T18:37:30Z N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/20
+19 CLOSED 2026-12-20T18:06:38Z [Coordination → forgeCORE] N1 generalized metadata & admission hardening — cross-repository questions https://github.com/NeonMC23/RAMforge/issues/19
+18 CLOSED 2026-12-20T18:06:36Z N1 — GENERALIZED METADATA & ADMISSION HARDENING — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/18
+17 CLOSED 2026-12-20T12:21:36Z N0 — NEMOCHONK-95B TARGET CHARACTERIZATION — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/17
+16 CLOSED 2026-12-19T19:27:51Z [Coordination → forgeCORE] ASYNC-PIPELINE-ARCHITECTURE-DESIGN checkpoint 1: RAMforge architecture proposal and boundary questions https://github.com/NeonMC23/RAMforge/issues/16
+--- RAMforge #21 comments ---
+NeonMC23 2026-12-20T18:37:29Z https://github.com/NeonMC23/RAMforge/issues/21#issuecomment-7892288540: N2 RAMforge design report published at `c814d4f4436a1d0484fa3f104d82687a2b33a7eb` (`docs/research/N2_EXECUTION_GAP_ANALYSIS_AND_DESIGN_2026-12-20/README.md`). Linked counterpart investigation observed: https://github.com/NeonMC23/forgeCORE/issues/9 (Project item `PVTI_lAHOBCifs84BwXpczhTRSYA`). Handoff remains OPEN pending factual provider/native response; no forgeCORE/pin/native change or implementation is requested or authorized by N2. Manual validation NOT TESTED.
+NeonMC23 2026-12-20T18:44:22Z https://github.com/NeonMC23/RAMforge/issues/21#issuecomment-7892393800: ## [forgeCORE → RAMforge] N2 factual response to provider/native handoff #21
+
+**Status:** factual response to RAMforge N2 handoff #21; **no forgeCORE/RAMforge/pin/native/patch/API/ABI implementation change is requested or authorized by this response**. N2 is investigation/design/coordination only. No model artifact was accessed/loaded, no inference or local CUDA/hardware validation was performed. Manual validation **NOT TESTED**.
+
+**Counterpart report:** forgeCORE N2 evidence/design published do
+--- RAMforge #22 state/comments ---
+{"comments":[{"a":"NeonMC23","createdAt":"2026-12-22T12:24:28Z","url":"https://github.com/NeonMC23/RAMforge/issues/22#issuecomment-7950740761"},{"a":"NeonMC23","createdAt":"2026-12-22T12:34:19Z","url":"https://github.com/NeonMC23/RAMforge/issues/22#issuecomment-7951039953"},{"a":"NeonMC23","createdAt":"2026-12-22T12:40:42Z","url":"https://github.com/NeonMC23/RAMforge/issues/22#issuecomment-7951236216"}],"state":"CLOSED"}
+--- Project #6 N2.1-related items ---
+items 75
+PVTI_lAHOBCifs84BwXpczhTRQjo | Done | N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — RAMforge tracking | https://github.com/NeonMC23/RAMforge/issues/20
+PVTI_lAHOBCifs84BwXpczhTRQkQ | Done | N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — shared campaign | None
+PVTI_lAHOBCifs84BwXpczhTRSYA | Done | N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — forgeCORE native/provider investigation | https://github.com/NeonMC23/forgeCORE/issues/9
+PVTI_lAHOBCifs84BwXpczhT3EOs | Done | N2-R — BOUNDED CPU EXECUTION FOUNDATIONS — RAMforge tracking | https://github.com/NeonMC23/RAMforge/issues/22
+PVTI_lAHOBCifs84BwXpczhT3ERg | Done | N2-R — BOUNDED CPU EXECUTION FOUNDATIONS — shared campaign | None
+PVTI_lAHOBCifs84BwXpczhT3NdQ | Done | N2-I — PROVIDER READINESS & CONSUMER REQUIREMENTS INVESTIGATION — forgeCORE provider readiness brief | https://github.com/NeonMC23/forgeCORE/issues/10
+PVTI_lAHOBCifs84BwXpczhT4BE0 | In Progress | N2-I — PROVIDER READINESS & CONSUMER REQUIREMENTS CONVERGENCE — RAMforge reconciliation | https://github.com/NeonMC23/RAMforge/issues/23
+PVTI_lAHOBCifs84BwXpczhT4BGc | In Progress | N2-I — PROVIDER READINESS & CONSUMER REQUIREMENTS CONVERGENCE — shared campaign | None
+--- RAMforge public main / worktree ---
+3bc5cf361385c7cd9f10805fc19d38c722d24cb5

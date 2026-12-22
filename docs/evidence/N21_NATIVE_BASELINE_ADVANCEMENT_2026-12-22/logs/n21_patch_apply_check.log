@@ -1,0 +1,69 @@
+0001-ggml-backend-observability-and-expert-hooks.patch rc=1 error: ggml/src/ggml-cpu/iqp.cpp: No such file or directory
+0002-llama-mmap-load-mode-and-page-control.patch rc=1 error: patch failed: src/llama.cpp:72
+error: src/llama.cpp: patch does not apply
+0003-llama-model-residency-and-expert-contracts.patch rc=1 error: patch failed: src/llama-model.cpp:26
+error: src/llama-model.cpp: patch does not apply
+error: patch failed: src/llama-model.h:738
+error: src/llama-model.h: patch does not apply
+0004-llama-context-runtime-staging-and-expert.patch rc=1 error: patch failed: src/llama-context.cpp:13
+error: src/llama-context.cpp: patch does not apply
+error: patch failed: src/llama-context.h:190
+error: src/llama-context.h: patch does not apply
+0005-llama-public-api-contracts.patch rc=1 error: patch failed: include/llama.h:594
+error: include/llama.h: patch does not apply
+0006-paged-kv-native-execution.patch rc=1 error: patch failed: src/llama-context.cpp:22
+error: src/llama-context.cpp: patch does not apply
+error: patch failed: src/llama-cparams.h:53
+error: src/llama-cparams.h: patch does not apply
+error: patch failed: src/llama-graph.cpp:468
+error: src/llama-graph.cpp: patch does not apply
+error: patch failed: src/llama-graph.h:349
+error: src/llama-graph.h: patch does not apply
+error: patch failed: src/l
+0007-streaming-execution-resources.patch rc=1 warning: ggml/src/ggml-cpu/ggml-cpu.c has type 100644, expected 100755
+error: patch failed: ggml/src/ggml-cpu/ggml-cpu.c:1270
+error: ggml/src/ggml-cpu/ggml-cpu.c: patch does not apply
+error: ggml/src/ggml-cpu/iqp.cpp: No such file or directory
+warning: include/llama.h has type 100644, expected 100755
+error: patch failed: include/llama.h:1059
+error: include/llama.h: patch does not apply
+warning: sr
+0008-paged-kv-qwen2moe.patch rc=1 warning: src/llama-kv-cache.cpp has type 100644, expected 100755
+error: patch failed: src/llama-kv-cache.cpp:257
+error: src/llama-kv-cache.cpp: patch does not apply
+warning: src/llama-model.cpp has type 100644, expected 100755
+error: patch failed: src/llama-model.cpp:2739
+error: src/llama-model.cpp: patch does not apply
+0009-cuda-non-owning-external-device-buffer.patch rc=1 error: patch failed: ggml/src/ggml-cuda/ggml-cuda.cu:726
+error: ggml/src/ggml-cuda/ggml-cuda.cu: patch does not apply
+0010-cuda-external-expert-streaming.patch rc=1 error: patch failed: ggml/include/ggml-cuda.h:35
+error: ggml/include/ggml-cuda.h: patch does not apply
+error: patch failed: ggml/src/ggml-cuda/ggml-cuda.cu:727
+error: ggml/src/ggml-cuda/ggml-cuda.cu: patch does not apply
+error: patch failed: include/llama.h:1084
+error: include/llama.h: patch does not apply
+error: patch failed: src/llama-model.cpp:1283
+error: src/llama-model.cpp: patch does not app
+0011-cuda-native-paged-kv-attention.patch rc=1 error: patch failed: ggml/include/ggml-cuda.h:45
+error: ggml/include/ggml-cuda.h: patch does not apply
+error: patch failed: ggml/include/ggml.h:2795
+error: ggml/include/ggml.h: patch does not apply
+error: patch failed: ggml/src/ggml-cpu/ggml-cpu.cpp:497
+error: ggml/src/ggml-cpu/ggml-cpu.cpp: patch does not apply
+error: patch failed: ggml/src/ggml-cpu/ops.cpp:11688
+error: ggml/src/ggml-cpu/ops.cpp:
+0012-cuda-async-event-interop.patch rc=1 error: patch failed: ggml/include/ggml-cuda.h:110
+error: ggml/include/ggml-cuda.h: patch does not apply
+error: patch failed: ggml/src/ggml-cuda/ggml-cuda.cu:6306
+error: ggml/src/ggml-cuda/ggml-cuda.cu: patch does not apply
+error: patch failed: src/llama-context.cpp:5279
+error: src/llama-context.cpp: patch does not apply
+0013-expert-fallback-coverage-counters.patch rc=1 error: patch failed: ggml/src/ggml-cpu/ggml-cpu.c:1694
+error: ggml/src/ggml-cpu/ggml-cpu.c: patch does not apply
+error: ggml/src/ggml-cpu/iqp.cpp: No such file or directory
+error: patch failed: ggml/src/ggml-cpu/repack.cpp:4874
+error: ggml/src/ggml-cpu/repack.cpp: patch does not apply
+error: patch failed: ggml/src/ggml-cuda/ggml-cuda.cu:1004
+error: ggml/src/ggml-cuda/ggml-cuda.cu: patch does not a
+0014-paged-kv-metadata-stream-ordering.patch rc=1 error: patch failed: ggml/src/ggml-cuda/ggml-cuda.cu:2515
+error: ggml/src/ggml-cuda/ggml-cuda.cu: patch does not apply

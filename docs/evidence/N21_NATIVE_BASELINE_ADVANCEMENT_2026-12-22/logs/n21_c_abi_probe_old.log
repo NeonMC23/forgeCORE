@@ -1,0 +1,2 @@
+ctx_params size=160 n_ctx=0 n_batch=4 n_ubatch=8 n_seq_max=12 n_rs_seq=16 n_outputs_max=20 ctx_type=36 rope_scaling=40 pooling=44 attention=48 flash_attn=52 yarn_orig=80 cb_eval=88 cb_eval_ud=96 type_k=104 type_v=108 defrag=84 abort_cb=112 abort_ud=120 embeddings=128 offload_kqv=129 no_perf=130 op_offload=131 swa_full=132 kv_unified=133 samplers=136 n_samplers=144 ctx_other=152
+caps size=5 async=0 host=1 bfhp=2 events=3 mmap=4 props size=56 caps_off=48

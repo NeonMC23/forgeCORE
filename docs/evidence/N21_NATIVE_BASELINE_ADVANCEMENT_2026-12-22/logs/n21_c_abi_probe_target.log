@@ -1,0 +1,3 @@
+ctx_params size=176 n_ctx=0 n_batch=4 n_ubatch=8 n_seq_max=12 n_rs_seq=16 n_outputs_max=20 ctx_type=36 rope_scaling=40 pooling=44 attention=48 flash_attn=52 yarn_orig=80 cb_eval=88 cb_eval_ud=96 type_k=104 type_v=108 moe_size=112 moe_share=120 abort_cb=128 abort_ud=136 embeddings=144 offload_kqv=145 no_perf=146 op_offload=147 swa_full=148 kv_unified=149 samplers=152 n_samplers=160 ctx_other=168
+caps size=6 async=0 host=1 bfhp=2 events=3 mmap=4 fast_async=5 props size=56 caps_off=48
+model_params size=80 batch size=56 token_data=12 sampler_chain_params=1 ggml_tensor size=336

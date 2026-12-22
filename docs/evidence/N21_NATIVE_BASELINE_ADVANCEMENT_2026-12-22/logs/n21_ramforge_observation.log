@@ -1,0 +1,19 @@
+2026-12-22T13:22:44Z
+forgeCORE public main observed at campaign start: 3b9632a1cf17a68b6797ec4b9c84061d70d1ebce
+RAMforge local read-only HEAD: 20c2adba0a5e8fb7d3fce46c05fa776a781fd03c
+RAMforge local branch: main
+RAMforge local tracked pin Cargo.toml line: 12:forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "55166f98327187c45be245c7b734e90555ab2192", package = "forge-core" }
+RAMforge local Cargo.lock pinned source: source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=55166f98327187c45be245c7b734e90555ab2192#55166f98327187c45be245c7b734e90555ab2192"
+RAMforge local pre-existing modified files (not modified by N2.1):
+ M crates/ramforge-runtime/src/bounded_cpu.rs
+ M crates/ramforge-runtime/src/inference_service.rs
+ M crates/ramforge-runtime/src/lib.rs
+ M crates/ramforge-runtime/src/runtime_intel/continuous.rs
+ M crates/ramforge-runtime/src/sampling.rs
+ M crates/ramforge-runtime/src/speculative.rs
+ M crates/ramforge-runtime/tests/bounded_cpu_foundations.rs
+RAMforge observed public main during read-only inspection: 20c2adb (N2-I convergence closeout docs; N2-R code 795250e)
+RAMforge #23 state: CLOSED 2026-12-22T13:11:09Z; convergence decision provider-contract GO for N2-R bounded CPU, N3 NO-GO now, gates M1-M6
+RAMforge #22 state: CLOSED 2026-12-22T12:34:21Z
+RAMforge #21 state: CLOSED 2026-12-22T13:09:04Z
+N2.1 did not edit, build, or test RAMforge; no artifact/hardware execution.
