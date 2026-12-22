@@ -1,0 +1,21 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.79s
+     Running tests/r11_9_cpu_completion.rs (/var/tmp/forge-n23/target-msrv/debug/deps/r11_9_cpu_completion-33f0c7c6e5b940b2)
+
+running 14 tests
+test lifecycle_auto_cleanup_after_release_failure ... ok
+test matrix_05_dense_and_kv ... ok
+test matrix_04_dense_and_experts ... ok
+test lifecycle_callback_failure_release_failure_cleanup_and_retry ... ok
+test lifecycle_atomic_dense_replacement_and_failed_replacement ... ok
+test matrix_01_dense_only ... ok
+test matrix_03_paged_kv_only ... ok
+test lifecycle_context_shutdown_inflight_and_paged_state ... ok
+test lifecycle_resource_identifier_reuse_and_stale_handles ... ok
+test matrix_02_experts_only ... ok
+test lifecycle_shared_model_resources_and_multicontext_busy ... ok
+test matrix_06_experts_and_kv ... ok
+test lifecycle_repeated_all_three_sessions_no_leaks ... ok
+test matrix_07_dense_experts_and_kv_all_three ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s

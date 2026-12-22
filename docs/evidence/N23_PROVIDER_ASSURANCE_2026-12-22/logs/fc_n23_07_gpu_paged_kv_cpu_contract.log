@@ -1,0 +1,10 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.02s
+     Running tests/gpu_paged_kv_cpu_contract.rs (/var/tmp/forge-n23/target-msrv/debug/deps/gpu_paged_kv_cpu_contract-519baa3a5dd55e9b)
+
+running 3 tests
+test gpu_paged_kv_layout_derives_sizes_and_rejects_invalid_geometry ... ok
+test gpu_paged_kv_ownership_contract_is_versioned_and_additive ... ok
+test gpu_paged_kv_refuses_cpu_devices_and_unprepared_contexts ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s

@@ -5,6 +5,43 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-N23-07 post-publication paged-KV atomicity hardening (2026-12-23, local/unpublished)
+
+### Fixed
+
+- **Native patch 0006 paged-KV mutation atomicity (`FC-N23-07-A1/A2`):**
+  `llama_kv_cache::paged_kv_set_sequence` stages the replacement refcount map
+  off to the side and commits non-throwing after all validation/allocations;
+  multi-block `paged_kv_register_blocks` tracks inserted IDs and rolls back on
+  duplicate/allocation/length/other exceptions. `llama_paged_kv_ffi_guard` is
+  now a template so its own capture copy cannot allocate before the guard try.
+  Failed operations return `LLAMA_PAGED_KV_ALLOCATION_FAILED` with the prior
+  sequence tables, refcounts and registered blocks intact.
+- **Rust model registration ordering (`FC-N23-07`):**
+  `ContextGpuPagedKv::register_block` preflights all fallible store/registry
+  conditions before the native call and commits the post-native mirror through
+  fail-closed infallible helpers; the discarded native-unregister cleanup path
+  is removed. `PagedKvStore` and `NativeStreamingRegistry` retain existing
+  success-path behavior while saving/reusing prevalidated registrations.
+- **Regressions and evidence:** new deterministic native allocation-failure
+  harness (`tools/native_paged_kv_alloc_test.cpp` +
+  `scripts/test-native-paged-kv-alloc-failure.sh`), CPU duplicate-registration
+  atomic retry test in `paged_kv_execution`, and RTX 3050 model-level
+  duplicate-resource/released-generation/duplicate-block rejection/retry
+  assertions. Manifest regenerated for **14 patches / 30 changed files**
+  (SHA-256 `5841c2bf3a63a229c48b2f37c2a60bf799a8364c5417dcc688a84df6e5e86bae`;
+  patch 0006 SHA-256
+  `6d383e1502c07d0a131bf6fb3a702c748b8cd1fb5b228edfa6019f028a4a2563`);
+  upstream pin `517de4be6d22b2a9d6612a384d8d4520ba519cd5` unchanged.
+- **Validation:** deterministic harness passed all injected points; CPU
+  workspace **548 passed / 0 failed / 78 ignored** under MSRV Rust 1.88;
+  `forge-sys` **13/13**, `paged_kv_execution` **11/11**, context unit
+  **9/9**; strict fmt/Clippy/rustdoc pass; targeted RTX 3050 hardware suites
+  **13/13** (paged-KV real 5, ownership 3, deferred release 2, async 3;
+  Qwen2.5 model-env test filtered); workspace CPU tests under the CUDA build
+  also **548/0/78**. No public Rust API, C ABI, layout or contract-version
+  change. Changes are local/unpublished pending review.
+
 ## Unreleased — N2.3-POST-MIGRATION-PROVIDER-ASSURANCE (2026-12-22)
 
 ### Fixed

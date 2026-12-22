@@ -1,0 +1,12 @@
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-sys)
+   Compiling libc v0.2.191
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+   Compiling cc v1.11.3
+ Documenting forge-sys v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-sys)
+   Compiling forge-staging v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-staging)
+ Documenting forge-staging v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-staging)
+ Documenting forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 22.68s
+   Generated /var/tmp/forge-n23/target-msrv/doc/forge_core/index.html and 2 other files

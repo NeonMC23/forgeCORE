@@ -6,6 +6,15 @@ Project #6 item `PVTI_lAHOBCifs84BwXpczhT9O2Y`). **Date:** 2026-12-22.
 **Baseline:** published N2.2 public `main`
 `38ee3ed907a5759ebffd2df887df0c39eaf4b315`. **Manual validation: NOT TESTED.**
 
+> **Post-publication FC-N23-07 hardening addendum (2026-12-23):** the N2.3
+> publication, implementation and validation claims below remain historical
+> and unchanged. A separately authorized follow-up fixed `FC-N23-07` and its
+> adjacent native allocation-failure defects `FC-N23-07-A1/A2` in patch 0006
+> and the Rust model registration boundary; see
+> [`FC_N23_07_INVESTIGATION.md`](FC_N23_07_INVESTIGATION.md) §7 and the updated
+> rows in [`FINDINGS_REGISTER.md`](FINDINGS_REGISTER.md). The changes are local
+> and unpublished pending review; public `main` remains `8fe14e3`.
+
 **Successor statement:** the N2.3 implementation commit is
 `9d11a9ecf10b9112e28b50b476067fc2f183da63`
 (`fix(native): harden paged KV batching and architecture bounds`), followed by
@@ -87,12 +96,12 @@ unchanged by this campaign.
 - `results/native_manifest_summary.json` — machine-readable manifest/change
   inventory.
 - [`FC_N23_07_INVESTIGATION.md`](FC_N23_07_INVESTIGATION.md) — post-publication
-  focused investigation of FC-N23-07: confirms the ignored cleanup status is a
-  latent gap (not reachable as an active failure under aligned invariants),
-  resolves FC-N23-07 as originally scoped, and records adjacent source-inspected
-  native exception-safety defects `FC-N23-07-A1/A2` plus minimal follow-up
-  requirements. No source/native/API change; no runtime/hardware tests run;
-  published N2.3 implementation and validation claims preserved.
+  focused investigation of FC-N23-07: §§1–6 preserve the original historical
+  investigation (latent cleanup-status gap and source-inspected adjacent native
+  exception-safety defects `FC-N23-07-A1/A2`); §7 records the separately
+  authorized 2026-12-23 hardening, deterministic allocation-failure harness,
+  CPU/CUDA regression and final fixed disposition. Published N2.3
+  implementation/validation claims are preserved.
 
 **Manual validation: NOT TESTED.** No real-model or NemoChonk artifact was
 accessed, loaded or run; no inference or manual execution was performed by

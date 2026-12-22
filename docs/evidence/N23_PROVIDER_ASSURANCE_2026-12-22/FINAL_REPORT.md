@@ -185,3 +185,34 @@ implementation authorization**. No source, native patch, manifest, contract,
 public API or validation claim in the published N2.3 implementation/evidence is
 changed; no runtime/hardware/fault-injection test was run for this follow-up;
 **manual validation remains NOT TESTED**.
+
+## 11. Post-publication FC-N23-07 hardening addendum (2026-12-23, local/unpublished)
+
+The §10 investigation record is preserved as historical. A separately
+authorized follow-up on branch `campaign/fc-n23-07-hardening` fixed the three
+bounded items identified there without changing the N2.3 pin, 14-patch / 30-file
+structure or public API/ABI/layout/contract versions:
+
+- native patch 0006 now makes `paged_kv_set_sequence` strongly exception-safe by
+  staging replacement refcounts off to the side before non-throwing commit,
+  makes multi-block `paged_kv_register_blocks` roll back inserted IDs on every
+  failure path, and uses a templated FFI guard so allocation failure returns a
+  status instead of escaping before the try block;
+- `ContextGpuPagedKv::register_block` preflights all fallible Rust store/registry
+  checks before native registration and uses an infallible fail-closed Rust
+  commit afterward; the ignored native-unregister cleanup call is removed;
+- deterministic native allocation-failure harness test points, CPU workspace
+  **548 passed / 0 failed / 78 ignored**, `paged_kv_execution` **11/11**,
+  `forge-sys` **13/13**, strict fmt/Clippy/rustdoc and targeted RTX 3050
+  hardware suites **13/13** (CUDA 13.5.37; workspace CPU tests under the CUDA
+  build also **548/0/78**).
+
+Regenerated manifest SHA-256 is
+`5841c2bf3a63a229c48b2f37c2a60bf799a8364c5417dcc688a84df6e5e86bae` (14 patches /
+30 changed files; patch 0006 SHA-256
+`6d383e1502c07d0a131bf6fb3a702c748b8cd1fb5b228edfa6019f028a4a2563`). Exact
+corrections, injected points, untested paths, local commits and publication
+state are in [`FC_N23_07_INVESTIGATION.md`](FC_N23_07_INVESTIGATION.md) §7 and
+the completion report. Changes remain local/unpublished pending review; public
+`main` remains `8fe14e3df04bad9f980c8dba09a14942056d211e`. **Manual validation:
+NOT TESTED.**

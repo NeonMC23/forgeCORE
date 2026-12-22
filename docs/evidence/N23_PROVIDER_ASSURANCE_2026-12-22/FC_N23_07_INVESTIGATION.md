@@ -1,5 +1,14 @@
 # FC-N23-07 — CUDA block-cleanup status-path investigation
 
+**Historical status note (added 2026-12-23):** Sections 1–6 below are the
+original post-publication investigation record, preserved as written at local
+docs commit `b966392a19f986962df6eddc5804ad8e5cc155d4`. They describe the
+pre-hardening published N2.3 tree and its then-current dispositions
+(`FC-N23-07-A1/A2` unfixed, runtime failure paths untested). The subsequent
+separately authorized correction and validation are recorded in
+[§7](#7-post-investigation-hardening-and-final-disposition-2026-12-23); that
+section is the current disposition.
+
 **Date:** 2026-12-22. **Baseline examined:** published N2.3 public `main`
 `8fe14e3df04bad9f980c8dba09a14942056d211e` (implementation
 `9d11a9ecf10b9112e28b50b476067fc2f183da63`), native pin
@@ -376,3 +385,152 @@ adjacent native exception-safety defects **FC-N23-07-A1/A2 confirmed by source
 inspection, unfixed pending separate authorization**; CUDA metadata fatal-error
 cleanup behavior confirmed as process-abort convention; all runtime failure
 semantics remain **untested**. **Manual validation: NOT TESTED.**
+
+## 7. Post-investigation hardening and final disposition (2026-12-23)
+
+## 7. Post-investigation hardening and final disposition (2026-12-23)
+
+**Historical boundary:** §§1–6 above are the original investigation record,
+preserved unchanged. This section records the later, separately authorized
+hardening of the same bounded items; it preserves the N2.3 published
+implementation/validation record and all public API/ABI/layout/contract
+versions, the upstream pin `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
+(`b13531`) and the 14-patch / 30-changed-file series structure.
+
+### 7.1 Implemented corrections
+
+- **Native A1 — `llama_kv_cache::paged_kv_set_sequence`:** the complete
+  replacement refcount map is now derived off to the side from
+  `paged_block_refs` after all validation and input allocations. Old-sequence
+  decrements and new-sequence increments are applied only to the staged map;
+  the existing table entry (generation + block vector) or a new map entry is
+  not mutated until all allocation work is complete. The commit then updates
+  the sequence table and swaps the staged refcount map using non-throwing
+  operations. `std::bad_alloc`/`std::length_error` return
+  `LLAMA_PAGED_KV_ALLOCATION_FAILED` with the live refs and sequence table
+  untouched; status and ordinary success-path behavior are unchanged.
+- **Native FFI guard — `llama_paged_kv_ffi_guard`:** converted from a
+  `const std::function<int32_t()> &` parameter to a function template. This
+  removes the guard's own pre-`try` heap allocation/copy of the capture object,
+  so an allocation failure in a wrapper-invoked mutation is caught by the
+  guard and returned as `LLAMA_PAGED_KV_ALLOCATION_FAILED` instead of escaping
+  the C ABI.
+- **Native A2 — `llama_kv_cache::paged_kv_register_blocks`:** inserted IDs are
+  tracked in a vector reserved during validation. Multi-block insertion rolls
+  back every already-inserted ID on a duplicate result, `std::bad_alloc`,
+  `std::length_error`, or any other exception (which is re-thrown after
+  rollback); allocation/length failures return
+  `LLAMA_PAGED_KV_ALLOCATION_FAILED`. The native registry is all-or-nothing, so
+  the CPU multi-block wrapper can drop caller buffers on error without leaving
+  native entries, IDs or stale pointers behind.
+- **Rust model registration ordering — `ContextGpuPagedKv::register_block`:**
+  all fallible Rust-side registration checks
+  (`PagedKvStore::validate_block_registration` →
+  `NativeStreamingRegistry::validate_registration`: descriptor validity,
+  registry shutdown, duplicate block ID, duplicate resource/generation,
+  duplicate live resource ID and released `(resource_id, generation)` history)
+  now run **before** the native registration call. A failed native call leaves
+  the Rust store untouched. After native `OK`,
+  `PagedKvStore::commit_block_registration` /
+  `NativeStreamingRegistry::register_prevalidated` commit the Rust mirror without returning a recoverable error, with
+  precondition assertions that fail closed rather than overwriting an existing
+  entry. The previous post-native rollback that discarded the native
+  unregister status is removed entirely; no status is suppressed and no native
+  orphan can be stranded by a Rust-side registration error.
+
+### 7.2 Why failed operations preserve invariants
+
+- Sequence replacement: every allocation (`new_blocks`, validation set,
+  staged refcount map, replacement sequence entry) can fail only before any
+  live mutation; fallible allocation for a new sequence entry happens while
+  the live table/refs are still untouched. After that, the live table/refs
+  mutation is non-throwing under the standard container allocator.
+- Multi-block registration: validation allocations happen before insertion;
+  the inserted-ID vector is reserved before the first insertion; every
+  exception path erases the exact prefix already inserted, leaving pre-existing
+  blocks, sequence refs and registrations unchanged.
+- Model registration: preflight covers every expected Rust registration error
+  before native mutation; native errors return before Rust buffers/registry are
+  taken; native success is followed by an infallible Rust commit. Ownership is
+  either uncommitted and dropped by the caller naturally on error, or retained
+  in the committed registry payload on success. No native cleanup call with a
+  discardable status remains.
+
+### 7.3 Validation (classified)
+
+- **Source review / compilation:** code-path review of the native/Rust state
+  ordering, exact upstream pin and clean patch replay; CPU native build and
+  CUDA 13.5 `llama` target build/link succeeded. `cargo fmt --check`, strict Clippy
+  (`-D warnings`, Rust 1.100.1) and strict rustdoc passed.
+- **Deterministic native allocation-failure regression**
+  (`tools/native_paged_kv_alloc_test.cpp` via
+  `scripts/test-native-paged-kv-alloc-failure.sh`, test-only global `operator
+  new` override; CPU tiny-llama fixture, no runtime library hook):
+  - successful multi-block registration + sequence update: pass;
+  - A1 existing-sequence replacement [10,11]→[12,13]: allocations 0..8 failed
+    with `LLAMA_PAGED_KV_ALLOCATION_FAILED`, each retaining generation-1
+    table, old refcounts (10/11 = 1, 12/13 = 0) and aggregate state; allocation
+    9 succeeded with generation 2 and refs 12/13 = 1; no allocation failure
+    escaped the C ABI;
+  - A1 new-sequence insertion: allocations 0..6 failed with no sequence/ref
+    mutation; allocation 7 succeeded with generation 1 and expected ref;
+  - A2 three-block registration onto existing baseline block 30: allocations
+    0..8 failed with `REGISTERED_BLOCKS == 1`, baseline ref/status unchanged
+    and every attempted ID (31/32/33) absent; allocation 9 succeeded with all
+    four blocks registered; cleanup unregister succeeded.
+- **Ordinary CPU regression:** MSRV Rust 1.88 workspace `cargo test --workspace
+  --locked` **548 passed / 0 failed / 78 ignored**, including
+  `paged_kv_execution` **11/11** (new
+  `duplicate_registration_is_atomic_and_retryable`, existing successful
+  multi-block/sequence tests unchanged), `paged_kv` **8/8**,
+  `gpu_paged_kv_cpu_contract` **3/3**, `native_streaming_cpu_contract` **2/2**,
+  `r11_9_cpu_completion` **14/14**, context unit tests **9/9** and `forge-sys`
+  layout tests **13/13**.
+- **RTX 3050 hardware validation (CUDA 13.5.37):** targeted suites **13/13
+  passed**: `cuda_paged_kv_real` **5 passed / 0 failed** (1 Qwen2.5
+  model-env test filtered), `cuda_paged_kv_ownership_real` **3/3**,
+  `cuda_deferred_release_real` **2/2**, and `cuda_async_real` **3/3**. The
+  modified model test rejected duplicate live resource-ID, released-generation
+  reuse and duplicate block-ID registration before native mutation with
+  native/Rust counts unchanged `(6,6)`, retried successfully `(7,7)` then
+  released `(6,6)`, and passed multi-sequence parity (`seq0_diff=0.000000007`,
+  `seq1_diff=0.000000022`, `mixed0_diff=0.000000007`,
+  `mixed1_diff=0.000000007`, `single_diff=0.000000000`). Workspace CPU tests
+  under the CUDA build also **548/0/78**; raw logs are under
+  `logs/fc_n23_07_*.log`.
+- **Fault-injection boundary:** only the deterministic test executable's
+  allocation failures above were injected; no system-memory exhaustion,
+  CUDA-driver/device-loss injection, general fault-injection campaign,
+  multi-GPU, real-model, NemoChonk, async pipeline or RAMforge integration was
+  attempted.
+
+### 7.4 Untested paths retained as boundaries
+
+CUDA metadata CUDA_CHECK/GGML_ABORT cleanup behavior and process-abort semantics
+remain source-inspected only; context drop with live blocks, forced CUDA
+runtime/allocation failures, context teardown failure, standalone GPU runtime
+fault paths, `deepseek41`/`hy_v4_flash` runtime behavior, quantized paged-KV,
+real-model/manual validation and multi-GPU placement remain **untested**. Manual
+validation remains **NOT TESTED**.
+
+### 7.5 Patch, manifest and Git/publication state
+
+- Patch content changes folded into existing ordered patch 0006 and cleanly
+  replayed through 0014; **14 patches / 30 changed files** and pin unchanged.
+  Regenerated patches are 0006 (`SHA-256
+  6d383e1502c07d0a131bf6fb3a702c748b8cd1fb5b228edfa6019f028a4a2563`) plus
+  line-offset updates to 0007/0008/0011/0012/0013; manifest `sha256sum` is
+  `5841c2bf3a63a229c48b2f37c2a60bf799a8364c5417dcc688a84df6e5e86bae`.
+  Applied `src/llama-context.cpp` SHA-256
+  `b9f05e8e54aca35984914226d1db4cbc2ecb18dba40d31013bd0774c5626ec5c` and
+  `src/llama-kv-cache.cpp` SHA-256
+  `c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426`.
+  `hash-check`, clean apply, `verify-applied`, `verify-series` and
+  `verify-native-pin.sh` pass.
+- Local forgeCORE branch `campaign/fc-n23-07-hardening` (based on preserved
+  local investigation commit `b966392a19f986962df6eddc5804ad8e5cc155d4`);
+  implementation commit `98bcc85501fa8ac686d27e2a1bb0dcbbf5eac5ec` and the following evidence/docs commit on
+  the same branch (exact SHA in the completion report). No push/publication
+  has been performed; public
+  `main`/N2.3 published history (`8fe14e3df04bad9f980c8dba09a14942056d211e`)
+  remains unchanged pending review.

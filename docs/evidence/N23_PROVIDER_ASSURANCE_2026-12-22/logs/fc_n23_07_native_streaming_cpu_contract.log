@@ -1,0 +1,9 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.31s
+     Running tests/native_streaming_cpu_contract.rs (/var/tmp/forge-n23/target-msrv/debug/deps/native_streaming_cpu_contract-1145c954afab06f8)
+
+running 2 tests
+test cpu_mul_mat_id_matches_reference_and_checks_layout ... ok
+test expert_streaming_refuses_cpu_device_without_fallback ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s

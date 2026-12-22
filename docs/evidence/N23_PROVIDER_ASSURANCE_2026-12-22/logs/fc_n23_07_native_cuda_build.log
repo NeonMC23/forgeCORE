@@ -1,0 +1,12 @@
+[  0%] Linking CXX shared library ../../bin/libggml-base.so
+[  3%] Built target ggml-base
+[  5%] Linking CXX shared library ../../bin/libggml-cpu.so
+[ 11%] Built target ggml-cpu
+[ 12%] Linking CUDA shared library ../../../bin/libggml-cuda.so
+[ 80%] Built target ggml-cuda
+[ 80%] Linking CXX shared library ../../bin/libggml.so
+[ 81%] Built target ggml
+[ 83%] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.o
+[ 84%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.o
+[ 84%] Linking CXX shared library ../bin/libllama.so
+[100%] Built target llama
