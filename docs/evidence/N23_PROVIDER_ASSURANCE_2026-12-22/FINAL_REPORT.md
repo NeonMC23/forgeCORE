@@ -170,3 +170,18 @@ authorizations/actions. Manual validation remains **NOT TESTED**.
   response. No force-push or public history rewrite was performed.
 
 **Manual validation: NOT TESTED.**
+
+## 10. Post-publication FC-N23-07 investigation addendum
+
+A focused post-publication investigation on top of published N2.3 (`8fe14e3`,
+implementation `9d11a9e`) is recorded in
+[`FC_N23_07_INVESTIGATION.md`](FC_N23_07_INVESTIGATION.md). It **resolves
+FC-N23-07 as originally scoped** as a latent status-suppression/defensive gap
+rather than an active reachable cleanup defect under aligned safe-API
+invariants, and records two adjacent source-inspected native exception-safety
+defects (`FC-N23-07-A1` in `paged_kv_set_sequence`, `FC-N23-07-A2` in
+multi-block `paged_kv_register_blocks`) that remain **unfixed pending separate
+implementation authorization**. No source, native patch, manifest, contract,
+public API or validation claim in the published N2.3 implementation/evidence is
+changed; no runtime/hardware/fault-injection test was run for this follow-up;
+**manual validation remains NOT TESTED**.

@@ -86,6 +86,13 @@ unchanged by this campaign.
 - `logs/` — raw build, test, replay, probe, hardware and check logs.
 - `results/native_manifest_summary.json` — machine-readable manifest/change
   inventory.
+- [`FC_N23_07_INVESTIGATION.md`](FC_N23_07_INVESTIGATION.md) — post-publication
+  focused investigation of FC-N23-07: confirms the ignored cleanup status is a
+  latent gap (not reachable as an active failure under aligned invariants),
+  resolves FC-N23-07 as originally scoped, and records adjacent source-inspected
+  native exception-safety defects `FC-N23-07-A1/A2` plus minimal follow-up
+  requirements. No source/native/API change; no runtime/hardware tests run;
+  published N2.3 implementation and validation claims preserved.
 
 **Manual validation: NOT TESTED.** No real-model or NemoChonk artifact was
 accessed, loaded or run; no inference or manual execution was performed by
