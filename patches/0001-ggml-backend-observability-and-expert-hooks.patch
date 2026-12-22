@@ -1,5 +1,5 @@
 diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
-index dc6453c..77c0069 100644
+index dc6453c6e..77c0069e4 100644
 --- a/ggml/include/ggml-cpu.h
 +++ b/ggml/include/ggml-cpu.h
 @@ -7,6 +7,16 @@
@@ -42,10 +42,10 @@ index dc6453c..77c0069 100644
  
      GGML_BACKEND_API void ggml_backend_cpu_set_use_ref(ggml_backend_t backend_cpu, bool use_ref);
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 224bdef..7a68e83 100644
+index 9a824d401..cf10a2735 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -681,6 +681,14 @@ extern "C" {
+@@ -517,6 +517,14 @@ extern "C" {
          bool   no_alloc;   // don't allocate memory for the tensor data
      };
  
@@ -60,7 +60,7 @@ index 224bdef..7a68e83 100644
      // n-dimensional tensor
      struct ggml_tensor {
          enum ggml_type type;
-@@ -713,7 +721,9 @@ extern "C" {
+@@ -549,7 +557,9 @@ extern "C" {
  
          void * extra; // extra things e.g. for ggml-cuda.cu
  
@@ -72,10 +72,10 @@ index 224bdef..7a68e83 100644
  
      static const size_t GGML_TENSOR_SIZE = sizeof(struct ggml_tensor);
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 7c1c0b8..2465b4e 100644
+index 09c210020..2acd4d72b 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -426,7 +426,7 @@ struct ggml_backend_meta_buffer_context {
+@@ -435,7 +435,7 @@ struct ggml_backend_meta_buffer_context {
      // FIXME
      // The size of the split state cache is unbounded and can theoretically grow infinitely large.
      // However, it is also expensive to build and clearing it on every rebuild in ggml_backend_meta_graph_compute is too expensive.
@@ -85,10 +85,10 @@ index 7c1c0b8..2465b4e 100644
  
      int debug;
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 20bf965..957b254 100644
+index 019f4141c..bb23460fe 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1827,7 +1827,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2449,7 +2449,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                  ggml_backend_synchronize(split_backend);
  
                  if (need && !sched->callback_eval(t, false, sched->callback_eval_user_data)) {
@@ -98,10 +98,21 @@ index 20bf965..957b254 100644
  
                  j0 = j1;
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 8bb0ff7..58d0f3f 100644
+index dc1a34978..be1cf31e7 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -1685,6 +1685,12 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1867,12 +1867,21 @@ static void ggml_compute_forward_mul_mat_id(
+             continue;
+         }
+ 
+-        // tiled takes over if profitable for this expert (see tiled.h)
+-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
++        // tiled takes over if profitable for this expert (see tiled.h).
++        // External expert slices require the general path so the per-expert
++        // override and consume counter are always honored.
++        if (src0->expert_data == NULL &&
++            ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+             continue;
          }
  
          const char * src0_cur = (const char *) src0->data + cur_a * nb02;
@@ -114,7 +125,7 @@ index 8bb0ff7..58d0f3f 100644
          const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
          const size_t row_size = ggml_row_size(vec_dot_type, ne10);
  
-@@ -3146,6 +3152,19 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3341,6 +3350,19 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
              continue;
          }
  
@@ -128,14 +139,14 @@ index 8bb0ff7..58d0f3f 100644
 +                    node, node_n, cgraph->n_nodes, params.nth,
 +                    cplan->node_dispatch_user_data);
 +            }
-+            ggml_barrier(tp);
++            ggml_barrier(state->threadpool);
 +        }
 +
          // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
          // Try fused ops, fall back to normal compute
          const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
-index 1df0f2b..0ed23e1 100644
+index bd05bfbb8..b6c76f7a4 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
 @@ -107,6 +107,9 @@ struct ggml_backend_cpu_context {
@@ -192,38 +203,21 @@ index 1df0f2b..0ed23e1 100644
  void ggml_backend_cpu_set_abort_callback(ggml_backend_t backend_cpu, ggml_abort_callback abort_callback, void * abort_callback_data) {
      GGML_ASSERT(ggml_backend_is_cpu(backend_cpu));
  
-@@ -667,6 +686,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
-     if (strcmp(name, "ggml_backend_set_abort_callback") == 0) {
-         return (void *)ggml_backend_cpu_set_abort_callback;
+@@ -781,6 +800,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
+     if (strcmp(name, "ggml_backend_cpu_set_use_ref") == 0) {
+         return (void *)ggml_backend_cpu_set_use_ref;
      }
 +    if (strcmp(name, "ggml_backend_cpu_set_node_dispatch_observer") == 0) {
 +        return (void *)ggml_backend_cpu_set_node_dispatch_observer;
 +    }
-     if (strcmp(name, "ggml_backend_cpu_numa_init") == 0) {
-         return (void *)ggml_numa_init;
-     }
-diff --git a/ggml/src/ggml-cpu/iqp.cpp b/ggml/src/ggml-cpu/iqp.cpp
-index b9201db..6f86b89 100644
---- a/ggml/src/ggml-cpu/iqp.cpp
-+++ b/ggml/src/ggml-cpu/iqp.cpp
-@@ -1148,6 +1148,12 @@ void ggml_compute_forward_mul_mat_id_iqp(const struct ggml_compute_params * para
-     block_iqp_x8 * panel = (block_iqp_x8 *) ((char *) panels + (size_t) ith * ggml_cpu_iqp_scratch_size(dst));
  
-     const char * src0_cur = (const char *) src0->data + cur_a * nb02;
-+    if (src0->expert_data != NULL && src0->expert_data[cur_a].data != NULL) {
-+        src0_cur = (const char *) src0->expert_data[cur_a].data;
-+        if (ith == 0 && src0->expert_data[cur_a].consume_counter != NULL) {
-+            __atomic_fetch_add(src0->expert_data[cur_a].consume_counter, 1, __ATOMIC_RELAXED);
-+        }
-+    }
- 
-     const int64_t ngroups = ne01 / IQP_NB_ROWS;
- 
+     // threadpool - TODO:  move to ggml-base
+     if (strcmp(name, "ggml_threadpool_new") == 0) {
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index d56db98..5dcb69c 100644
+index 662439880..2b926ca2d 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
-@@ -4873,7 +4873,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4877,7 +4877,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                  continue;
              }
  
@@ -239,10 +233,10 @@ index d56db98..5dcb69c 100644
              //const int64_t nr0 = ne01; // src0 rows
              const int64_t nr1 = cne1; // src1 rows
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index a286083..f5a9e5f 100644
+index 741da34e4..e1af851ea 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -1820,7 +1820,7 @@ static struct ggml_tensor * ggml_new_tensor_impl(
+@@ -1895,7 +1895,7 @@ static struct ggml_tensor * ggml_new_tensor_impl(
          /*.data         =*/ obj_alloc_size > 0 ? (void *)(result + 1) : data,
          /*.name         =*/ { 0 },
          /*.extra        =*/ NULL,

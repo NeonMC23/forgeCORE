@@ -1,5 +1,5 @@
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index fcd4dfb..ba536a7 100644
+index e8300fe6f..dae112b6f 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,6 +1,7 @@
@@ -10,11 +10,9 @@ index fcd4dfb..ba536a7 100644
  #include "llama-arch.h"
  #include "llama-graph.h"
  #include "llama-impl.h"
-@@ -13,10 +14,17 @@
- #include "llama-sampler.h"
- #include "llama.h"
+@@ -16,9 +17,15 @@
  
-+#include <algorithm>
+ #include <algorithm>
  #include <cinttypes>
 +#include <cerrno>
  #include <cmath>
@@ -28,9 +26,9 @@ index fcd4dfb..ba536a7 100644
  #include <stdexcept>
  #include <string>
  #include <unordered_map>
-@@ -477,11 +485,19 @@ llama_context::llama_context(
-             sampling.token_ids_full_vocab[i] = i;
-         }
+@@ -673,11 +680,19 @@ llama_context::llama_context(
+     if (sched_child) {
+         ctx_parent->ctx_children.push_back(this);
      }
 +
 +    // Register only after construction succeeded, so a throwing constructor
@@ -46,9 +44,9 @@ index fcd4dfb..ba536a7 100644
 +    expert_observer_installed = false;
 +    model.context_closed();
  
-     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
-     if (!model.hparams.no_alloc && !opt_ctx) {
-@@ -796,6 +812,22 @@ void llama_context::synchronize() {
+     // the MoE cache reads its counters from the devices
+     moe_cache.reset();
+@@ -1227,6 +1242,22 @@ void llama_context::synchronize() {
  
      n_queued_tokens = 0;
      t_compute_start_us = 0;
@@ -71,7 +69,7 @@ index fcd4dfb..ba536a7 100644
  }
  
  const llama_model & llama_context::get_model() const {
-@@ -810,6 +842,472 @@ ggml_backend_sched_t llama_context::get_sched() const {
+@@ -1241,6 +1272,472 @@ ggml_backend_sched_t llama_context::get_sched() const {
      return sched.get();
  }
  
@@ -544,8 +542,8 @@ index fcd4dfb..ba536a7 100644
  uint32_t llama_context::n_ctx() const {
      return cparams.n_ctx;
  }
-@@ -1413,32 +1911,46 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
-         }
+@@ -2137,32 +2634,40 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          n_reused++;
 +        // A reused graph still references the current staged sources.
@@ -563,7 +561,12 @@ index fcd4dfb..ba536a7 100644
  
 +        graph_phase = LLAMA_CONTEXT_GRAPH_BUILDING;
 +        const int64_t t_build_us = ggml_time_us();
-         gf = model.build_graph(gparams);
+         try {
+             gf = model.build_graph(gparams);
+         } catch (const std::exception & err) {
+             LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
+             gf = nullptr;
+         }
 +        apply_staged_layers(gf);
  
          //LLAMA_LOG_INFO("graph build time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
@@ -578,8 +581,10 @@ index fcd4dfb..ba536a7 100644
          if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
              LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
 +            graph_phase = LLAMA_CONTEXT_GRAPH_FAILED;
-             ret = GGML_STATUS_ALLOC_FAILED;
-             return nullptr;
+             // a failed allocation can free the compute buffer, and a new one at the same address does not hold the MoE cache banks
+             if (moe_cache) {
+                 moe_cache->borrow_invalidate();
+@@ -2172,6 +2677,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          }
  
          gf_res_prev_active = res;
@@ -592,7 +597,7 @@ index fcd4dfb..ba536a7 100644
      }
  
      // set the input data for the input tensors
-@@ -1453,6 +1965,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -2186,6 +2697,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
  
      const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
      if (status != GGML_STATUS_SUCCESS) {
@@ -608,9 +613,9 @@ index fcd4dfb..ba536a7 100644
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
          ret = status;
          return nullptr;
-@@ -2585,9 +3106,26 @@ ggml_status llama_context::graph_compute(
-         set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
-     }
+@@ -3491,9 +4011,26 @@ ggml_status llama_context::graph_compute(
+ 
+     copy_experts.reset();
  
 +    if (!execution_lock.owns_lock()) {
 +        // Blocking here is intentional: a page release holds the exclusive
@@ -634,9 +639,9 @@ index fcd4dfb..ba536a7 100644
 +        graph_phase = LLAMA_CONTEXT_GRAPH_COMPLETION_PENDING;
      }
  
-     // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
-@@ -3433,6 +3971,632 @@ void llama_context::perf_reset() {
-     n_reused    = 0;
+     // stop polling while the other backends wrap up
+@@ -4563,6 +5100,632 @@ void llama_context::perf_reset() {
+     // note: the reallocation counters are not reset - they track the lifetime totals for this context
  }
  
 +
@@ -1268,7 +1273,7 @@ index fcd4dfb..ba536a7 100644
  llama_memory_breakdown llama_context::memory_breakdown() const {
      std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> ret;
      for (const auto & [buft, size] : model.memory_breakdown()) {
-@@ -4406,6 +5570,236 @@ void llama_opt_epoch(
+@@ -5630,6 +6793,236 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
  llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * ctx) {
      return ctx->memory_breakdown();
  }
@@ -1503,13 +1508,13 @@ index fcd4dfb..ba536a7 100644
 +
 +#undef LLAMA_CONTEXT_EXPERT_FFI_TRY
  
- llama_context * llama_get_ctx_other(struct llama_context * ctx) {
-     return ctx->get_cparams().ctx_other;
+ llama_test_moe_cache_borrow_info llama_test_get_moe_cache_borrow_info(const struct llama_context * ctx, ggml_backend_dev_t dev) {
+     return ctx->moe_cache_borrow_info(dev);
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 77ef92f..6fd22ee 100644
+index 3a6bb23ae..0a178ca7d 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -13,6 +13,7 @@
+@@ -14,6 +14,7 @@
  
  #include <array>
  #include <map>
@@ -1517,7 +1522,7 @@ index 77ef92f..6fd22ee 100644
  #include <vector>
  
  struct llama_model;
-@@ -40,6 +41,22 @@ struct llama_memory_buffer {
+@@ -42,6 +43,22 @@ struct llama_memory_buffer {
  
  using llama_memory_buffers = std::map<ggml_backend_buffer_type_t, llama_memory_buffer>;
  
@@ -1540,7 +1545,7 @@ index 77ef92f..6fd22ee 100644
  struct llama_context {
      // init scheduler and compute buffers, reserve worst-case graphs
      llama_context(
-@@ -69,6 +86,22 @@ struct llama_context {
+@@ -73,6 +90,22 @@ struct llama_context {
      uint32_t n_ubatch()  const;
      uint32_t n_seq_max() const;
  
@@ -1563,9 +1568,9 @@ index 77ef92f..6fd22ee 100644
      uint32_t n_threads()       const;
      uint32_t n_threads_batch() const;
  
-@@ -190,6 +223,33 @@ struct llama_context {
- 
-     llama_memory_breakdown memory_breakdown() const;
+@@ -224,6 +257,33 @@ struct llama_context {
+     // whether this context allows sched_shared_parent, as the parent or as the child
+     bool sched_shareable() const;
  
 +    // Independent layer storage for the graph-integration prototype.
 +    int32_t stage_layer_cuda(int32_t layer);
@@ -1597,9 +1602,9 @@ index 77ef92f..6fd22ee 100644
      //
      // training
      //
-@@ -269,6 +329,14 @@ private:
-     // that differs from the layer it belongs to (usually due to missing backend support)
-     void resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs);
+@@ -346,6 +406,14 @@ private:
+     // returns true if auto flash attention was resolved to disabled
+     bool resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs);
  
 +    void install_eval_callback();
 +    bool handle_expert_demand_node(ggml_tensor * node, int32_t layer);
@@ -1612,7 +1617,7 @@ index 77ef92f..6fd22ee 100644
      // TODO: read/write lora adapters and cvec
      size_t state_write_data(llama_io_write_i & io);
      size_t state_read_data (llama_io_read_i  & io);
-@@ -352,6 +420,40 @@ private:
+@@ -471,6 +539,40 @@ private:
      ggml_backend_t backend_cpu = nullptr;
      std::vector<ggml_backend_ptr> backends;
  
@@ -1653,9 +1658,9 @@ index 77ef92f..6fd22ee 100644
      // training
      ggml_opt_context_t opt_ctx = nullptr;
  
-@@ -385,6 +487,32 @@ private:
-     // env: LLAMA_GRAPH_REUSE_DISABLE
-     bool graph_reuse_disable = false;
+@@ -534,6 +636,32 @@ private:
+     // true after the prism.hadamard coverage check passes on a reserved graph
+     bool hadamard_verified = false;
  
 +    // Model-scoped lifetime identity and execution gate. The shared lock is
 +    // held from asynchronous graph submission until synchronize() observes

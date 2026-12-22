@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 58d0f3f..f7759e8 100755
+index be1cf31e7..3c115b901 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -1166,6 +1166,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+@@ -1203,6 +1203,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
      const struct ggml_compute_params * params,
      struct ggml_tensor * dst,
      const enum ggml_type type,
@@ -10,7 +10,7 @@ index 58d0f3f..f7759e8 100755
      const int64_t num_rows_per_vec_dot,
      const int64_t ir0_start,
      const int64_t ir0_end,
-@@ -1224,7 +1225,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+@@ -1268,7 +1269,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
                  const int64_t i2 = i12;
                  const int64_t i3 = i13;
  
@@ -19,22 +19,34 @@ index 58d0f3f..f7759e8 100755
  
                  // desc: when src1 is not a contiguous memory block we have to calculate the offset using the strides
                  //       if it is, then we have either copied the data to params->wdata and made it contiguous or we are using
-@@ -1270,6 +1271,14 @@ void ggml_compute_forward_mul_mat(
-     const int ith = params->ith;
-     const int nth = params->nth;
+@@ -1365,6 +1366,14 @@ void ggml_compute_forward_mul_mat(
+     const struct ggml_tensor * src0 = dst->src[0];
+     const struct ggml_tensor * src1 = dst->src[1];
  
 +    const void * src0_data = src0->data;
 +    if (src0->expert_data != NULL && src0->expert_data[0].data != NULL) {
 +        src0_data = src0->expert_data[0].data;
-+        if (ith == 0 && src0->expert_data[0].consume_counter != NULL) {
++        if (params->ith == 0 && src0->expert_data[0].consume_counter != NULL) {
 +            __atomic_fetch_add(src0->expert_data[0].consume_counter, 1, __ATOMIC_RELAXED);
 +        }
 +    }
 +
-     enum ggml_type           const vec_dot_type         = type_traits_cpu[src0->type].vec_dot_type;
-     ggml_from_float_t        const from_float           = type_traits_cpu[vec_dot_type].from_float;
-     int64_t                  const vec_dot_num_rows     = type_traits_cpu[src0->type].nrows;
-@@ -1305,7 +1314,7 @@ void ggml_compute_forward_mul_mat(
+     // the FWHT writes F32 only, a BF16 dst takes the general path
+     const int32_t hint = ggml_get_op_params_i32(dst, 1);
+     if (hint == GGML_HINT_SRC0_IS_HADAMARD && !params->use_ref && dst->type == GGML_TYPE_F32) {
+@@ -1372,8 +1381,9 @@ void ggml_compute_forward_mul_mat(
+         return;
+     }
+ 
+-    // If tiled is supported, it will execute the full op here and we return
+-    if (ggml_compute_forward_mul_mat_tiled(params, dst)) {
++    // If tiled is supported, it will execute the full op here and we return.
++    // External dense pointer overrides need the general path below.
++    if (src0->expert_data == NULL && ggml_compute_forward_mul_mat_tiled(params, dst)) {
+         ggml_compute_forward_mul_mat_scale(params, dst);
+         return;
+     }
+@@ -1422,7 +1432,7 @@ void ggml_compute_forward_mul_mat(
              for (int64_t i12 = 0; i12 < ne12; i12++)
                  if (!llamafile_sgemm(params,
                                       ne01, ne11, ne00/ggml_blck_size(src0->type),
@@ -43,7 +55,7 @@ index 58d0f3f..f7759e8 100755
                                       nb01/ggml_type_size(src0->type),
                                       (const char *)src1->data + i12*nb12 + i13*nb13,
                                       nb11/ggml_type_size(src1->type),
-@@ -1388,7 +1397,7 @@ UseGgmlGemm1:;
+@@ -1503,7 +1513,7 @@ UseGgmlGemm1:;
              for (int64_t i12 = 0; i12 < ne12; i12++)
                  if (!llamafile_sgemm(params,
                                       ne01, ne11, ne00/ggml_blck_size(src0->type),
@@ -52,8 +64,8 @@ index 58d0f3f..f7759e8 100755
                                       nb01/ggml_type_size(src0->type),
                                       (const char *)wdata + (i12*ne11 + i13*ne12*ne11)*row_size,
                                       row_size/ggml_type_size(vec_dot_type),
-@@ -1457,7 +1466,7 @@ UseGgmlGemm2:;
-         if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
+@@ -1581,7 +1591,7 @@ UseGgmlGemm2:;
+         if (dst->type != GGML_TYPE_F32) {
              num_rows_per_vec_dot = 1;
          }
 -        ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
@@ -61,36 +73,11 @@ index 58d0f3f..f7759e8 100755
  
          if (nth >= nchunk0 * nchunk1) {
              break;
-diff --git a/ggml/src/ggml-cpu/iqp.cpp b/ggml/src/ggml-cpu/iqp.cpp
-index 6f86b89..433e3db 100755
---- a/ggml/src/ggml-cpu/iqp.cpp
-+++ b/ggml/src/ggml-cpu/iqp.cpp
-@@ -1207,6 +1207,11 @@ void ggml_compute_forward_mul_mat_iqp(const struct ggml_compute_params * params,
- 
-     const int64_t nblocks = ne00 / QK_K;
- 
-+    const char * src0_cur = (const char *) src0->data;
-+    if (src0->expert_data != NULL && src0->expert_data[0].data != NULL) {
-+        src0_cur = (const char *) src0->expert_data[0].data;
-+    }
-+
-     const size_t nbw1 = ggml_row_size(GGML_TYPE_Q8_K, ne10);
-     const size_t nbw2 = nbw1 * ne11;
- 
-@@ -1237,7 +1242,7 @@ void ggml_compute_forward_mul_mat_iqp(const struct ggml_compute_params * params,
-         for (int64_t g = g0; g < g1; g++) {
-             const int64_t r = g * IQP_NB_ROWS;
- 
--            iqp_decode_panel_8(src0->type, (const char *) src0->data + r * nb01, nb01, nblocks, panel);
-+            iqp_decode_panel_8(src0->type, src0_cur + r * nb01, nb01, nblocks, panel);
- 
-             for (int64_t i12 = 0; i12 < ne12; i12++) {
-                 const char * src1_ptr = (const char *) params->wdata + i12 * nbw2;
 diff --git a/include/llama.h b/include/llama.h
-index a51ba9b..9d9b7bf 100755
+index 063e35b38..c10e6c1bf 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1059,6 +1059,154 @@ extern "C" {
+@@ -1079,6 +1079,154 @@ extern "C" {
              uint64_t expected_generation,
              struct llama_expert_bind_result * out);
  
@@ -246,10 +233,10 @@ index a51ba9b..9d9b7bf 100755
      // blk.N weight tensors in a dedicated CUDA buffer (via the context's CUDA
      // backend) and registers name substitutions applied after each new graph
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 0e477c3..e36bf16 100755
+index 752db6641..bd80d0ba6 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1311,6 +1311,192 @@ int32_t llama_context::unbind_all_experts(
+@@ -1744,6 +1744,192 @@ int32_t llama_context::unbind_all_experts(
              nullptr, 0, true, expected_generation, out);
  }
  
@@ -442,9 +429,9 @@ index 0e477c3..e36bf16 100755
  uint32_t llama_context::n_ctx() const {
      return cparams.n_ctx;
  }
-@@ -5805,6 +5991,107 @@ int32_t llama_context_unbind_all_experts(
- 
- #undef LLAMA_CONTEXT_EXPERT_FFI_TRY
+@@ -7043,6 +7229,107 @@ bool llama_get_compute_shareable(const struct llama_context * ctx) {
+     return ctx->sched_shareable();
+ }
  
 +uint32_t llama_streaming_contract_version(void) {
 +    return 1;
@@ -551,10 +538,10 @@ index 0e477c3..e36bf16 100755
      return 1;
  }
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 6fd22ee..ef743f4 100755
+index 0a178ca7d..ebbe1dd7f 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -97,6 +97,19 @@ struct llama_context {
+@@ -101,6 +101,19 @@ struct llama_context {
      int32_t expert_lifecycle_state(struct llama_context_expert_lifecycle_state * out) const;
      int32_t bind_expert_slices(const llama_expert_slice_binding * bindings, size_t n_bindings,
              uint64_t expected_generation, llama_expert_bind_result * out);
@@ -575,10 +562,10 @@ index 6fd22ee..ef743f4 100755
              uint64_t expected_generation, llama_expert_bind_result * out);
      int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 64243d8..c99569f 100755
+index b1faa5df3..ce2274399 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -2961,6 +2961,8 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl
+@@ -3436,6 +3436,8 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl
              block.k_bytes = src.k_bytes;
              block.v_bytes = src.v_bytes;
              block.immutable = src.immutable != 0;
@@ -587,7 +574,7 @@ index 64243d8..c99569f 100755
              paged_blocks.emplace(src.id, block);
          }
      } catch (const std::bad_alloc &) {
-@@ -3125,6 +3127,60 @@ int32_t llama_kv_cache::paged_kv_get_sequence_info(llama_seq_id seq_id, llama_pa
+@@ -3600,6 +3602,60 @@ int32_t llama_kv_cache::paged_kv_get_sequence_info(llama_seq_id seq_id, llama_pa
      return LLAMA_PAGED_KV_OK;
  }
  
@@ -648,7 +635,7 @@ index 64243d8..c99569f 100755
  bool llama_kv_cache::paged_validate_ubatch(const llama_ubatch & ubatch) const {
      if (!paged || !paged_configured || ubatch.token == nullptr || ubatch.pos == nullptr) {
          return false;
-@@ -3201,6 +3257,7 @@ void llama_kv_cache::paged_kv_store_layer(
+@@ -3676,6 +3732,7 @@ void llama_kv_cache::paged_kv_store_layer(
                  llama_paged_kv_write_elem(v_row, (size_t) h * paged_head_dim_v + d, paged_type_v, value);
              }
          }
@@ -656,7 +643,7 @@ index 64243d8..c99569f 100755
      }
      paged_total_token_writes.fetch_add((uint64_t) n_tokens, std::memory_order_relaxed);
  }
-@@ -3377,6 +3434,7 @@ void llama_kv_cache::paged_kv_attn_layer(
+@@ -3852,6 +3909,7 @@ void llama_kv_cache::paged_kv_attn_layer(
          uint32_t j;
          const uint8_t * k_head;
          const uint8_t * v_head;
@@ -664,7 +651,7 @@ index 64243d8..c99569f 100755
      };
  
      std::vector<float> q_f32;
-@@ -3415,13 +3473,14 @@ void llama_kv_cache::paged_kv_attn_layer(
+@@ -3890,13 +3948,14 @@ void llama_kv_cache::paged_kv_attn_layer(
              }
              const uint64_t logical = (uint64_t) pk / paged_block_tokens;
              GGML_ASSERT(logical < seq.block_ids.size());
@@ -682,10 +669,10 @@ index 64243d8..c99569f 100755
  
          if (!active.empty()) {
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 338654a..dd4f46e 100755
+index 6c9638162..dc368a74e 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
-@@ -157,6 +157,8 @@ public:
+@@ -159,6 +159,8 @@ public:
      int32_t paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) override;
      int32_t paged_kv_get_state(llama_paged_kv_state * out) const override;
      int32_t paged_kv_get_sequence_info(llama_seq_id seq_id, llama_paged_kv_sequence_info * out) const override;
@@ -694,7 +681,7 @@ index 338654a..dd4f46e 100755
  
      bool is_paged() const;
  
-@@ -365,6 +367,8 @@ private:
+@@ -406,6 +408,8 @@ private:
          size_t k_bytes = 0;
          size_t v_bytes = 0;
          bool immutable = false;
@@ -704,10 +691,10 @@ index 338654a..dd4f46e 100755
      struct paged_sequence {
          uint64_t generation = 0;
 diff --git a/src/llama-memory.h b/src/llama-memory.h
-index 955f32e..87c31f3 100755
+index 11fe411a4..e7fb56459 100644
 --- a/src/llama-memory.h
 +++ b/src/llama-memory.h
-@@ -152,6 +152,11 @@ struct llama_memory_i {
+@@ -184,6 +184,11 @@ struct llama_memory_i {
          GGML_UNUSED(seq_id); GGML_UNUSED(out);
          return LLAMA_PAGED_KV_UNSUPPORTED;
      }
@@ -720,10 +707,10 @@ index 955f32e..87c31f3 100755
      //
      // state write/read
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index e3c39b0..e34ebf7 100755
+index a8a8fcc98..c6858d57c 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -1273,6 +1273,22 @@ struct llama_expert_slot_table_state {
+@@ -1574,6 +1574,22 @@ struct llama_expert_slot_table_state {
      std::vector<ggml_expert_data> slots;
  };
  
@@ -746,7 +733,7 @@ index e3c39b0..e34ebf7 100755
  struct llama_model::impl {
      impl() = default;
      ~impl() = default;
-@@ -1321,6 +1337,14 @@ struct llama_model::impl {
+@@ -1626,6 +1642,14 @@ struct llama_model::impl {
      uint64_t expert_binding_generation = 0;
      std::vector<std::unique_ptr<llama_expert_bound_slice_state>> expert_bindings;
      std::map<ggml_tensor *, std::unique_ptr<llama_expert_slot_table_state>> expert_tables;
@@ -760,8 +747,8 @@ index e3c39b0..e34ebf7 100755
 +    uint64_t streaming_retired_dense_consumptions = 0;
  };
  
- llama_model::llama_model(const llama_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
-@@ -3842,6 +3866,11 @@ int32_t llama_model::bind_expert_slices(
+ bool llama_prec_policy::apply(ggml_tensor * res, const ggml_tensor * w) const {
+@@ -4364,6 +4388,11 @@ int32_t llama_model::bind_expert_slices(
              if (!seen.emplace(request.tensor_name, request.expert).second) {
                  return llama_expert_error::LLAMA_EXPERT_ERR_DUPLICATE;
              }
@@ -773,7 +760,7 @@ index e3c39b0..e34ebf7 100755
              auto item = std::make_unique<llama_expert_bound_slice_state>();
              item->tensor_name = request.tensor_name;
              item->layer = layer;
-@@ -4009,7 +4038,7 @@ int32_t llama_model::unbind_all_experts(
+@@ -4531,7 +4560,7 @@ int32_t llama_model::unbind_all_experts(
      if (expected_generation != 0 && expected_generation != pimpl->expert_binding_generation) {
          return llama_expert_error::LLAMA_EXPERT_ERR_STALE_GENERATION;
      }
@@ -782,7 +769,7 @@ index e3c39b0..e34ebf7 100755
          out->binding_generation = pimpl->expert_binding_generation;
          return llama_expert_error::LLAMA_EXPERT_OK;
      }
-@@ -4024,7 +4053,31 @@ int32_t llama_model::unbind_all_experts(
+@@ -4546,7 +4575,31 @@ int32_t llama_model::unbind_all_experts(
              table_it->second->slots[static_cast<size_t>(binding->expert)].consume_counter = nullptr;
          }
      }
@@ -815,7 +802,7 @@ index e3c39b0..e34ebf7 100755
      pimpl->expert_bindings.clear();
      pimpl->expert_binding_generation += 1;
      out->binding_generation = pimpl->expert_binding_generation;
-@@ -4033,6 +4086,483 @@ int32_t llama_model::unbind_all_experts(
+@@ -4555,6 +4608,483 @@ int32_t llama_model::unbind_all_experts(
      return llama_expert_error::LLAMA_EXPERT_OK;
  }
  
@@ -1300,10 +1287,10 @@ index e3c39b0..e34ebf7 100755
      return 1;
  }
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 90453fc..d0095aa 100755
+index 8532c686c..984307152 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -779,6 +779,21 @@ struct llama_model {
+@@ -1092,6 +1092,21 @@ struct llama_model {
              uint64_t expected_generation, llama_expert_bind_result * out);
      int32_t unbind_all_experts(uint64_t expected_generation, llama_expert_bind_result * out);
  

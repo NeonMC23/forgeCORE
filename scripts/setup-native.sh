@@ -17,8 +17,8 @@
 set -eu
 
 LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
-LLAMA_TAG="${LLAMA_TAG:-v0.5.0}"
-LLAMA_SHA="${LLAMA_SHA:-7fe450e19305b828c199d602c23a8337aaa1f03b}"
+LLAMA_TAG="${LLAMA_TAG:-b13531}"
+LLAMA_SHA="${LLAMA_SHA:-517de4be6d22b2a9d6612a384d8d4520ba519cd5}"
 
 : "${FORGE_LLAMA_DIR:=/var/tmp/forge-native}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

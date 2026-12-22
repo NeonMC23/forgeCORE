@@ -1,5 +1,5 @@
 diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
-index 1cd81ee..bd1eb51 100644
+index 1cd81eeae..bd1eb5136 100644
 --- a/ggml/include/ggml-cuda.h
 +++ b/ggml/include/ggml-cuda.h
 @@ -27,6 +27,14 @@ GGML_BACKEND_API bool ggml_backend_is_cuda(ggml_backend_t backend);
@@ -18,15 +18,20 @@ index 1cd81ee..bd1eb51 100644
  GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 27b8350..9790c98 100644
+index e57a2c3ee..d84e577a9 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -726,15 +726,18 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -1048,6 +1048,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
  struct ggml_backend_cuda_buffer_context {
      int device;
      void * dev_ptr = nullptr;
 +    bool owns_device_ptr = true;
      std::string name;
+ 
+ #ifdef GGML_USE_HIP
+@@ -1124,8 +1125,8 @@ struct ggml_backend_cuda_buffer_context {
+     }
+ #endif // GGML_USE_HIP
  
 -    ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
 -        device(device), dev_ptr(dev_ptr),
@@ -35,7 +40,10 @@ index 27b8350..9790c98 100644
          name(GGML_CUDA_NAME + std::to_string(device)) {
      }
  
-     ~ggml_backend_cuda_buffer_context() {
+@@ -1138,7 +1139,9 @@ struct ggml_backend_cuda_buffer_context {
+             CUDA_CHECK(cudaStreamDestroy(staged_stream));
+         }
+ #endif // GGML_USE_HIP
 -        CUDA_CHECK(cudaFree(dev_ptr));
 +        if (owns_device_ptr) {
 +            CUDA_CHECK(cudaFree(dev_ptr));
@@ -43,7 +51,7 @@ index 27b8350..9790c98 100644
      }
  };
  
-@@ -899,6 +902,18 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
+@@ -1421,6 +1424,18 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
      return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
  }
  
@@ -62,7 +70,7 @@ index 27b8350..9790c98 100644
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
      return 128;
  
-@@ -5762,6 +5777,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4294,6 +4309,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_unregister_host_buffer") == 0) {
          return (void *)ggml_backend_cuda_unregister_host_buffer;
      }

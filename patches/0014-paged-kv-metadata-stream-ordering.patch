@@ -1,7 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 540832e28..07f4c1d9e 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2515,12 +2515,13 @@
+@@ -2376,12 +2376,13 @@ static uint64_t ggml_cuda_paged_kv_upload_meta(ggml_backend_cuda_context & ctx,
      hdr->max_bias = desc->max_bias;
      hdr->logit_softcap = desc->logit_softcap;
      hdr->causal = desc->causal;
@@ -20,7 +21,7 @@ diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
      *out_dev = dev;
      return static_cast<uint64_t>(host.size());
  }
-@@ -2545,7 +2546,7 @@
+@@ -2406,7 +2407,7 @@ static uint64_t ggml_cuda_paged_kv_store_impl(ggml_backend_cuda_context & ctx,
              static_cast<const int32_t *>(positions->data), static_cast<const int32_t *>(seq_ids->data),
              n_tokens, static_cast<float *>(out->data));
      CUDA_CHECK(cudaGetLastError());
@@ -29,7 +30,7 @@ diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
      return bytes;
  }
  
-@@ -2565,7 +2566,7 @@
+@@ -2426,7 +2427,7 @@ static uint64_t ggml_cuda_paged_kv_attn_impl(ggml_backend_cuda_context & ctx,
              static_cast<const int32_t *>(positions->data), static_cast<const int32_t *>(seq_ids->data),
              n_tokens, static_cast<float *>(out->data), out->nb[1]);
      CUDA_CHECK(cudaGetLastError());

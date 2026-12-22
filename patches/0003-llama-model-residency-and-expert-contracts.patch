@@ -1,8 +1,8 @@
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index e195f50..9973868 100644
+index 776534c2e..0cd01d8e8 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -26,20 +26,109 @@
+@@ -22,21 +22,110 @@
  #include "ggml-cpp.h"
  
  #include <algorithm>
@@ -11,6 +11,7 @@ index e195f50..9973868 100644
 +#include <cerrno>
  #include <cfloat>
  #include <cstdint>
+ #include <cstdlib>
 +#include <cstdio>
  #include <cstring>
 +#include <iterator>
@@ -112,7 +113,7 @@ index e195f50..9973868 100644
  static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
      switch (arch) {
          case LLM_ARCH_CLIP:
-@@ -1168,10 +1257,32 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
+@@ -1469,10 +1558,32 @@ static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode s
      return buft_list;
  }
  
@@ -145,7 +146,7 @@ index e195f50..9973868 100644
      uint64_t n_elements = 0;
  
      size_t n_bytes = 0;
-@@ -1205,6 +1316,11 @@ struct llama_model::impl {
+@@ -1510,6 +1621,11 @@ struct llama_model::impl {
      bool has_tensor_overrides;
  
      std::vector<float> tensor_split_owned;
@@ -156,8 +157,8 @@ index e195f50..9973868 100644
 +    std::map<ggml_tensor *, std::unique_ptr<llama_expert_slot_table_state>> expert_tables;
  };
  
- llama_model::llama_model(const llama_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
-@@ -1223,6 +1339,328 @@ llama_model::~llama_model() {
+ bool llama_prec_policy::apply(ggml_tensor * res, const ggml_tensor * w) const {
+@@ -1590,6 +1706,328 @@ llama_model::~llama_model() {
      }
  }
  
@@ -486,18 +487,7 @@ index e195f50..9973868 100644
  void llama_model_base::load_stats(llama_model_loader & ml) {
      pimpl->n_elements = ml.n_elements;
      pimpl->n_bytes = ml.n_bytes;
-@@ -1731,7 +2169,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
-         }
-     }
- 
--    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
-+    // mmap-no-prefetch keeps the mapping file-backed but skips MAP_POPULATE
-+    const bool prefetch_mapping = params.load_mode != LLAMA_LOAD_MODE_MMAP_NO_PREFETCH;
-+    ml.init_mappings(prefetch_mapping, use_mlock ? &pimpl->mlock_mmaps : nullptr);
-     pimpl->mappings.reserve(ml.mappings.size());
- 
-     // create the backend buffers
-@@ -2820,6 +3260,118 @@ void llama_model_free(llama_model * model) {
+@@ -3315,6 +3753,118 @@ void llama_model_free(llama_model * model) {
      delete model;
  }
  
@@ -616,8 +606,8 @@ index e195f50..9973868 100644
  int32_t llama_model_n_ctx_train(const llama_model * model) {
      return model->hparams.n_ctx_train;
  }
-@@ -2844,6 +3396,719 @@ int32_t llama_model_n_layer_nextn(const llama_model * model) {
-     return model->hparams.n_layer_nextn;
+@@ -3367,6 +3917,719 @@ llama_dflash_variant llama_model_dflash_variant(const llama_model * model) {
+     return LLAMA_DFLASH_VARIANT_NONE;
  }
  
 +int32_t llama_model_memory_breakdown_count(const llama_model * model) {
@@ -1337,7 +1327,7 @@ index e195f50..9973868 100644
      return model->hparams.dflash_selector_top_k;
  }
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 984b2cf..90453fc 100644
+index 650e71d26..8532c686c 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
 @@ -9,6 +9,7 @@
@@ -1348,9 +1338,9 @@ index 984b2cf..90453fc 100644
  #include <string>
  #include <unordered_map>
  #include <unordered_set>
-@@ -738,6 +739,46 @@ struct llama_model {
- 
-     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+@@ -1051,6 +1052,46 @@ struct llama_model {
+     // part of the host memory in memory_breakdown that is read on demand from the mapped file, whatever the load mode
+     size_t lazy_size() const;
  
 +    // release resident pages from this model's file-backed mappings
 +    int32_t release_pages();

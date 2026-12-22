@@ -1,7 +1,8 @@
 diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
+index 41b65118d..92d6ce6f5 100644
 --- a/ggml/include/ggml-cuda.h
 +++ b/ggml/include/ggml-cuda.h
-@@ -110,6 +110,17 @@
+@@ -110,6 +110,17 @@ GGML_BACKEND_API uint64_t ggml_backend_cuda_paged_kv_attn(
          struct ggml_tensor * out,
          const struct ggml_cuda_paged_kv_desc * desc);
  
@@ -20,9 +21,10 @@ diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
  GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 9f65d9b54..8bcae70a7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -6306,6 +6306,28 @@
+@@ -4799,6 +4799,28 @@ uint64_t ggml_backend_cuda_paged_kv_attn(
      return ggml_cuda_paged_kv_attn_impl(ctx, q, positions, seq_ids, out, desc);
  }
  
@@ -51,7 +53,7 @@ diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
-@@ -6344,6 +6366,12 @@
+@@ -4842,6 +4864,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_paged_kv_attn") == 0) {
          return (void *)ggml_backend_cuda_paged_kv_attn;
      }
@@ -65,9 +67,10 @@ diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
          return (void *)ggml_backend_cuda_get_features;
      }
 diff --git a/include/llama.h b/include/llama.h
+index 57b65ff4d..ec4d84ca8 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1815,6 +1815,15 @@
+@@ -1935,6 +1935,15 @@ extern "C" {
      // and is not necessary to call it explicitly in most cases
      LLAMA_API void llama_synchronize(struct llama_context * ctx);
  
@@ -84,10 +87,11 @@ diff --git a/include/llama.h b/include/llama.h
      // The logits for which llama_batch.logits[i] != 0 are stored contiguously
      // in the order they have appeared in the batch.
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index bd80d0ba6..7604717d2 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -5279,6 +5279,61 @@
-     ctx->set_warmup(warmup);
+@@ -6471,6 +6471,61 @@ bool llama_get_causal_attn(const llama_context * ctx) {
+     return ctx->get_causal_attn();
  }
  
 +namespace {

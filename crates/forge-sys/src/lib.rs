@@ -5,8 +5,8 @@
 //! upstream enums, and `unsafe` `extern "C"` declarations — nothing else.
 //! All safety reasoning lives in `forge-core`, which wraps these bindings.
 //!
-//! Bindings target upstream llama.cpp `v0.5.0`
-//! (commit `7fe450e19305b828c199d602c23a8337aaa1f03b`); only the minimum
+//! Bindings target the pinned upstream llama.cpp baseline `b13531`
+//! (commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`); only the minimum
 //! surface `forge-core` needs is bound (see `docs/PIVOT.md`).
 //!
 //! This crate is an implementation detail of `forge-core` and is not a stable
@@ -221,7 +221,7 @@ pub struct ggml_init_params {
 }
 
 /// `struct ggml_backend_dev_caps` (`ggml-backend.h`): functionality
-/// flags for one registry device. Plain data (5 bytes); `forge-core`
+/// flags for one registry device. Plain data (6 bytes); `forge-core`
 /// copies it out by value and never stores the pointers.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -231,6 +231,7 @@ pub struct ggml_backend_dev_caps {
     pub buffer_from_host_ptr: bool,
     pub events: bool,
     pub mmap_support: bool,
+    pub fast_async_host_input: bool,
 }
 
 /// `struct ggml_backend_dev_props` (`ggml-backend.h`): the full
@@ -998,11 +999,12 @@ pub struct llama_context_params {
     pub yarn_beta_fast: f32,
     pub yarn_beta_slow: f32,
     pub yarn_orig_ctx: u32,
-    pub defrag_thold: f32,
     pub cb_eval: ggml_sched_eval_callback,
     pub cb_eval_user_data: *mut c_void,
     pub type_k: c_int,
     pub type_v: c_int,
+    pub moe_cache_size: usize,
+    pub moe_cache_cpu_share: f32,
     pub abort_callback: ggml_abort_callback,
     pub abort_callback_data: *mut c_void,
     pub embeddings: bool,
@@ -1896,7 +1898,7 @@ mod layout_tests {
     use super::*;
     use std::mem::{offset_of, size_of};
 
-    // Layouts audited against upstream v0.5.0 headers with gcc on x86_64
+    // Layouts audited against pinned upstream b13531 headers with gcc on x86_64
     // Linux (see docs/PIVOT.md). These tests guard against accidental
     // edits to the #[repr(C)] structs, which are passed to C by value.
     #[test]
@@ -2074,7 +2076,7 @@ mod layout_tests {
 
     #[test]
     fn llama_context_params_layout() {
-        assert_eq!(size_of::<llama_context_params>(), 168);
+        assert_eq!(size_of::<llama_context_params>(), 184);
         assert_eq!(offset_of!(llama_context_params, n_ctx), 0);
         assert_eq!(offset_of!(llama_context_params, n_batch), 4);
         assert_eq!(offset_of!(llama_context_params, n_ubatch), 8);
@@ -2096,23 +2098,24 @@ mod layout_tests {
         assert_eq!(offset_of!(llama_context_params, yarn_beta_fast), 72);
         assert_eq!(offset_of!(llama_context_params, yarn_beta_slow), 76);
         assert_eq!(offset_of!(llama_context_params, yarn_orig_ctx), 80);
-        assert_eq!(offset_of!(llama_context_params, defrag_thold), 84);
         assert_eq!(offset_of!(llama_context_params, cb_eval), 88);
         assert_eq!(offset_of!(llama_context_params, cb_eval_user_data), 96);
         assert_eq!(offset_of!(llama_context_params, type_k), 104);
         assert_eq!(offset_of!(llama_context_params, type_v), 108);
-        assert_eq!(offset_of!(llama_context_params, abort_callback), 112);
-        assert_eq!(offset_of!(llama_context_params, abort_callback_data), 120);
-        assert_eq!(offset_of!(llama_context_params, embeddings), 128);
-        assert_eq!(offset_of!(llama_context_params, offload_kqv), 129);
-        assert_eq!(offset_of!(llama_context_params, no_perf), 130);
-        assert_eq!(offset_of!(llama_context_params, op_offload), 131);
-        assert_eq!(offset_of!(llama_context_params, swa_full), 132);
-        assert_eq!(offset_of!(llama_context_params, kv_unified), 133);
-        assert_eq!(offset_of!(llama_context_params, samplers), 136);
-        assert_eq!(offset_of!(llama_context_params, n_samplers), 144);
-        assert_eq!(offset_of!(llama_context_params, ctx_other), 152);
-        assert_eq!(offset_of!(llama_context_params, paged_kv), 160);
+        assert_eq!(offset_of!(llama_context_params, moe_cache_size), 112);
+        assert_eq!(offset_of!(llama_context_params, moe_cache_cpu_share), 120);
+        assert_eq!(offset_of!(llama_context_params, abort_callback), 128);
+        assert_eq!(offset_of!(llama_context_params, abort_callback_data), 136);
+        assert_eq!(offset_of!(llama_context_params, embeddings), 144);
+        assert_eq!(offset_of!(llama_context_params, offload_kqv), 145);
+        assert_eq!(offset_of!(llama_context_params, no_perf), 146);
+        assert_eq!(offset_of!(llama_context_params, op_offload), 147);
+        assert_eq!(offset_of!(llama_context_params, swa_full), 148);
+        assert_eq!(offset_of!(llama_context_params, kv_unified), 149);
+        assert_eq!(offset_of!(llama_context_params, samplers), 152);
+        assert_eq!(offset_of!(llama_context_params, n_samplers), 160);
+        assert_eq!(offset_of!(llama_context_params, ctx_other), 168);
+        assert_eq!(offset_of!(llama_context_params, paged_kv), 176);
     }
 
     #[test]
@@ -2171,12 +2174,13 @@ mod layout_tests {
 
     #[test]
     fn ggml_backend_dev_caps_layout() {
-        assert_eq!(size_of::<ggml_backend_dev_caps>(), 5);
+        assert_eq!(size_of::<ggml_backend_dev_caps>(), 6);
         assert_eq!(offset_of!(ggml_backend_dev_caps, r#async), 0);
         assert_eq!(offset_of!(ggml_backend_dev_caps, host_buffer), 1);
         assert_eq!(offset_of!(ggml_backend_dev_caps, buffer_from_host_ptr), 2);
         assert_eq!(offset_of!(ggml_backend_dev_caps, events), 3);
         assert_eq!(offset_of!(ggml_backend_dev_caps, mmap_support), 4);
+        assert_eq!(offset_of!(ggml_backend_dev_caps, fast_async_host_input), 5);
     }
 
     #[test]

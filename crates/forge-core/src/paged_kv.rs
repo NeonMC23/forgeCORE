@@ -1049,6 +1049,13 @@ pub(crate) fn parse_standard_sequence_state<'a>(
         let layer_count = usize::try_from(n_layer).map_err(|_| {
             PagedKvError::NativeStateMalformed("layer count overflows usize".to_string())
         })?;
+        let n_rot_k = cursor.read_u32("K rotation width")?;
+        let n_rot_v = cursor.read_u32("V rotation width")?;
+        if n_rot_k != 0 || n_rot_v != 0 {
+            return Err(PagedKvError::Unsupported(format!(
+                "native KV rotation widths (K={n_rot_k}, V={n_rot_v}) are not supported by the unquantized paged-KV bridge"
+            )));
+        }
         k_layers.reserve(layer_count);
         for layer in 0..layer_count {
             let k_type = cursor.read_i32("K type")?;

@@ -89,7 +89,7 @@ fn sequence_state_capacity(
         .ok_or_else(|| PagedKvError::Allocation("layer total size overflow".to_string()))?;
     stream_headers
         .checked_add(meta)
-        .and_then(|value| value.checked_add(8))
+        .and_then(|value| value.checked_add(8 + 8))
         .and_then(|value| value.checked_add(layers))
         .ok_or_else(|| PagedKvError::Allocation("state size overflow".to_string()))
 }
@@ -588,6 +588,12 @@ impl Context {
             }
             writer.write_u32(u32::from(v_trans));
             writer.write_u32(layout.n_layer());
+            // Target llama_kv_cache::state_write_data serializes the native
+            // attention-rotation widths (upstream additions). Paged-KV
+            // formats here are unquantized F32/F16/BF16 and carry no
+            // rotation tensors, so the matching widths are zero.
+            writer.write_u32(0); // n_rot_k
+            writer.write_u32(0); // n_rot_v
             for layer in 0..n_layer {
                 writer.write_i32(layout.format().ggml_type());
                 writer.write_u64(row_k as u64);

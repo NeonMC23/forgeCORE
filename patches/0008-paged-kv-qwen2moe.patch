@@ -1,5 +1,5 @@
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index c99569f..fcae38c 100755
+index ce2274399..112905140 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -257,8 +257,8 @@ llama_kv_cache::llama_kv_cache(
@@ -14,12 +14,12 @@ index c99569f..fcae38c 100755
          if (hparams.swa_type != LLAMA_SWA_TYPE_NONE || hparams.is_mla() || hparams.n_pos_per_embd() != 1 || hparams.ple_n_heads != 0) {
              throw std::runtime_error("paged KV execution requires a standard single-attention cache without SWA/MLA/PLE/multi-position extensions");
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index e34ebf7..c7f1293 100755
+index c6858d57c..dd301d807 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2739,8 +2739,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
-     llama_memory_i * res;
+@@ -3559,8 +3559,8 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
  
+ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
      if (params.paged_kv) {
 -        if (arch != LLM_ARCH_LLAMA && arch != LLM_ARCH_QWEN2) {
 -            throw std::runtime_error("paged KV execution currently supports only llama and qwen2 architectures");

@@ -20,7 +20,7 @@
 # defaults to $FORGE_LLAMA_DIR/build-cuda (override with FORGE_CUDA_BUILD_DIR).
 set -eu
 
-LLAMA_SHA="${LLAMA_SHA:-7fe450e19305b828c199d602c23a8337aaa1f03b}"
+LLAMA_SHA="${LLAMA_SHA:-517de4be6d22b2a9d6612a384d8d4520ba519cd5}"
 
 : "${FORGE_LLAMA_DIR:=/var/tmp/forge-native}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

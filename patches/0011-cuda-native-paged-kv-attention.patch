@@ -1,8 +1,8 @@
 diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
-index 8760fa0..41b6511 100644
+index 8760fa05a..41b65118d 100644
 --- a/ggml/include/ggml-cuda.h
 +++ b/ggml/include/ggml-cuda.h
-@@ -45,6 +45,71 @@
+@@ -45,6 +45,71 @@ GGML_BACKEND_API ggml_backend_buffer_t ggml_backend_cuda_buffer_from_expert_ptrs
  GGML_BACKEND_API void * ggml_backend_cuda_buffer_get_expert_ptr(
          ggml_backend_buffer_t buffer, size_t index);
  
@@ -75,22 +75,22 @@ index 8760fa0..41b6511 100644
  GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
  
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 7a68e83..960083f 100644
+index cf10a2735..6b3a83cc9 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -2795,6 +2795,11 @@
+@@ -2688,6 +2688,11 @@ extern "C" {
  
-     typedef void (*ggml_custom_op_t)(struct ggml_tensor * dst , int ith, int nth, void * userdata);
+     typedef void (*ggml_custom_op_t)(struct ggml_tensor * dst, int ith, int nth, void * userdata);
  
 +    // Optional backend-native CUDA custom callback. It runs on the host thread
 +    // inside the CUDA backend graph evaluator and may enqueue work on the
 +    // active CUDA stream. `cuda_ctx` is an opaque ggml_backend_cuda_context *.
 +    typedef void (*ggml_custom_cuda_op_t)(struct ggml_tensor * dst, void * cuda_ctx, int ith, int nth, void * userdata);
 +
-     GGML_API struct ggml_tensor * ggml_custom_4d(
-             struct ggml_context * ctx,
-             enum ggml_type        type,
-@@ -2808,6 +2813,22 @@
+     // Internal ops
+     //
+     // With fun == NULL the node is an internal op: userdata must point to a null-terminated string that identifies
+@@ -2712,6 +2717,22 @@ extern "C" {
              int                   n_tasks,
              void                * userdata);
  
@@ -114,41 +114,33 @@ index 7a68e83..960083f 100644
              struct ggml_context * ctx,
              struct ggml_tensor  * a,
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
-index 0ed23e1..9c05cc8 100644
+index b6c76f7a4..7690f3585 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
-@@ -497,6 +497,11 @@
-             return ggml_is_contiguous(op->src[0]);
-         case GGML_OP_SSM_SCAN:
-             return ggml_get_op_params_i32(op, 0) == 1 || op->src[3]->ne[0] == 1;
-+        case GGML_OP_CUSTOM: {
+@@ -464,8 +464,16 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+             // Q is read as F32 (a BF16 Q is not supported yet)
+             return op->src[0]->type == GGML_TYPE_F32 && (!ggml_flash_attn_ext_has_bias(op) || ggml_flash_attn_ext_bias_is_indexed(op));
+         case GGML_OP_CUSTOM: {
+-            const char * id = ggml_internal_op_id(op);
+-            return id == NULL || ggml_cpu_internal_op_supported(id);
 +            struct ggml_custom_op_params p;
 +            memcpy(&p, op->op_params, sizeof(p));
-+            return p.fun != NULL && p.cuda_fun == NULL;
-+        }
-         default:
-             return true;
-     }
-diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index ba00a0a..160fe4e 100644
---- a/ggml/src/ggml-cpu/ops.cpp
-+++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -11688,7 +11688,9 @@
-     struct ggml_custom_op_params p;
-     memcpy(&p, dst->op_params, sizeof(p));
- 
--    p.fun(dst, params->ith, params->nth, p.userdata);
-+    if (p.fun != nullptr) {
-+        p.fun(dst, params->ith, params->nth, p.userdata);
-+    }
- }
- 
- // ggml_compute_forward_cross_entropy_loss
-diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 2e78ae4..301a3b3 100644
---- a/ggml/src/ggml-cuda/common.cuh
-+++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1464,6 +1464,10 @@
++            if (p.cuda_fun != NULL) {
++                return false;
++            }
++            if (p.fun == NULL) {
++                const char * id = ggml_internal_op_id(op);
++                return id == NULL || ggml_cpu_internal_op_supported(id);
++            }
++            return true;
+         }
+         case GGML_OP_CPY:
+         case GGML_OP_SET_ROWS:
+diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
+index 5d581c081..a04c0e2f1 100644
+--- a/ggml/src/ggml-cuda/common-context.cuh
++++ b/ggml/src/ggml-cuda/common-context.cuh
+@@ -194,6 +194,10 @@ struct ggml_backend_cuda_context {
  
      int curr_stream_no = 0;
  
@@ -156,22 +148,20 @@ index 2e78ae4..301a3b3 100644
 +    void *   paged_kv_meta_dev   = nullptr;
 +    size_t   paged_kv_meta_bytes = 0;
 +
- #ifdef USE_CUDA_GRAPH
-     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
-     // when the computation is split across CPU/GPU (e.g., with --n-cpu-moe)
+     // [TAG_CONVERT_SCRATCH] convert scratches written in the current graph_compute call
+     std::vector<ggml_tensor *> convert_written;
+ 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index b750e50..8a05910 100644
+index c38acf533..9f65d9b54 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -70,6 +70,7 @@
- #include "ggml-cuda/fill.cuh"
- #include "ggml-cuda/lightning-indexer.cuh"
- #include "ggml.h"
+@@ -1,4 +1,5 @@
+ #include "ggml-cuda.h"
 +#include <cstring>
+ #include "ggml-impl.h"
+ #include "ggml-backend-impl.h"
  
- #include <algorithm>
- #include <array>
-@@ -705,6 +706,11 @@
+@@ -1022,6 +1023,11 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
      if (copy_event != nullptr) {
          CUDA_CHECK(cudaEventDestroy(copy_event));
      }
@@ -183,19 +173,10 @@ index b750e50..8a05910 100644
      for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
          for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
              if (streams[i][j] != nullptr) {
-@@ -1921,7 +1927,6 @@
+@@ -2055,6 +2061,368 @@ ggml_backend_buffer_type_t ggml_backend_cuda_host_buffer_type() {
+ //    return buffer->buft->iface.get_name == ggml_backend_cuda_host_buffer_type_name;
+ //}
  
- static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-     GGML_TENSOR_BINARY_OP_LOCALS
--
-     const int32_t hint = ggml_get_op_params_i32(dst, 1);
-     if (hint == GGML_HINT_SRC0_IS_HADAMARD && ggml_cuda_op_fwht(ctx, src1, dst)) {
-         return;
-@@ -2189,6 +2194,369 @@
-         nb1, nb2, nb3, stream);
- }
- 
-+
 +// R12.4 external paged KV CUDA attention/store. K/V payloads live in caller
 +// owned device allocations referenced by block_k_ptrs/block_v_ptrs; only the
 +// small page/sequence metadata is uploaded per op.
@@ -561,26 +542,30 @@ index b750e50..8a05910 100644
  static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst) {
      switch (dst->op) {
          case GGML_OP_ARGMAX:
-@@ -2492,6 +2860,15 @@
-         case GGML_OP_FLASH_ATTN_EXT:
-             ggml_cuda_flash_attn_ext(ctx, dst);
+@@ -2406,11 +2774,18 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+         case GGML_OP_TOP_K_MASK:
+             ggml_cuda_op_top_k_mask(ctx, dst);
              break;
+-        case GGML_OP_CUSTOM:
 +        case GGML_OP_CUSTOM: {
 +            struct ggml_custom_op_params params;
 +            memcpy(&params, dst->op_params, sizeof(params));
-+            if (params.cuda_fun == nullptr) {
-+                return false;
++            if (params.cuda_fun != nullptr) {
++                params.cuda_fun(dst, &ctx, 0, 1, params.userdata);
++                break;
 +            }
-+            params.cuda_fun(dst, &ctx, 0, 1, params.userdata);
-+            return true;
-+        }
-         case GGML_OP_CROSS_ENTROPY_LOSS:
-             ggml_cuda_cross_entropy_loss(ctx, dst);
-             break;
-@@ -2704,6 +3081,18 @@
- #endif
+             if (!ggml_cuda_op_internal(ctx, dst)) {
+                 return false;
              }
+             break;
++        }
+         default:
+             return false;
+     }
+@@ -2576,6 +2951,19 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
+             continue;
          }
+ 
 +        if (node->op == GGML_OP_CUSTOM) {
 +            struct ggml_custom_op_params params;
 +            memcpy(&params, node->op_params, sizeof(params));
@@ -588,27 +573,30 @@ index b750e50..8a05910 100644
 +                // R12.4 paged KV custom ops upload metadata and launch dynamic
 +                // page-table kernels; capture would freeze metadata/pointers.
 +                use_cuda_graph = false;
-+#ifndef NDEBUG
-+                GGML_LOG_DEBUG("%s: disabling CUDA graphs due to paged KV custom op\n", __func__);
-+#endif
++                if (ggml_cuda_graph_debug_enabled()) {
++                    GGML_LOG_DEBUG("%s: disabling CUDA graphs due to paged KV custom op\n", __func__);
++                }
 +            }
 +        }
- 
-         if (!use_cuda_graph) {
-             break;
-@@ -5702,6 +6091,11 @@
-                 op->type == GGML_TYPE_F32;
-         case GGML_OP_FLASH_ATTN_EXT:
-             return ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
++
+         // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
+         if (node->op == GGML_OP_MUL_MAT_ID) {
+             const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+@@ -4193,8 +4581,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
+         case GGML_OP_TOP_K_MASK:
+             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
+-        case GGML_OP_CUSTOM:
+-            return ggml_cuda_internal_op_supported(op);
 +        case GGML_OP_CUSTOM: {
 +            struct ggml_custom_op_params params;
 +            memcpy(&params, op->op_params, sizeof(params));
-+            return params.cuda_fun != nullptr;
++            return params.cuda_fun != nullptr || ggml_cuda_internal_op_supported(op);
 +        }
-         case GGML_OP_CROSS_ENTROPY_LOSS:
-         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
-         case GGML_OP_OPT_STEP_ADAMW:
-@@ -5875,6 +6269,43 @@
+         case GGML_OP_SLEEP:
+ #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+             return false;
+@@ -4371,6 +4762,43 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -652,7 +640,7 @@ index b750e50..8a05910 100644
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
-@@ -5901,6 +6332,18 @@
+@@ -4402,6 +4830,18 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_buffer_get_expert_ptr") == 0) {
          return (void *)ggml_backend_cuda_buffer_get_expert_ptr;
      }
@@ -672,10 +660,10 @@ index b750e50..8a05910 100644
          return (void *)ggml_backend_cuda_get_features;
      }
 diff --git a/ggml/src/ggml-impl.h b/ggml/src/ggml-impl.h
-index ae26e0c..5e0ad00 100644
+index 9a04f64b1..8e762e040 100644
 --- a/ggml/src/ggml-impl.h
 +++ b/ggml/src/ggml-impl.h
-@@ -201,9 +201,10 @@
+@@ -234,9 +234,10 @@ struct ggml_map_custom3_op_params {
  };
  
  struct ggml_custom_op_params {
@@ -688,12 +676,12 @@ index ae26e0c..5e0ad00 100644
 +    ggml_custom_cuda_op_t cuda_fun;
  };
  
- // bitset
+ // the id of an internal op (see ggml_custom_4d), NULL for any other node
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index f5a9e5f..6fc9a73 100644
+index e1af851ea..af33392d2 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -6199,7 +6199,42 @@
+@@ -6382,7 +6382,43 @@ struct ggml_tensor * ggml_custom_4d(
      struct ggml_custom_op_params params = {
          /*.fun      =*/ fun,
          /*.n_tasks  =*/ n_tasks,
@@ -726,6 +714,7 @@ index f5a9e5f..6fc9a73 100644
 +        void                * userdata) {
 +
 +    GGML_ASSERT(n_args < GGML_MAX_SRC);
++    GGML_ASSERT(fun != NULL || cuda_fun != NULL);
 +
 +    struct ggml_tensor * result = ggml_new_tensor_4d(ctx, type, ne0, ne1, ne2, ne3);
 +
@@ -737,7 +726,7 @@ index f5a9e5f..6fc9a73 100644
      };
      ggml_set_op_params(result, &params, sizeof(params));
  
-@@ -6227,7 +6262,8 @@
+@@ -6411,7 +6447,8 @@ struct ggml_tensor * ggml_custom_inplace(
      struct ggml_custom_op_params params = {
          /*.fun      =*/ fun,
          /*.n_tasks  =*/ n_tasks,
@@ -748,10 +737,10 @@ index f5a9e5f..6fc9a73 100644
      ggml_set_op_params(result, &params, sizeof(params));
  
 diff --git a/include/llama.h b/include/llama.h
-index 20c447d..0ee85ce 100644
+index ae10ea83e..57b65ff4d 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -2377,6 +2377,10 @@
+@@ -2517,6 +2517,10 @@ extern "C" {
      // separate. The pointer addresses must remain valid and unmodified while
      // registered; the native context never copies the block into its internal
      // contiguous cache.
@@ -762,7 +751,7 @@ index 20c447d..0ee85ce 100644
      struct llama_paged_kv_block {
          uint64_t id;
          uint64_t generation;
-@@ -2405,7 +2409,7 @@
+@@ -2545,7 +2549,7 @@ extern "C" {
          uint64_t total_block_reads;
          uint64_t total_token_writes;
          uint64_t last_table_generation;
@@ -772,10 +761,10 @@ index 20c447d..0ee85ce 100644
  
      struct llama_paged_kv_sequence_info {
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index e334c34..c4c50f8 100644
+index 65e176d0f..3a1b795e8 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -480,6 +480,9 @@
+@@ -763,6 +763,9 @@ void llm_graph_input_attn_kv::set_input(const llama_ubatch * ubatch) {
              pos_data[i] = ubatch->pos[i];
              seq_data[i] = ubatch->seq_id[i][0];
          }
@@ -784,8 +773,8 @@ index e334c34..c4c50f8 100644
 +        }
          return;
      }
-     mctx->set_input_k_idxs(self_k_idxs, ubatch);
-@@ -2857,6 +2860,21 @@
+     // the idxs are left unallocated when the KV cache is bypassed during training
+@@ -3558,6 +3561,21 @@ static void llama_paged_kv_attn_custom(ggml_tensor * dst, int ith, int nth, void
              ith, nth, ud->scale, ud->max_bias, ud->logit_softcap, ud->causal);
  }
  
@@ -807,7 +796,7 @@ index e334c34..c4c50f8 100644
  static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
             ggml_context * ctx0,
       const llama_ubatch & ubatch,
-@@ -2946,11 +2964,19 @@
+@@ -3668,11 +3686,19 @@ ggml_tensor * llm_graph_context::build_attn(
          auto & store_ud = inp->paged_store_ud[il];
          store_ud.kv = kv;
          store_ud.il = il;
@@ -831,7 +820,7 @@ index e334c34..c4c50f8 100644
          ggml_build_forward_expand(gf, store_out);
  
          ggml_tensor * attn_args[] = { q_cur, store_out, inp->self_paged_positions, inp->self_paged_seq_ids };
-@@ -2961,11 +2987,17 @@
+@@ -3683,11 +3709,17 @@ ggml_tensor * llm_graph_context::build_attn(
          attn_ud.max_bias = hparams.f_max_alibi_bias;
          attn_ud.logit_softcap = hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f;
          attn_ud.causal = cparams.causal_attn;
@@ -854,7 +843,7 @@ index e334c34..c4c50f8 100644
          cb(cur, "kqv_out", il);
      } else {
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index fcae38c..7997dc8 100644
+index 112905140..c4dfc73fa 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -4,6 +4,7 @@
@@ -865,7 +854,7 @@ index fcae38c..7997dc8 100644
  
  #include <algorithm>
  #include <cassert>
-@@ -263,16 +264,48 @@
+@@ -263,16 +264,48 @@ llama_kv_cache::llama_kv_cache(
          if (hparams.swa_type != LLAMA_SWA_TYPE_NONE || hparams.is_mla() || hparams.n_pos_per_embd() != 1 || hparams.ple_n_heads != 0) {
              throw std::runtime_error("paged KV execution requires a standard single-attention cache without SWA/MLA/PLE/multi-position extensions");
          }
@@ -916,7 +905,7 @@ index fcae38c..7997dc8 100644
              }
          }
          if (hparams.n_layer() != layers.size()) {
-@@ -2943,8 +2976,21 @@
+@@ -3418,8 +3451,21 @@ int32_t llama_kv_cache::paged_kv_register_blocks(const llama_paged_kv_block * bl
              if (src.k_bytes != paged_block_bytes_k || src.v_bytes != paged_block_bytes_v) {
                  return LLAMA_PAGED_KV_INVALID_ARGUMENT;
              }
@@ -940,7 +929,7 @@ index fcae38c..7997dc8 100644
              }
              if (paged_blocks.find(src.id) != paged_blocks.end() || seen.find(src.id) != seen.end()) {
                  return LLAMA_PAGED_KV_INVALID_ARGUMENT;
-@@ -3101,6 +3147,7 @@
+@@ -3576,6 +3622,7 @@ int32_t llama_kv_cache::paged_kv_get_state(llama_paged_kv_state * out) const {
      out->total_block_reads = paged_total_block_reads.load(std::memory_order_relaxed);
      out->total_token_writes = paged_total_token_writes.load(std::memory_order_relaxed);
      out->last_table_generation = paged_last_table_generation;
@@ -948,7 +937,7 @@ index fcae38c..7997dc8 100644
      return LLAMA_PAGED_KV_OK;
  }
  
-@@ -3173,7 +3220,9 @@
+@@ -3648,7 +3695,9 @@ int32_t llama_kv_cache::streaming_kv_block_info(uint32_t index,
      out->kind = llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_PAGED_KV;
      out->bound = refs > 0 ? 1u : 0u;
      out->immutable = block.immutable ? 1u : 0u;
@@ -959,7 +948,7 @@ index fcae38c..7997dc8 100644
      out->expert = -1;
      out->layer = -1;
      out->ref_count = refs;
-@@ -3611,6 +3660,210 @@
+@@ -4086,6 +4135,210 @@ void llama_kv_cache::paged_kv_attn_layer(
      }
  }
  
@@ -1171,7 +1160,7 @@ index fcae38c..7997dc8 100644
      return kv != nullptr && kv->is_paged();
  }
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index dd4f46e..be69e36 100644
+index dc368a74e..b675ea7f6 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -4,6 +4,7 @@
@@ -1182,7 +1171,7 @@ index dd4f46e..be69e36 100644
  
  #include <unordered_map>
  #include <vector>
-@@ -161,6 +162,7 @@
+@@ -163,6 +164,7 @@ public:
      int32_t streaming_kv_block_info(uint32_t index, llama_stream_resource_info * out) const override;
  
      bool is_paged() const;
@@ -1190,7 +1179,7 @@ index dd4f46e..be69e36 100644
  
      // native paged attention kernel entry points (called by the graph custom ops)
      void paged_kv_store_layer(int32_t il,
-@@ -176,6 +178,13 @@
+@@ -178,6 +180,13 @@ public:
              int ith, int nth,
              float scale, float max_bias, float logit_softcap, bool causal) const;
  
@@ -1204,7 +1193,7 @@ index dd4f46e..be69e36 100644
      // state write/load
  
      void state_write(llama_io_write_i & io, llama_seq_id seq_id = -1, llama_state_seq_flags flags = 0) const override;
-@@ -345,6 +354,7 @@
+@@ -386,6 +395,7 @@ private:
  
      // R11.7 external paged KV execution state
      bool paged = false;
@@ -1212,7 +1201,7 @@ index dd4f46e..be69e36 100644
      bool paged_configured = false;
      uint32_t paged_block_tokens = 0;
      uint32_t paged_n_layer = 0;
-@@ -381,6 +391,24 @@
+@@ -422,6 +432,24 @@ private:
      mutable std::atomic<uint64_t> paged_total_block_reads{0};
      mutable std::atomic<uint64_t> paged_total_token_writes{0};
  
