@@ -1,0 +1,6 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+cmake: cmake version 4.5.1
+gcc: gcc (GCC) 16.2.1 20261122
+nvcc: Cuda compilation tools, release 13.5, V13.5.37 Build cuda_13.5.r13.5/compiler.39125733_0 
+NVIDIA GeForce RTX 3050 Laptop GPU, 4096 MiB, 620.85.02

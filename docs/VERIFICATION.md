@@ -1019,12 +1019,16 @@ sh scripts/check-fixtures.sh
 
 Results:
 
-- Native manifest: **14 patches verified**, clean replay reproduces 29 changed
-  files; CPU and CUDA native builds succeeded.
+- Native manifest: **14 patches verified**, clean replay reproduces 30 changed
+  files (N2.3 folded paged multi-stream splitter fix into patch 0006; manifest
+  SHA-256 `65a4b14b...`); CPU and CUDA native builds succeeded.
 - Formatting/strict Clippy: exit 0; docs links 0 missing; fixtures 28
   structural + 5 model OK.
-- CPU workspace: **544 passed, 0 failed, 78 ignored** across 69 top-level
-  test-binary/doc-test summaries (includes new unit/contract tests).
+- CPU workspace: **547 passed, 0 failed, 78 ignored** across 69 top-level
+  test-binary/doc-test summaries (includes N2.3 helper unit tests and
+  `paged_kv_execution` **10/10** mixed multi-sequence coverage). RTX CUDA
+  multi-sequence paged-KV test also includes a mixed continuation batch
+  assertion.
 - RTX 3050 hardware suites: `forge-staging` **11/11**; `gpu_foundation_cuda`
   **7/7**; `cuda_async_real` **3/3**; `cuda_deferred_release_real` **2/2**;
   `cuda_dense_streaming_real` **2/2**; `cuda_expert_streaming_real` **5/5**;

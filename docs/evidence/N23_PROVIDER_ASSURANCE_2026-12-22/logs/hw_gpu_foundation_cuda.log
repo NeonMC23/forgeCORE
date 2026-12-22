@@ -1,0 +1,18 @@
+   Compiling libc v0.2.191
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+   Compiling forge-staging v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-staging)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.30s
+     Running tests/gpu_foundation_cuda.rs (/var/tmp/forge-n23/target-cuda/debug/deps/gpu_foundation_cuda-191d791666aa08da)
+
+running 7 tests
+test cuda_cancellation_oom_churn_and_shutdown_with_pending_work ... ok
+test cuda_discovery_initialization_and_capabilities ... ok
+test cuda_external_registration_device_views_and_release_rules ... ok
+test cuda_leases_bindings_busy_and_deferred_drop ... ok
+test cuda_pinned_async_device_transfers_and_pageable_sync ... ok
+test cuda_same_stream_reuse_unordered_conflict_and_fence_handoff ... ok
+test cuda_streams_events_fences_and_cross_stream_ordering ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.23s
+

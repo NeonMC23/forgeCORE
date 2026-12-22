@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.04s
+     Running tests/cuda_async_real.rs (/var/tmp/forge-n23/target-cuda/debug/deps/cuda_async_real-12d780a977ebb8d0)
+
+running 3 tests
+test native_cuda_dense_async_event_ordering_and_lifecycle ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_expert_and_paged_kv_async_variants ... ok
+test native_cuda_model_context_completion_fence ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+

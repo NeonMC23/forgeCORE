@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-22 (N2.2 native baseline migration implementation candidate: upstream tag `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, adapted 14-patch / 30-file native series, raw `forge-sys` ABI mirror/probe updates, public `forge-core` API/contracts unchanged; historical 2026-12-19 engineering-stabilization state and earlier dated sections are preserved below; RAMforge pin `55166f98327187c45be245c7b734e90555ab2192` unchanged)<br>
+**As of:** 2026-12-22 (N2.3 post-migration provider assurance candidate on published N2.2 public `main` `38ee3ed907a5759ebffd2df887df0c39eaf4b315`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 14-patch / 30-file series with folded paged multi-stream splitter fix and `deepseek41`/`hy_v4_flash` Rust bound fixes, manifest `65a4b14b...`, public `forge-core` API/contracts unchanged; RAMforge pin `55166f98327187c45be245c7b734e90555ab2192` unchanged; historical 2026-12-19 engineering-stabilization and N2.2 sections preserved below)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -31,7 +31,42 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
-## N2.2 native baseline advancement (2026-12-22; implementation candidate)
+## N2.3 post-migration provider assurance (2026-12-22; candidate on published N2.2 baseline)
+
+- **Baseline preserved:** published N2.2 public `main`
+  `38ee3ed907a5759ebffd2df887df0c39eaf4b315` (implementation
+  `8e2667b0ac850a5c2d674b44b8b4dd91690ffe19`); upstream pin remains
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (tag `b13531`).
+- **Audit and fixes:** deep source audit classified confirmed defect / coverage
+  gap / design / unsupported / untested / inconclusive findings (register
+  `FC-N23-01..11`). Fixed FC-N23-01 (native paged multi-stream batch used
+  `split_simple`, reaching a native assertion/SIGABRT; folded one-line fix into
+  patch 0006 so multi-stream paged contexts use target `split_equal`), FC-N23-02
+  (Rust DSV4 detection now covers target `deepseek41`), FC-N23-03 (Rust caches
+  target `hy_v4_flash` effective unified mode) and FC-N23-04 (mixed-sequence
+  paged batch CPU/CUDA regressions). Unsupported configurations continue to
+  reject explicitly; `seq_rm` table lifecycle remains explicit design;
+  cleanup/multi-GPU/inconclusive items are recorded for follow-up.
+- **Manifest and validation:** manifest **14 patches / 30 changed files**,
+  SHA-256 `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`;
+  patch 0006 SHA-256
+  `fc2ac23299f223ad20b2daa8056584b054c07d17c3f2d2b144876bd670e09df`;
+  `src/llama-kv-cache.cpp` SHA-256
+  `19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc`.
+  Clean apply/replay/`verify-native-pin.sh`, clean CPU build, workspace CPU
+  **547 passed / 0 failed / 78 ignored** (69 test-result summaries; new helper
+  unit tests and `paged_kv_execution` 10/10), clean CUDA 13.5 build and RTX
+  3050 hardware suites **44/44** (including mixed multi-sequence paged-KV
+  assertion; Qwen2.5 model-env test skipped), strict fmt/Clippy/rustdoc pass.
+  Evidence:
+  [`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md).
+- **Boundaries:** no public `forge-core` Rust API/C ABI/contract-version/
+  crate-version change; no RAMforge/Studio edits or pin change; no
+  NemoChonk/real-model artifact access/load/inference or manual validation; no
+  tokenizer integration, async pipeline/overlap or N3. Manual validation
+  **NOT TESTED**.
+
+## N2.2 native baseline advancement (2026-12-22; published baseline, preserved)
 
 - **Pinned baseline:** upstream llama.cpp/ggml target
   `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (exact tag `b13531`), migrated

@@ -5,6 +5,63 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — N2.3-POST-MIGRATION-PROVIDER-ASSURANCE (2026-12-22)
+
+### Fixed
+
+- **Paged multi-sequence mixed batches (P0):** folded a one-line fix into
+  native patch `0006-paged-kv-native-execution.patch`: `llama_kv_cache::init_batch`
+  now selects `split_simple` only for `n_stream == 1`, so multi-stream paged
+  contexts use target `split_equal` grouping instead of hitting the native
+  per-stream assertion/SIGABRT. Regressions:
+  `multi_sequence_mixed_batch_matches_contiguous` (split and unified, three
+  unequal-length sequences, interleaved prefill and mixed continuation) and
+  the mixed-batch continuation assertion inside
+  `native_cuda_model_paged_kv_multisequence_cow_and_errors` (RTX 3050).
+- **Target `deepseek41` DSV4 detection (P1):** internal
+  `uses_dsv4_memory_class` now recognizes both `deepseek4` and target
+  `deepseek41`, whose model class inherits the DSV4 `create_memory`/strict
+  `n_seq_max` asserts. Unit regression
+  `dsv4_memory_class_covers_target_deepseek_variants`; no `deepseek41` fixture
+  was available, so runtime behavior remains untested.
+- **Target `hy_v4_flash` effective unified mode (P1):** internal
+  `resolved_kv_unified` caches the effective unified mode native forces for
+  `hy_v4_flash` when requested split with `n_seq_max > 1`, aligning Rust
+  sequence bounds with native state. Unit regression
+  `resolved_kv_unified_tracks_native_hy4_forcing`; runtime behavior remains
+  untested without a fixture.
+- **Patch-series/manifest reproducibility:** regenerated the folded ordered
+  patches and manifest: **14 patches / 30 changed files**, manifest SHA-256
+  `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`;
+  patch 0006 SHA-256
+  `fc2ac23299f223ad20b2daa8056584b054c07d17c3f2d2b144876bd670e09df`;
+  resulting `src/llama-kv-cache.cpp` SHA-256
+  `19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc`.
+
+### Validation
+
+- Manifest `hash-check`/clean apply/`verify-applied`/`verify-series` and
+  `verify-native-pin.sh` pass; clean CPU build and incremental CUDA 13.5 build
+  pass; workspace CPU **547 passed / 0 failed / 78 ignored** across 69
+  test-result summaries (`paged_kv_execution` **10/10**); RTX 3050 hardware
+  suites **44/44 passed** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native
+  26/26 including the mixed multi-sequence paged-KV assertion; Qwen2.5
+  model-env test skipped); strict fmt/Clippy/rustdoc pass. **No public
+  `forge-core` Rust API, C ABI, contract version or crate version changed.**
+
+### Documentation and boundaries
+
+- Added `docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/` (risk assessment,
+  prioritized findings register, fixes/regressions, validation/Git state, final
+  report, logs/results) and updated `README.md`, `docs/PROJECT_STATE.md`,
+  `docs/NATIVE_BACKEND_MAINTENANCE.md`, `docs/NATIVE.md`,
+  `docs/VERIFICATION.md`, `docs/PAGED_KV.md`, `docs/API_COMPATIBILITY.md`,
+  `docs/README.md` and this changelog.
+- Boundaries: no RAMforge/Studio edits; RAMforge pin
+  `55166f98327187c45be245c7b734e90555ab2192` unchanged; no NemoChonk/real-model
+  artifact access/load or inference; no tokenizer integration, async
+  pipeline/API, N3 work or manual validation. **Manual validation: NOT TESTED.**
+
 ## Unreleased — N2.2-NATIVE-BASELINE-ADVANCEMENT-IMPLEMENTATION (2026-12-22)
 
 ### Changed

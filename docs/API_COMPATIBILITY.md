@@ -26,6 +26,14 @@ changed; target's serialized KV `n_rot_k`/`n_rot_v` fields are handled
 internally by the paged-KV bridge. See
 [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
 
+**N2.3 provider-assurance note (2026-12-22):** the `N2.3-POST-MIGRATION-PROVIDER-ASSURANCE`
+campaign changes only internal native patch 0006 batching, internal
+architecture/effective-unified detection helpers and tests (manifest
+`14/30`, SHA-256 `65a4b14b...`). No public `forge-core` Rust API, C ABI
+symbol, contract-version constant, structure layout or crate version changed.
+See
+[`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md).
+
 ## 1. Crate roles and versions
 
 | Crate | Role | Stability surface |

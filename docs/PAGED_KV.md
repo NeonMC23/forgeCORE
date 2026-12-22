@@ -1,15 +1,21 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
 and R11.9 extends validated architecture eligibility to standard-attention
 Qwen2MoE ([`R11_9_CPU_COMPLETION.md`](R11_9_CPU_COMPLETION.md)).
-Native pin remains `v0.5.0` @ `7fe450e19305b828c199d602c23a8337aaa1f03b`; native
-changes are isolated in the tracked patch series and manifest
+Native pin is upstream tag `b13531`
+`517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated by published N2.2);
+native changes are isolated in the tracked patch series and manifest
 ([`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md),
 [`patches/native-manifest.json`](../patches/native-manifest.json)).
+N2.3 folded a multi-stream paged batching fix into patch 0006
+(`split_simple` only for `n_stream == 1`, otherwise target `split_equal`), so
+mixed multi-sequence paged batches match contiguous execution instead of
+reaching the native per-stream assertion; see
+[`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md).
 
 ## 1. Executive verdict
 
@@ -249,7 +255,9 @@ committed `tiny-llama.gguf` fixture):
 - failure recovery (missing table, capacity overflow, rebind) and block
   lifecycle (busy/in-flight, refs, unregister, double release, missing block);
 - direct external-block writes and native read/write counters, block-table
-  reorder changing attention output (proves table consumption), and unsupported
+  reorder changing attention output (proves table consumption), mixed
+  multi-sequence unequal-length batches in split and unified modes with mixed
+  continuation (parity per token and lifecycle), and unsupported
   architecture/KV-type explicit rejection.
 
 R11.6 regression (`crates/forge-core/tests/paged_kv.rs`, 8 tests) and unit

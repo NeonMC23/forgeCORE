@@ -1,0 +1,31 @@
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling cc v1.11.3
+   Compiling forge-staging v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-staging)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.97s
+     Running unittests src/lib.rs (/var/tmp/forge-n23/target-cuda/debug/deps/forge_staging-16e6c809f14d55cd)
+
+running 11 tests
+test batch_submission_starts_and_completes_with_external_pointers ... ok
+test benchmarks::transfer_benchmark_matrix ... engine: "NVIDIA GeForce RTX 3050 Laptop GPU"
+smollm_layer pinned bytes=2596608 H2D_med_ns=878880 H2D_p25_ns=871936 H2D_p75_ns=902176 D2H_med_ns=794784 D2H_p95_ns=805184 submit_med_ns=3304 H2D_GBps=2.95 D2H_GBps=3.27
+smollm_layer pageable bytes=2596608 H2D_med_ns=974272 H2D_p25_ns=974175 H2D_p75_ns=981728 D2H_med_ns=783007 D2H_p95_ns=784608 submit_med_ns=493853 H2D_GBps=2.67 D2H_GBps=3.32
+medium pinned bytes=16777216 H2D_med_ns=5634047 H2D_p25_ns=5609151 H2D_p75_ns=5701695 D2H_med_ns=5043104 D2H_p95_ns=5051968 submit_med_ns=4372 H2D_GBps=2.98 D2H_GBps=3.33
+medium pageable bytes=16777216 H2D_med_ns=5773312 H2D_p25_ns=5766464 H2D_p75_ns=5779104 D2H_med_ns=5025023 D2H_p95_ns=5057216 submit_med_ns=5196043 H2D_GBps=2.91 D2H_GBps=3.34
+large pinned bytes=67108864 H2D_med_ns=5672927 H2D_p25_ns=5643807 H2D_p75_ns=5696447 D2H_med_ns=5182816 D2H_p95_ns=5216735 submit_med_ns=3598 H2D_GBps=11.83 D2H_GBps=12.95
+large pageable bytes=67108864 H2D_med_ns=8577695 H2D_p25_ns=8430399 H2D_p75_ns=8605312 D2H_med_ns=5183008 D2H_p95_ns=5214528 submit_med_ns=8502477 H2D_GBps=7.82 D2H_GBps=12.95
+qwen_layer pinned bytes=191889408 H2D_med_ns=16170688 H2D_p25_ns=16170080 H2D_p75_ns=16179424 D2H_med_ns=14798527 D2H_p95_ns=14811103 submit_med_ns=31049 H2D_GBps=11.87 D2H_GBps=12.97
+snapshot_overhead_1000_ns=107174
+ok
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ok
+test tests::allocation_failure_and_duplicate_release_are_typed ... ok
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ok
+test tests::drop_while_in_flight_defers_release_until_wait ... ok
+test tests::invalid_arguments_are_typed ... ok
+test tests::multiple_engines_share_primary_context_retain_safely ... ok
+test tests::pageable_transfer_is_available_and_measured ... ok
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ok
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.58s
+

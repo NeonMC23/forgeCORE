@@ -1,0 +1,247 @@
+{
+  "campaign": "N2.3-POST-MIGRATION-PROVIDER-ASSURANCE",
+  "date": "2026-12-22",
+  "baseline_public_main": "38ee3ed907a5759ebffd2df887df0c39eaf4b315",
+  "upstream": {
+    "repository": "https://github.com/ggml-org/llama.cpp",
+    "tag": "b13531",
+    "commit": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+    "version": "b13531"
+  },
+  "manifest_sha256": "65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c",
+  "patch_count": 14,
+  "changed_file_count": 30,
+  "series": [
+    {
+      "order": 1,
+      "path": "patches/0001-ggml-backend-observability-and-expert-hooks.patch",
+      "sha256": "9a75bd381404f4d2e0dc856b1c0ebd2596fbed367e9e304551bfb4641fd3caec",
+      "files": [
+        "ggml/include/ggml-cpu.h",
+        "ggml/include/ggml.h",
+        "ggml/src/ggml-backend-meta.cpp",
+        "ggml/src/ggml-backend.cpp",
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cpu/repack.cpp",
+        "ggml/src/ggml.c"
+      ]
+    },
+    {
+      "order": 2,
+      "path": "patches/0002-llama-mmap-load-mode-and-page-control.patch",
+      "sha256": "f1ee8b5205757f21b3a61abe691ad4b71dbdfce18a9eea238ea029b561f66750",
+      "files": [
+        "src/llama-mmap.cpp",
+        "src/llama-mmap.h",
+        "src/llama-model-loader.cpp",
+        "src/llama-model.cpp",
+        "src/llama.cpp"
+      ]
+    },
+    {
+      "order": 3,
+      "path": "patches/0003-llama-model-residency-and-expert-contracts.patch",
+      "sha256": "e88f2ea00c938d502393c81b54d2745a64a89ef2e225673456ff59c64211af6e",
+      "files": [
+        "src/llama-model.cpp",
+        "src/llama-model.h"
+      ]
+    },
+    {
+      "order": 4,
+      "path": "patches/0004-llama-context-runtime-staging-and-expert.patch",
+      "sha256": "d1390d0c0f52087d3d6d0c34a5b22ace545f339a3e0064aba8243f778614c510",
+      "files": [
+        "src/llama-context.cpp",
+        "src/llama-context.h"
+      ]
+    },
+    {
+      "order": 5,
+      "path": "patches/0005-llama-public-api-contracts.patch",
+      "sha256": "3c5512a4466bbc4ea07074ba6c92c5409faea64fe31eedda7f30d96d65138222",
+      "files": [
+        "include/llama.h"
+      ]
+    },
+    {
+      "order": 6,
+      "path": "patches/0006-paged-kv-native-execution.patch",
+      "sha256": "fc2ac232f99f223ad20b2daa8056584b054c07d17c3f2d2b144876bd670e09df",
+      "files": [
+        "include/llama.h",
+        "src/llama-context.cpp",
+        "src/llama-cparams.h",
+        "src/llama-graph.cpp",
+        "src/llama-graph.h",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h",
+        "src/llama-memory.h",
+        "src/llama-model.cpp"
+      ]
+    },
+    {
+      "order": 7,
+      "path": "patches/0007-streaming-execution-resources.patch",
+      "sha256": "347a32e780332d50d053ceceb9d3be645c400a4070874efff09e3cc16b259bf1",
+      "files": [
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "include/llama.h",
+        "src/llama-context.cpp",
+        "src/llama-context.h",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h",
+        "src/llama-memory.h",
+        "src/llama-model.cpp",
+        "src/llama-model.h"
+      ]
+    },
+    {
+      "order": 8,
+      "path": "patches/0008-paged-kv-qwen2moe.patch",
+      "sha256": "8b79053e0a7ec09c0f6580a917f34640bc9ac196cc29439bd659625c1308b718",
+      "files": [
+        "src/llama-kv-cache.cpp",
+        "src/llama-model.cpp"
+      ]
+    },
+    {
+      "order": 9,
+      "path": "patches/0009-cuda-non-owning-external-device-buffer.patch",
+      "sha256": "e6b1ee9abd61256d965415a5c632a7f821699586e5ca68b499cb5b62a059dab2",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/src/ggml-cuda/ggml-cuda.cu"
+      ]
+    },
+    {
+      "order": 10,
+      "path": "patches/0010-cuda-external-expert-streaming.patch",
+      "sha256": "17e599774b1460d80161f612ad6a431667676060d5318f108a04dd29e28887d0",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/src/ggml-cuda/fusion.cu",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "ggml/src/ggml-cuda/mm.cu",
+        "ggml/src/ggml-cuda/mm.cuh",
+        "include/llama.h",
+        "src/llama-model.cpp"
+      ]
+    },
+    {
+      "order": 11,
+      "path": "patches/0011-cuda-native-paged-kv-attention.patch",
+      "sha256": "49b6b091ae19b386c0b987abf0ad3590310c4e68879f359fb1f257a654ea3bca",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/include/ggml.h",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cuda/common-context.cuh",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "ggml/src/ggml-impl.h",
+        "ggml/src/ggml.c",
+        "include/llama.h",
+        "src/llama-graph.cpp",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h"
+      ]
+    },
+    {
+      "order": 12,
+      "path": "patches/0012-cuda-async-event-interop.patch",
+      "sha256": "cb685afbea5b08cb5198ae100117fd51d1b3e51baa001a841a692e039ea93254",
+      "files": [
+        "ggml/include/ggml-cuda.h",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "include/llama.h",
+        "src/llama-context.cpp"
+      ]
+    },
+    {
+      "order": 13,
+      "path": "patches/0013-expert-fallback-coverage-counters.patch",
+      "sha256": "d4691b6cb77e6d5f47629c415549a5fa3bad2884145d1fd8c4e377f676c3d46b",
+      "files": [
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/repack.cpp",
+        "ggml/src/ggml-cuda/fusion.cu",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "ggml/src/ggml-cuda/mm.cu",
+        "include/llama.h",
+        "src/llama-context.cpp",
+        "src/llama-model.cpp",
+        "src/llama-model.h"
+      ]
+    },
+    {
+      "order": 14,
+      "path": "patches/0014-paged-kv-metadata-stream-ordering.patch",
+      "sha256": "7e4f4480c9465281f1cf645373ca163df771eb4d7dc0af2c5a935dd24f8ef86f",
+      "files": [
+        "ggml/src/ggml-cuda/ggml-cuda.cu"
+      ]
+    }
+  ],
+  "changed_files": [
+    "ggml/include/ggml-cpu.h",
+    "ggml/include/ggml-cuda.h",
+    "ggml/include/ggml.h",
+    "ggml/src/ggml-backend-meta.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "ggml/src/ggml-cpu/ggml-cpu.c",
+    "ggml/src/ggml-cpu/ggml-cpu.cpp",
+    "ggml/src/ggml-cpu/repack.cpp",
+    "ggml/src/ggml-cuda/common-context.cuh",
+    "ggml/src/ggml-cuda/fusion.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mm.cu",
+    "ggml/src/ggml-cuda/mm.cuh",
+    "ggml/src/ggml-impl.h",
+    "ggml/src/ggml.c",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-cparams.h",
+    "src/llama-graph.cpp",
+    "src/llama-graph.h",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-memory.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model-loader.cpp",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama.cpp"
+  ],
+  "folded_n2_3_patch_changes": {
+    "patch_0006": "content one-line llama_kv_cache::init_batch splitter change",
+    "patch_0007": "blob index line for src/llama-kv-cache.cpp only",
+    "patch_0008": "blob index line for src/llama-kv-cache.cpp only",
+    "patch_0011": "blob index line for src/llama-kv-cache.cpp only",
+    "byte_identical_patches": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      9,
+      10,
+      12,
+      13,
+      14
+    ]
+  },
+  "scratch_ordered_branch": {
+    "branch": "n23-ordered",
+    "final_commit": "67c381813",
+    "amended_patch_0006_commit": "62e2dae60"
+  },
+  "new_rust_regressions": [
+    "context::tests::dsv4_memory_class_covers_target_deepseek_variants",
+    "context::tests::resolved_kv_unified_tracks_native_hy4_forcing",
+    "paged_kv_execution::multi_sequence_mixed_batch_matches_contiguous",
+    "cuda_paged_kv_real::native_cuda_model_paged_kv_multisequence_cow_and_errors (mixed continuation assertions)"
+  ]
+}

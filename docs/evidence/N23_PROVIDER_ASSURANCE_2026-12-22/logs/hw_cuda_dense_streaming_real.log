@@ -1,0 +1,12 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.92s
+     Running tests/cuda_dense_streaming_real.rs (/var/tmp/forge-n23/target-cuda/debug/deps/cuda_dense_streaming_real-44666987721aa904)
+
+running 2 tests
+test native_cuda_external_dense_direct_consumption_and_parity ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_external_dense_validation_id_reuse_and_shutdown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+

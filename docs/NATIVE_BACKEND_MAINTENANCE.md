@@ -1,9 +1,12 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (2026-12-22 N2.2 migration: pinned upstream
-`b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **14 patches / 30 changed
-files**; previous baseline `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`
-+ 14 patches / 29 files preserved as historical evidence). Covers the pinned
+Status: **current reference** (2026-12-22 N2.2 migration, N2.3 provider
+assurance update: pinned upstream `b13531`
+`517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **14 patches / 30 changed files**;
+manifest SHA-256
+`65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; previous
+baseline `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` + 14 patches / 29
+files preserved as historical evidence). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -60,7 +63,7 @@ with ordered subsystem patches:
 | 3 | `0003-llama-model-residency-and-expert-contracts.patch` | Model lifetime/residency contracts, tensor-mapping metadata, memory breakdown, MoE expert-slice binding |
 | 4 | `0004-llama-context-runtime-staging-and-expert.patch` | Context lifetime gate, node observation, expert demand/release boundary, CUDA staging/pooling contracts, C wrappers |
 | 5 | `0005-llama-public-api-contracts.patch` | Public C ABI declarations/structs for the above contracts |
-| 6 | `0006-paged-kv-native-execution.patch` | R11.7 opt-in external paged-KV registry, per-sequence block tables, direct paged K/V store + attention custom ops, metadata-only KV cache, C ABI |
+| 6 | `0006-paged-kv-native-execution.patch` | R11.7 opt-in external paged-KV registry, per-sequence block tables, direct paged K/V store + attention custom ops, metadata-only KV cache, C ABI; N2.3 multi-stream paged batch grouping fix |
 | 7 | `0007-streaming-execution-resources.patch` | R11.8 model-scoped external expert/dense resource registry, direct CPU `MUL_MAT`/`MUL_MAT_ID` pointer consumption, callback-scoped expert gate, dense layout validation, unified streaming C ABI and per-block paged-KV read/write counters |
 | 8 | `0008-paged-kv-qwen2moe.patch` | R11.9 extend validated CPU external paged-KV architecture eligibility to standard-attention `qwen2moe` (keeps MLA/SWA/PLE/multi-position/format/homogeneity rejections) |
 | 9 | `0009-cuda-non-owning-external-device-buffer.patch` | R12.2 non-owning CUDA device buffer wrapper `ggml_backend_cuda_buffer_from_device_ptr`, `owns_device_ptr` flag in the CUDA buffer context and registry proc exposure for external dense-device consumption |
@@ -81,6 +84,16 @@ architectures at context construction so target model-class `create_memory`
 overrides cannot bypass paged-KV rejection. See
 [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md)
 for the complete reconciliation matrix and validation record.
+
+**N2.3 assurance fold (2026-12-22):** the N2.3 provider-assurance campaign
+folded a one-line fix into patch 0006 (`llama_kv_cache::init_batch` selects
+`split_simple` only for `n_stream == 1`, so multi-stream paged contexts use
+target `split_equal` grouping and no longer hit the native per-stream
+assertion on mixed batches). Patches 0007/0008/0011 changed only their
+`src/llama-kv-cache.cpp` blob index line; all other patches remain
+byte-identical to N2.2. The manifest remains 14 patches / 30 changed files
+with updated hashes and replay verification; see
+[`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md).
 
 `scripts/native_patches.py` commands:
 

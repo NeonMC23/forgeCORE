@@ -1,0 +1,72 @@
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-sys)
+   Compiling libc v0.2.191
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+   Compiling cc v1.11.3
+   Compiling forge-staging v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-staging)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.29s
+     Running tests/tmp_probe.rs (/var/tmp/forge-n23/target-clean/debug/deps/tmp_probe-759ff2ba21566912)
+
+running 1 test
+/var/tmp/forge-n22/native/src/src/llama-kv-cache.cpp:1216: GGML_ASSERT(ubatch.seq_id [s*n_tokens][0] == seq_id) failed
+⚠️ warning: The current terminal doesn't support styling.  Styled output might not appear as expected.
+[New LWP 3105428 (id 2)]
+⚠️ warning: Missing auto-load script at offset 0 in section .debug_gdb_scripts
+of file /var/tmp/forge-n23/target-clean/debug/deps/tmp_probe-759ff2ba21566912.
+Use `info auto-load python-scripts [REGEXP]' to list them.
+
+This GDB supports auto-downloading debuginfo from the following URLs:
+  <https://debuginfod.archlinux.org>
+  <https://debuginfod.cachyos.org>
+Enable debuginfod for this session? (y or [n]) [answered N; input not from terminal]
+Debuginfod has been disabled.
+To make this setting permanent, add 'set debuginfod enabled off' to .gdbinit.
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/usr/lib/libthread_db.so.1".
+[Switching to thread 1 (Thread 0x7f2876b6c240 (LWP 3105427))]
+0x00007f2875b4a1ed in syscall () from /usr/lib/libc.so.6
+#0  0x00007f2875b4a1ed in syscall () from /usr/lib/libc.so.6
+#1  0x0000558166405696 in std::sys::pal::unix::futex::futex_wait () at library/std/src/sys/pal/unix/futex.rs:72
+⚠️ warning: 72	library/std/src/sys/pal/unix/futex.rs: No such file or directory
+#2  std::sys::sync::thread_parking::futex::Parker::park_timeout () at library/std/src/sys/sync/thread_parking/futex.rs:75
+⚠️ warning: 75	library/std/src/sys/sync/thread_parking/futex.rs: No such file or directory
+#3  std::thread::Thread::park_timeout () at library/std/src/thread/mod.rs:1455
+⚠️ warning: 1455	library/std/src/thread/mod.rs: No such file or directory
+#4  0x00005581662fad9d in std::sync::mpmc::context::Context::wait_until () at library/std/src/sync/mpmc/context.rs:133
+⚠️ warning: 133	library/std/src/sync/mpmc/context.rs: No such file or directory
+#5  std::sync::mpmc::list::{impl#3}::recv::{closure#1}<test::event::CompletedTest> () at library/std/src/sync/mpmc/list.rs:453
+⚠️ warning: 453	library/std/src/sync/mpmc/list.rs: No such file or directory
+#6  0x00005581662fa8ad in std::sync::mpmc::context::{impl#0}::with::{closure#0}<std::sync::mpmc::list::{impl#3}::recv::{closure_env#1}<test::event::CompletedTest>, ()> () at library/std/src/sync/mpmc/context.rs:49
+⚠️ warning: 49	library/std/src/sync/mpmc/context.rs: No such file or directory
+#7  std::sync::mpmc::context::{impl#0}::with::{closure#1}<std::sync::mpmc::list::{impl#3}::recv::{closure_env#1}<test::event::CompletedTest>, ()> () at library/std/src/sync/mpmc/context.rs:57
+57	in library/std/src/sync/mpmc/context.rs
+#8  std::thread::local::LocalKey::try_with<core::cell::Cell<core::option::Option<std::sync::mpmc::context::Context>>, std::sync::mpmc::context::{impl#0}::with::{closure_env#1}<std::sync::mpmc::list::{impl#3}::recv::{closure_env#1}<test::event::CompletedTest>, ()>, ()> () at library/std/src/thread/local.rs:315
+⚠️ warning: 315	library/std/src/thread/local.rs: No such file or directory
+#9  std::sync::mpmc::context::Context::with<std::sync::mpmc::list::{impl#3}::recv::{closure_env#1}<test::event::CompletedTest>, ()> () at library/std/src/sync/mpmc/context.rs:52
+⚠️ warning: 52	library/std/src/sync/mpmc/context.rs: No such file or directory
+#10 std::sync::mpmc::list::Channel::recv<test::event::CompletedTest> () at library/std/src/sync/mpmc/list.rs:442
+⚠️ warning: 442	library/std/src/sync/mpmc/list.rs: No such file or directory
+#11 0x0000558166312f76 in std::sync::mpmc::Receiver::recv_deadline<test::event::CompletedTest> () at library/std/src/sync/mpmc/mod.rs:1119
+⚠️ warning: 1119	library/std/src/sync/mpmc/mod.rs: No such file or directory
+#12 std::sync::mpmc::Receiver::recv_timeout<test::event::CompletedTest> () at library/std/src/sync/mpmc/mod.rs:1051
+1051	in library/std/src/sync/mpmc/mod.rs
+#13 std::sync::mpsc::Receiver::recv_timeout<test::event::CompletedTest> () at library/std/src/sync/mpsc.rs:905
+⚠️ warning: 905	library/std/src/sync/mpsc.rs: No such file or directory
+#14 test::run_tests<test::console::run_tests_console::{closure_env#2}> () at library/test/src/lib.rs:441
+⚠️ warning: 441	library/test/src/lib.rs: No such file or directory
+#15 test::console::run_tests_console () at library/test/src/console.rs:323
+⚠️ warning: 323	library/test/src/console.rs: No such file or directory
+#16 0x000055816632fe21 in test::test_main_with_exit_callback<test::test_main::{closure_env#0}> () at library/test/src/lib.rs:160
+⚠️ warning: 160	library/test/src/lib.rs: No such file or directory
+#17 test::test_main () at library/test/src/lib.rs:101
+101	in library/test/src/lib.rs
+#18 0x000055816633067b in test::test_main_static () at library/test/src/lib.rs:183
+183	in library/test/src/lib.rs
+#19 0x00005581662f76f3 in tmp_probe::main () at crates/forge-core/tests/tmp_probe.rs:1
+1	mod support;
+[Inferior 1 (process 3105427) detached]
+error: test failed, to rerun pass `-p forge-core --test tmp_probe`
+
+Caused by:
+  process didn't exit successfully: `/var/tmp/forge-n23/target-clean/debug/deps/tmp_probe-759ff2ba21566912 --nocapture` (signal: 6, SIGABRT: process abort signal)

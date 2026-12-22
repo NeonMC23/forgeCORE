@@ -51,17 +51,25 @@ checkout, verifies/skips an already-applied series, and rebuilds incrementally.
 See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
 series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-**Current series (2026-12-22, N2.2 migration):** **14 ordered patches / 30
-changed files** on pinned target tag **`b13531`**
-`517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated from `v0.5.0`
-`7fe450e19305b828c199d602c23a8337aaa1f03b`). All 14 patches were semantically
-re-authored for target split model classes/memory transactions/split CUDA
-sources; obsolete `iqp.cpp` hunks were retired with stock/tiled/repack
-replacement coverage, and target's added `n_rot_k`/`n_rot_v` serialized KV
-state fields are handled internally by the paged-KV bridge. Raw `forge-sys`
+**Current series (2026-12-22, N2.2 baseline + N2.3 assurance):** **14 ordered
+patches / 30 changed files**, manifest SHA-256
+`65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`, on pinned
+target tag **`b13531`** `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated
+from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`). All 14 patches were
+semantically re-authored for target split model classes/memory transactions/
+split CUDA sources; obsolete `iqp.cpp` hunks were retired with stock/tiled/
+repack replacement coverage, target's added `n_rot_k`/`n_rot_v` serialized KV
+state fields are handled internally by the paged-KV bridge, and N2.3 folds a
+paged multi-stream batch splitter fix into patch 0006 plus internal
+`deepseek41`/`hy_v4_flash` Rust bound detection fixes. Raw `forge-sys`
 mirrors/probes were updated for target `llama_context_params`/dev-caps drift;
-public `forge-core` API/contracts are unchanged. CUDA 13.5 clean target build also passes; RTX 3050 hardware suites pass **44/44** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native suites 26/26 incl. 5 applicable paged-KV tests; Qwen2.5 model-env test skipped). Workspace CPU tests with CUDA build also pass **544/0/78**; strict Clippy/fmt/rustdoc pass. See
-[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
+public `forge-core` API/contracts are unchanged. Clean CPU/CUDA builds pass;
+workspace CPU **547/0/78**; RTX 3050 hardware suites **44/44** (staging 11/11,
+gpu_foundation_cuda 7/7, CUDA native 26/26 incl. 5 applicable paged-KV tests
+with mixed multi-sequence assertion; Qwen2.5 model-env test skipped); strict
+Clippy/fmt/rustdoc pass. See
+[`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md)
+and [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
 Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13 patches
 or 29 files describe their milestone state.
 
