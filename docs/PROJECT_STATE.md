@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-19 (engineering stabilization complete on top of R15/R15.1 and callback-scoped CUDA expert demand/fallback; code contract baseline `55166f9`, 14-patch / 29-file native series; RAMforge pin `55166f9` unchanged)<br>
+**As of:** 2026-12-22 (N2.2 native baseline migration implementation candidate: upstream tag `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, adapted 14-patch / 30-file native series, raw `forge-sys` ABI mirror/probe updates, public `forge-core` API/contracts unchanged; historical 2026-12-19 engineering-stabilization state and earlier dated sections are preserved below; RAMforge pin `55166f98327187c45be245c7b734e90555ab2192` unchanged)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,39 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## N2.2 native baseline advancement (2026-12-22; implementation candidate)
+
+- **Pinned baseline:** upstream llama.cpp/ggml target
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (exact tag `b13531`), migrated
+  from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`. Pin/tag/SHA are
+  recorded in `patches/native-manifest.json`, `scripts/setup-native.sh`,
+  `scripts/setup-native-cuda.sh` and CI cache keys. No target advancement past
+  `b13531` occurred.
+- **Patch series:** all 14 patches semantically re-authored and verified in
+  manifest order against exact target (`hash-check`, clean apply, clean-byte
+  `verify-series`, applied-file hashes, `verify-native-pin.sh`): **14 patches
+  / 30 changed files**. Target split CUDA files (`common-context.cuh`,
+  `fusion.cu`, `mm.cu`, `mm.cuh`) replace removed `iqp.cpp` and old
+  `ops.cpp`/`common.cuh` hunks. Target model-class `create_memory` overrides
+  cannot bypass paged-KV architecture rejection (guarded at context
+  construction in adapted patch 0006). See
+  [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
+- **Raw ABI / public API:** `forge-sys` mirrors/probes/layout tests updated
+  for target drift (`llama_context_params` 168→184 bytes, `moe_cache_size` 112,
+  `moe_cache_cpu_share` 120, appended `paged_kv` 176; `ggml_backend_dev_caps`
+  5→6 bytes, `fast_async_host_input` 5). No public `forge-core` Rust API,
+  contract-version constant, additive C wrapper or crate version changed.
+  Internal paged-KV state parsing/building adapted to target's added
+  `n_rot_k`/`n_rot_v` serialized fields.
+- **Validation (this campaign):** clean exact-target CPU build and clean
+  adapted CPU build pass; workspace CPU tests **544 passed / 0 failed / 78
+  ignored** across 69 test binaries; `forge-sys` layout tests **13/13**
+  (including build-script symbol/ABI probe assertions). Clean CUDA 13.5 configure/build succeeds; RTX 3050 hardware validation **44/44 passed** (staging 11/11, gpu_foundation_cuda 7/7, gpu_backend_cuda_real 1/1, dense 2/2, expert streaming 5/5, expert demand 5/5, async 3/3, deferred release 2/2, paged-KV ownership 3/3, paged-KV 5/5 applicable with Qwen2.5 model-env test skipped). Workspace CPU tests using CUDA build **544/0/78**; strict Clippy/fmt/rustdoc pass (system Rust 1.100.1); MSRV 1.88 CPU suite pass.
+- **Boundaries:** no RAMforge/Studio edits, RAMforge pin
+  `55166f98327187c45be245c7b734e90555ab2192` unchanged, no NemoChonk artifact
+  access/load, no inference, no async pipeline/API, no manual validation.
+  Manual validation **NOT TESTED**.
 
 ## Documentation and capability status (updated 2026-12-19 after engineering stabilization)
 

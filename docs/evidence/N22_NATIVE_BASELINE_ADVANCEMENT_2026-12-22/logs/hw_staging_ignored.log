@@ -1,0 +1,27 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+     Running unittests src/lib.rs (/var/tmp/forge-n22/target/debug/deps/forge_staging-16e6c809f14d55cd)
+
+running 11 tests
+test batch_submission_starts_and_completes_with_external_pointers ... ok
+test benchmarks::transfer_benchmark_matrix ... engine: "NVIDIA GeForce RTX 3050 Laptop GPU"
+smollm_layer pinned bytes=2596608 H2D_med_ns=904959 H2D_p25_ns=882495 H2D_p75_ns=912127 D2H_med_ns=773663 D2H_p95_ns=776639 submit_med_ns=14926 H2D_GBps=2.87 D2H_GBps=3.36
+smollm_layer pageable bytes=2596608 H2D_med_ns=1389855 H2D_p25_ns=1245151 H2D_p75_ns=1390591 D2H_med_ns=783039 D2H_p95_ns=792128 submit_med_ns=995735 H2D_GBps=1.87 D2H_GBps=3.32
+medium pinned bytes=16777216 H2D_med_ns=5812352 H2D_p25_ns=5808127 H2D_p75_ns=5850815 D2H_med_ns=4972000 D2H_p95_ns=4989952 submit_med_ns=61760 H2D_GBps=2.89 D2H_GBps=3.37
+medium pageable bytes=16777216 H2D_med_ns=6771615 H2D_p25_ns=6514848 H2D_p75_ns=6779424 D2H_med_ns=4952191 D2H_p95_ns=4960192 submit_med_ns=6399451 H2D_GBps=2.48 D2H_GBps=3.39
+large pinned bytes=67108864 H2D_med_ns=8685791 H2D_p25_ns=8254943 H2D_p75_ns=23103967 D2H_med_ns=5534336 D2H_p95_ns=19718208 submit_med_ns=57918 H2D_GBps=7.73 D2H_GBps=12.13
+large pageable bytes=67108864 H2D_med_ns=21826335 H2D_p25_ns=20388639 H2D_p75_ns=23616319 D2H_med_ns=5501728 D2H_p95_ns=6049568 submit_med_ns=21760151 H2D_GBps=3.07 D2H_GBps=12.20
+qwen_layer pinned bytes=191889408 H2D_med_ns=25846944 H2D_p25_ns=25286592 H2D_p75_ns=26951967 D2H_med_ns=15311424 D2H_p95_ns=15392095 submit_med_ns=82048 H2D_GBps=7.42 D2H_GBps=12.53
+snapshot_overhead_1000_ns=189450
+ok
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ok
+test tests::allocation_failure_and_duplicate_release_are_typed ... ok
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ok
+test tests::drop_while_in_flight_defers_release_until_wait ... ok
+test tests::invalid_arguments_are_typed ... ok
+test tests::multiple_engines_share_primary_context_retain_safely ... ok
+test tests::pageable_transfer_is_available_and_measured ... ok
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ok
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 7.04s
+

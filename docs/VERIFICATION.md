@@ -17,9 +17,10 @@ native integrity validation and CI expectations.
   ```
 
   The native tree must resolve to the pin declared in
-  `scripts/setup-native.sh` and `patches/native-manifest.json` (`v0.5.0`,
-  `7fe450e19305b828c199d602c23a8337aaa1f03b`) with the manifest-verified
-  patch series applied.
+  `scripts/setup-native.sh` and `patches/native-manifest.json` (tag `b13531`,
+  commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; migrated 2026-12-22
+  from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`) with the
+  manifest-verified 14-patch / 30-file series applied.
 - Python 3 is needed for documentation/fixture checks, regeneration and native
   patch-series apply/verify; running committed fixture tests does not require
   Python packages.

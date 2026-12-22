@@ -1,0 +1,8 @@
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-core)
+   Compiling forge-staging v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-staging)
+ Documenting forge-sys v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-sys)
+ Documenting forge-staging v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-staging)
+ Documenting forge-core v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.76s
+   Generated /var/tmp/forge-n22/target-clippy/doc/forge_core/index.html and 2 other files

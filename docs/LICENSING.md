@@ -32,8 +32,9 @@ repository and contains no copied upstream source text.
 ForgeCore dynamically links a pinned upstream build:
 
 - repo: `https://github.com/ggml-org/llama.cpp`
-- tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
-  (same pin as `scripts/setup-native.sh` and `docs/PIVOT.md`)
+- tag `b13531`, commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
+  (same pin as `scripts/setup-native.sh` and `docs/PIVOT.md`; migrated from
+  `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` by N2.2)
 
 The upstream native sources are **not** vendored or copied into this
 repository: they are cloned and built externally under

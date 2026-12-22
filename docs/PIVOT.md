@@ -51,8 +51,9 @@ real-model fixtures.
 
 ## 2. Upstream audit (llama.cpp/ggml)
 
-- **Revision:** tag `v0.5.0`, commit
-  `7fe450e19305b828c199d602c23a8337aaa1f03b` (2026-09-23). Pinned by tag
+- **Revision:** tag `b13531`, commit
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (2026-12-19; migrated from
+  `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` by N2.2). Pinned by tag
   **and** SHA in `scripts/setup-native.sh`, which aborts on mismatch.
 - **License:** MIT, `Copyright (c) 2023-2026 The ggml authors`
   (see `docs/LICENSING.md`). No upstream source is copied into this

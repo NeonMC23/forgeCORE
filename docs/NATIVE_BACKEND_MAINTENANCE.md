@@ -1,6 +1,9 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13 plus 2026-12-19 expert fallback/coverage patch 0013 and engineering-stabilization stream-ordering patch 0014; **14 patches / 29 files**). Covers the pinned
+Status: **current reference** (2026-12-22 N2.2 migration: pinned upstream
+`b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **14 patches / 30 changed
+files**; previous baseline `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`
++ 14 patches / 29 files preserved as historical evidence). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -33,7 +36,8 @@ paged-KV metadata), see
 ## 1. Pin and source-of-truth layout
 
 - Upstream repository: `https://github.com/ggml-org/llama.cpp`
-- Pin: tag `v0.5.0`, commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
+- Pin: tag `b13531`, commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
+  (migrated 2026-12-22 from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`)
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
 - Tracked series: `patches/0001-*.patch` … `patches/0014-*.patch`
@@ -68,8 +72,15 @@ with ordered subsystem patches:
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
-records the **29** changed paths and their resulting file SHA-256 hashes after
-the whole series is applied.
+records the **30** changed paths and their resulting file SHA-256 hashes after
+the whole series is applied. The N2.2 target adaptation replaces removed
+`ggml-cpu/iqp.cpp` hunks with target stock/tiled/repack hooks, moves CUDA
+non-owning/expert/paged-KV/event/fallback hunks onto the split target CUDA tree
+(`common-context.cuh`, `fusion.cu`, `mm.cu`, `mm.cuh`), and guards unsupported
+architectures at context construction so target model-class `create_memory`
+overrides cannot bypass paged-KV rejection. See
+[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md)
+for the complete reconciliation matrix and validation record.
 
 `scripts/native_patches.py` commands:
 
@@ -86,7 +97,7 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full 12-patch series in order, and compares the result
+  archive`, applies the full 14-patch series in order, and compares the result
   byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
   `*.pyc`).
 

@@ -5,6 +5,53 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — N2.2-NATIVE-BASELINE-ADVANCEMENT-IMPLEMENTATION (2026-12-22)
+
+### Changed
+
+- **Native baseline:** advanced pinned upstream llama.cpp/ggml from `v0.5.0`
+  `7fe450e19305b828c199d602c23a8337aaa1f03b` to exact target commit
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (tag `b13531`) in
+  `patches/native-manifest.json`, `scripts/setup-native.sh`,
+  `scripts/setup-native-cuda.sh` and CI cache keys.
+- **Ordered patch series:** all 14 patches semantically re-authored for target
+  split model classes/memory transactions/split CUDA sources and regenerated in
+  manifest order: **14 patches / 30 changed files** (previous 14/29). Obsolete
+  `ggml-cpu/iqp.cpp` hunks retired (target removed the file) with target
+  stock/tiled/repack replacement hooks; old `ops.cpp`/`common.cuh` hunks
+  replaced by target custom/internal-op and split-context paths. Added context
+  construction paged-architecture guard so target model-specific
+  `create_memory` overrides cannot bypass explicit unsupported-architecture
+  rejection. See
+  `docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/PATCH_RECONCILIATION_MATRIX.md`.
+- **Raw `forge-sys` ABI mirrors/probe:** `llama_context_params` updated to
+  target layout (removed `defrag_thold`; added `moe_cache_size` at 112,
+  `moe_cache_cpu_share` at 120; appended `paged_kv` at 176; size 184);
+  `ggml_backend_dev_caps` updated to 6 bytes with `fast_async_host_input` at 5;
+  build-probe field specs and layout tests updated. No public `forge-core`
+  Rust API, contract version or crate version changed.
+- **Internal paged-KV state bridge:** capacity/parser/writer handle target's
+  added serialized `n_rot_k`/`n_rot_v` fields; non-zero widths reject
+  explicitly for the unquantized F32/F16/BF16 paged bridge. No public Rust
+  signature change.
+- **Validation:** exact target/tag and manifest verification (hash-check,
+  clean apply, clean-byte replay, applied hashes, `verify-native-pin.sh`);
+  clean target CPU build; workspace CPU tests **544 passed / 0 failed / 78
+  ignored** across 69 binaries; `forge-sys` layout tests **13/13**.
+  Clean CUDA 13.5 build (`86-real`, CUDA FA/graphs) passes; RTX 3050 hardware suites **44/44 passed** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native 26/26 with paged-KV 5/5 applicable and Qwen2.5 model-env test skipped); workspace CPU tests under CUDA build **544/0/78**; strict Clippy/fmt/rustdoc pass.
+- **Non-claims/boundaries:** no RAMforge/Studio edits; RAMforge pin
+  `55166f98327187c45be245c7b734e90555ab2192` unchanged; no NemoChonk artifact
+  access/load or inference; no async pipeline/API; manual validation **NOT
+  TESTED**.
+
+### Documentation
+
+- Updated `README.md`, `docs/NATIVE.md`, `docs/PROJECT_STATE.md`,
+  `docs/API_COMPATIBILITY.md`, `docs/NATIVE_BACKEND_MAINTENANCE.md`,
+  `docs/VERIFICATION.md`, `docs/PIVOT.md`, `docs/LICENSING.md`,
+  `docs/README.md`, roadmap and added
+  `docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`.
+
 ## Unreleased — ENGINEERING-STABILIZATION-HARMONIZATION (2026-12-19)
 
 ### Fixed

@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections with no public API or contract-version change).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only, with **no public `forge-core` API or contract-version change**).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -14,11 +14,17 @@ campaign. Its provider proposal and convergence status are documentation only:
 see `docs/RAMFORGE_PROVIDER_CONTRACT.md` and
 `docs/adr/0002-async-provider-contract-design.md`.
 
-**Current native series note (2026-12-19):** engineering stabilization adds
-additive patch `0014-paged-kv-metadata-stream-ordering.patch`; the verified
-series is **14 patches / 29 changed files** on unchanged upstream pin `v0.5.0`
-`7fe450e19305b828c199d602c23a8337aaa1f03b`. No public Rust API, C ABI,
-contract version or crate version changed.
+**Current native series note (2026-12-22, N2.2):** pinned upstream is tag
+`b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated from `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b`); the verified adapted series is
+**14 patches / 30 changed files**. Raw `forge-sys` mirrors/probe/layout tests
+were updated for target ABI drift (`llama_context_params` 168→184 bytes with
+`moe_cache_size`/`moe_cache_cpu_share` and appended `paged_kv` at 176;
+`ggml_backend_dev_caps` 5→6 bytes with `fast_async_host_input`). No public
+`forge-core` Rust API, additive C wrapper, contract version or crate version
+changed; target's serialized KV `n_rot_k`/`n_rot_v` fields are handled
+internally by the paged-KV bridge. See
+[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
 
 ## 1. Crate roles and versions
 
@@ -470,7 +476,8 @@ lockstep.
   crates, `libc` (Unix), and transitively the native linkage; `forge-staging`
   uses `cc` only at build time.
 - **Native dependency:** `scripts/setup-native.sh` pin
-  (`v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`) plus the tracked
+  (tag `b13531` / `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, migrated from
+  `v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b` by N2.2) plus the tracked
   ordered series in `patches/` and `patches/native-manifest.json` are the
   source of truth. Bumping the pin requires updating the setup script/manifest,
   porting the series, re-running the header/ABI probe and full validation, and

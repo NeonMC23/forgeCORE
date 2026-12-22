@@ -7,6 +7,13 @@
 campaign. This roadmap supersedes stale roadmap/status claims in historical
 phase reports for current planning; those reports remain evidence records.
 
+**N2.2 migration note (2026-12-22):** pinned native baseline was advanced
+from `v0.5.0` `7fe450e1...` to tag `b13531`
+`517de4be6d22b2a9d6612a384d8d4520ba519cd5` with the 14 ordered patches
+semantically re-authored (14 patches / 30 changed files) and raw `forge-sys`
+ABI mirrors/probes updated; public `forge-core` API/contracts are unchanged.
+See [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](../evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
+
 **Current reconciliation note (2026-12-19):** implementation status has
 advanced through R12–R15 and the callback-scoped CUDA demand/fallback campaign
 at code contract `55166f9` (14-patch / 29-file native series after

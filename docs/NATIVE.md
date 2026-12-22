@@ -6,7 +6,7 @@ native tree always lives **outside the workspace** under
 
 ```text
 $FORGE_LLAMA_DIR/
-  src/      pinned upstream checkout (tag v0.5.0) + tracked patch series
+  src/      pinned upstream checkout (tag b13531) + tracked patch series
   build/    CMake tree; shared libs land in build/bin/
   tools/    ephemeral cmake binary (if the system has none)
   models/   optional local test fixtures (never in the repo)
@@ -41,8 +41,8 @@ sh /home/user/forgeCORE/scripts/setup-native.sh   # clone (pinned) + CMake build
 cd /home/user/forgeCORE && cargo test --workspace
 ```
 
-`setup-native.sh` clones `--depth 1 --branch v0.5.0`, verifies the
-checkout resolves to commit `7fe450e19305b828c199d602c23a8337aaa1f03b`
+`setup-native.sh` clones `--depth 1 --branch b13531`, verifies the
+checkout resolves to commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
 (aborting otherwise), applies the ordered, hash-verified series listed in
 [`patches/native-manifest.json`](../patches/native-manifest.json) via
 `scripts/native_patches.py`, configures with `BUILD_SHARED_LIBS=ON` and
@@ -51,13 +51,19 @@ checkout, verifies/skips an already-applied series, and rebuilds incrementally.
 See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
 series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-**Current series (2026-12-19):** **14 ordered patches / 29 changed files** on
-pinned `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`; patch 0013 adds
-native routed-expert model-storage fallback/coverage counters for the
-callback-scoped CUDA expert demand contract, and patch 0014 makes paged-KV
-CUDA metadata allocation/copy/free stream-ordered on the compute stream.
-Historical milestone paragraphs below mentioning 11/12/13 patches describe
-their milestone state.
+**Current series (2026-12-22, N2.2 migration):** **14 ordered patches / 30
+changed files** on pinned target tag **`b13531`**
+`517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated from `v0.5.0`
+`7fe450e19305b828c199d602c23a8337aaa1f03b`). All 14 patches were semantically
+re-authored for target split model classes/memory transactions/split CUDA
+sources; obsolete `iqp.cpp` hunks were retired with stock/tiled/repack
+replacement coverage, and target's added `n_rot_k`/`n_rot_v` serialized KV
+state fields are handled internally by the paged-KV bridge. Raw `forge-sys`
+mirrors/probes were updated for target `llama_context_params`/dev-caps drift;
+public `forge-core` API/contracts are unchanged. CUDA 13.5 clean target build also passes; RTX 3050 hardware suites pass **44/44** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native suites 26/26 incl. 5 applicable paged-KV tests; Qwen2.5 model-env test skipped). Workspace CPU tests with CUDA build also pass **544/0/78**; strict Clippy/fmt/rustdoc pass. See
+[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
+Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13 patches
+or 29 files describe their milestone state.
 
 The tracked series adds several narrow capabilities:
 

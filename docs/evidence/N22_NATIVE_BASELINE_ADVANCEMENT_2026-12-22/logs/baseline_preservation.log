@@ -1,0 +1,66 @@
+=== original /var/tmp/forge-native ===
+7fe450e19305b828c199d602c23a8337aaa1f03b
+ M ggml/include/ggml-cpu.h
+ M ggml/include/ggml.h
+ M ggml/src/ggml-backend-meta.cpp
+ M ggml/src/ggml-backend.cpp
+ M ggml/src/ggml-cpu/ggml-cpu.c
+ M ggml/src/ggml-cpu/ggml-cpu.cpp
+ M ggml/src/ggml-cpu/iqp.cpp
+ M ggml/src/ggml-cpu/repack.cpp
+ M ggml/src/ggml.c
+ M include/llama.h
+ M src/llama-context.cpp
+ M src/llama-context.h
+ M src/llama-cparams.h
+ M src/llama-graph.cpp
+ M src/llama-graph.h
+ M src/llama-kv-cache.cpp
+ M src/llama-kv-cache.h
+ M src/llama-memory.h
+ M src/llama-mmap.cpp
+ M src/llama-mmap.h
+=== original /tmp/opencode forgeCORE scratch dirs ===
+/tmp/opencode/forgeCORE-async-pipeline-design
+/tmp/opencode/forgeCORE-engineering-stabilization
+/tmp/opencode/forgeCORE-n1-native-contract-audit
+/tmp/opencode/forgeCORE-n21-native-baseline-advancement
+/tmp/opencode/forgeCORE-n2i-provider-readiness
+/tmp/opencode/forgeCORE-n2-nemochonk-execution-gap-design
+/tmp/opencode/forgeCORE-night-cuda-demand-streaming
+/tmp/opencode/forgeCORE-night-dynamic-expert
+/tmp/opencode/forgeCORE-r15-prep
+/tmp/opencode/forgeCORE-real-moe-cuda-validation
+/tmp/opencode/forgeCORE-stage0-provider-adoption
+=== RAMforge read-only ===
+2003dc305a92eaacc70b93cf727dc982d65603c6
+warning: untracked cache is disabled on this system or location
+ M docs/README.md
+ M docs/research/M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md
+?? docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/
+=== forgeCORE before candidate commit ===
+1e6b48cae17ba39f250aabd33cd73c0039da6dd7
+ M .github/workflows/ci.yml
+ M crates/forge-core/src/context/paged_kv.rs
+ M crates/forge-core/src/paged_kv.rs
+ M crates/forge-sys/build.rs
+ M crates/forge-sys/src/lib.rs
+ M docs/LICENSING.md
+ M docs/PIVOT.md
+ M patches/0001-ggml-backend-observability-and-expert-hooks.patch
+ M patches/0002-llama-mmap-load-mode-and-page-control.patch
+ M patches/0003-llama-model-residency-and-expert-contracts.patch
+ M patches/0004-llama-context-runtime-staging-and-expert.patch
+ M patches/0005-llama-public-api-contracts.patch
+ M patches/0006-paged-kv-native-execution.patch
+ M patches/0007-streaming-execution-resources.patch
+ M patches/0008-paged-kv-qwen2moe.patch
+ M patches/0009-cuda-non-owning-external-device-buffer.patch
+ M patches/0010-cuda-external-expert-streaming.patch
+ M patches/0011-cuda-native-paged-kv-attention.patch
+ M patches/0012-cuda-async-event-interop.patch
+ M patches/0013-expert-fallback-coverage-counters.patch
+ M patches/0014-paged-kv-metadata-stream-ordering.patch
+ M patches/native-manifest.json
+ M scripts/setup-native-cuda.sh
+ M scripts/setup-native.sh

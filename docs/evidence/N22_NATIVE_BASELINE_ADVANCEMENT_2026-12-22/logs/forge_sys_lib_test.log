@@ -1,0 +1,21 @@
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-sys)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/target/forgeCore/debug/deps/forge_sys-dfc5380b7faa8dda)
+
+running 13 tests
+test layout_tests::ggml_backend_dev_caps_layout ... ok
+test layout_tests::ggml_backend_dev_props_layout ... ok
+test layout_tests::ggml_init_params_layout ... ok
+test layout_tests::llama_model_params_layout ... ok
+test layout_tests::llama_paged_kv_layout ... ok
+test layout_tests::llama_context_params_layout ... ok
+test layout_tests::llama_expert_boundary_layout ... ok
+test layout_tests::llama_sampler_chain_params_layout ... ok
+test layout_tests::llama_streaming_layout ... ok
+test layout_tests::llama_batch_layout ... ok
+test layout_tests::llama_tensor_mapping_layout ... ok
+test layout_tests::llama_token_data_array_layout ... ok
+test layout_tests::llama_token_data_layout ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.80s
+     Running tests/cuda_paged_kv_ownership_real.rs (/var/tmp/forge-n22/target-cuda/debug/deps/cuda_paged_kv_ownership_real-b14e932bd6590890)
+
+running 3 tests
+test native_cuda_model_paged_kv_fork_copy_cow ... ok
+test native_cuda_paged_kv_d2d_copy_and_stream_ordering ... D2D copy evidence: bytes=128 d2d_delta=128 h2d_delta=0 d2h_delta=0 host_staging_bytes=0 stream_ordering=event_fence
+ok
+test native_cuda_paged_kv_fork_cow_transaction_and_ownership ... Fork/COW evidence: fork_shared_refs=2 cow_copied_blocks=1 cow_bytes=128 cow_d2d_delta=128 host_staging_bytes=0 seq1_gen_after=2 subsequent_private_noop=true
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+

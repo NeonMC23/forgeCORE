@@ -1,0 +1,16 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n22/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.71s
+     Running tests/paged_kv.rs (/var/tmp/forge-n22/target/debug/deps/paged_kv-fc7644cdd7127946)
+
+running 8 tests
+test paged_kv_bridge_requires_explicit_flash_attention_and_rejects_bad_sequence ... ok
+test paged_kv_validation_has_no_partial_writes_and_requires_cow ... ok
+test paged_kv_empty_sequence_roundtrip_and_native_capacity_failure_recovery ... ok
+test paged_kv_import_validation_preserves_existing_native_state ... ok
+test paged_kv_truncate_and_reappend_matches_native_truncation ... ok
+test paged_kv_roundtrip_matches_contiguous_native_baseline_with_flash_attention ... ok
+test paged_kv_roundtrip_matches_contiguous_native_baseline_with_transposed_v_cache ... ok
+test paged_kv_shared_immutable_prefix_blocks_restore_multiple_contexts ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
