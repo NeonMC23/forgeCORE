@@ -1,0 +1,20 @@
+   Compiling forge-staging v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-staging)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-staging/f66d4544e39b6b74/out/forge_staging-f66d4544e39b6b74)
+
+running 13 tests
+test batch_submission_starts_and_completes_with_external_pointers ... ignored, requires CUDA driver (libcuda.so)
+test benchmarks::transfer_benchmark_matrix ... ignored, physical CUDA transfer benchmark
+test direct_fd_read_fills_pinned_buffer_and_rejects_short_reads ... ignored, requires CUDA driver (libcuda.so)
+test tests::allocation_failure_and_duplicate_release_are_typed ... ignored, requires CUDA driver (libcuda.so)
+test tests::cancellation_during_transfer_is_explicitly_unsafe_to_cancel ... ignored, requires CUDA driver (libcuda.so)
+test tests::drop_while_in_flight_defers_release_until_wait ... ignored, requires CUDA driver (libcuda.so)
+test tests::invalid_arguments_are_typed ... ignored, requires CUDA driver (libcuda.so)
+test tests::multiple_engines_share_primary_context_retain_safely ... ignored, requires CUDA driver (libcuda.so)
+test tests::pageable_transfer_is_available_and_measured ... ignored, requires CUDA driver (libcuda.so)
+test tests::pinned_and_device_roundtrip_has_measured_bytes ... ignored, requires CUDA driver (libcuda.so)
+test tests::release_while_in_flight_is_rejected_and_destroy_with_buffer_is_busy ... ignored, requires CUDA driver (libcuda.so)
+test gpu_driver::tests::contract_version_is_available_from_cpu_only_runtime ... ok
+test gpu_driver::tests::ffi_layout_matches_native_header ... ok
+
+test result: ok. 2 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 0.00s

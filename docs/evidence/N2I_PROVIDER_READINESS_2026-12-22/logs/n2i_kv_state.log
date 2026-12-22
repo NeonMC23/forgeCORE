@@ -1,0 +1,51 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests/kv_state.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/f6d129d57f6768ee/out/kv_state-f6d129d57f6768ee)
+
+running 44 tests
+test clear_with_data_flag_matches ... ok
+test copy_seq_duplicates_onto_unified ... ok
+test decode_after_rm_refills_positions ... ok
+test clear_empties_cache_and_context_reuses ... ok
+test copy_seq_full_across_split_streams ... ok
+test gpu_state_smoke ... ignored, requires a registered GPU/accelerator device (hardware-dependent)
+test invalid_kv_dtype_combination_fails_open ... ok
+test decode_continues_after_shift ... ok
+test dsv4_unified_reports_strict_seq_limit ... ok
+test context_drop_and_reopen_with_state ... ok
+test dsv4_unified_rejects_high_seq_memory_ops ... ok
+test inverted_ranges_are_refused ... ok
+test memory_handle_reports_split_seq_limit ... ok
+test keep_seq_isolates_one_sequence ... ok
+test invalid_seq_ids_are_refused ... ok
+test dsv4_split_matches_strict_bound ... ok
+test f32_kv_context_decodes_and_grows_state ... ok
+test dsv4_unified_rejects_high_seq_decode ... ok
+test dsv4_unified_rejects_high_seq_state_ops ... ok
+test pos_queries_empty_then_filled ... ok
+test remove_nonexistent_range_is_ok ... ok
+test repeated_ops_are_stable ... ok
+test remove_full_sequence_leaves_other_intact ... ok
+test dsv4_unified_wider_cache_bounds_exactly ... ok
+test remove_partial_range ... ok
+test scale_positions_rejects_bad_divisors ... ok
+test scale_positions_divides ... ok
+test shift_backstop_is_refused ... ok
+test shift_overflow_is_refused ... ok
+test dsv4_unified_valid_seqs_succeed ... ok
+test seq_state_empty_seq_roundtrip ... ok
+test shift_partial_negative ... ok
+test seq_state_bad_magic_rejected ... ok
+test shift_zero_and_empty_are_noops ... ok
+test state_import_cross_context ... ok
+test state_truncated_empty_and_trailing_rejected ... ok
+test unified_memory_reports_parallel_seq_limit ... ok
+test state_size_empty_and_filled ... ok
+test unrepresentable_positions_are_refused ... ok
+test seq_state_roundtrip_and_retarget ... ok
+test tight_bound_applies_to_keep_and_seq_restore ... ok
+test shift_positions_moves_range ... ok
+test state_roundtrip_restores_logits_bit_exact ... ok
+test state_corrupt_header_rejected_data_flip_accepted ... ok
+
+test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s

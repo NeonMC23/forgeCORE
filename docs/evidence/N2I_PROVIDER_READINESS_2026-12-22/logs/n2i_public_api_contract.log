@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests/public_api_contract.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/43f7f7c22f37620b/out/public_api_contract-43f7f7c22f37620b)
+
+running 6 tests
+test expert_boundary_public_surface_is_constructible ... ok
+test error_domains_and_contract_versions_are_stable ... ok
+test streaming_execution_public_surface_is_versioned_and_validating ... ok
+test paged_kv_public_surface_is_truthful_and_validating ... ok
+test workspace_versions_msrv_and_metadata_are_consistent ... ok
+test model_context_batch_and_buffer_contracts_work_from_root_exports ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

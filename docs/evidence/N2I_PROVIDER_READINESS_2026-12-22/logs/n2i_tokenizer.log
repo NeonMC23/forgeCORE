@@ -1,0 +1,2186 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/tokenizer.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/58df74371f7e349f/out/tokenizer-58df74371f7e349f)
+
+running 17 tests
+llama_model_loader: loaded meta data with 21 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-bpe.gguf (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 21 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-bpe.gguf (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 21 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-bpe.gguf (version GGUF V3 (latest))
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 11
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 11
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 11
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = gpt2
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv  11:                         tokenizer.ggml.pre str              = default
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = gpt2
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv  11:                         tokenizer.ggml.pre str              = default
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = gpt2
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv  12:                      tokenizer.ggml.tokens arr[str,11]      = ["<unk>", "<s>", "</s>", "h", "e", "l...
+llama_model_loader: - kv  12:                      tokenizer.ggml.tokens arr[str,11]      = ["<unk>", "<s>", "</s>", "h", "e", "l...
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv  13:                      tokenizer.ggml.scores arr[f32,11]      = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  11:                         tokenizer.ggml.pre str              = default
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv  14:                  tokenizer.ggml.token_type arr[i32,11]      = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1]
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv  15:                      tokenizer.ggml.merges arr[str,4]       = ["h e", "he l", "l o", "hel lo"]
+llama_model_loader: - kv  16:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  17:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  18:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  19:               tokenizer.ggml.add_bos_token bool             = false
+llama_model_loader: - kv  20:               tokenizer.ggml.add_eos_token bool             = false
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - type  f32:   12 tensors
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+print_info: file size   = 0.00 MiB (32.00 BPW)
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+print_info: file size   = 0.02 MiB (32.00 BPW)
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  13:                      tokenizer.ggml.scores arr[f32,11]      = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  14:                  tokenizer.ggml.token_type arr[i32,11]      = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1]
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  12:                      tokenizer.ggml.tokens arr[str,11]      = ["<unk>", "<s>", "</s>", "h", "e", "l...
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  13:                      tokenizer.ggml.scores arr[f32,11]      = [0.000000, 0.000000, 0.000000, 0.0000...
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  14:                  tokenizer.ggml.token_type arr[i32,11]      = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1]
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  15:                      tokenizer.ggml.merges arr[str,4]       = ["h e", "he l", "l o", "hel lo"]
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  15:                      tokenizer.ggml.merges arr[str,4]       = ["h e", "he l", "l o", "hel lo"]
+llama_model_loader: - kv  16:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  17:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  18:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  19:               tokenizer.ggml.add_bos_token bool             = false
+llama_model_loader: - kv  20:               tokenizer.ggml.add_eos_token bool             = false
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+print_info: file format = GGUF V3 (latest)
+llama_model_loader: - kv  16:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+init_tokenizer: initializing tokenizer for type 2
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - kv  17:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+print_info: file type   = (guessed) all F32
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+print_info: file format = GGUF V3 (latest)
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  18:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+print_info: file type   = (guessed) all F32
+print_info: file format = GGUF V3 (latest)
+llama_model_loader: - kv  19:               tokenizer.ggml.add_bos_token bool             = false
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+print_info: file size   = 0.02 MiB (32.00 BPW)
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  20:               tokenizer.ggml.add_eos_token bool             = false
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - type  f32:   12 tensors
+print_info: file format = GGUF V3 (latest)
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+print_info: file format = GGUF V3 (latest)
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - type  f32:   12 tensors
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+print_info: file type   = (guessed) all F32
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+print_info: file type   = (guessed) all F32
+print_info: file type   = (guessed) all F32
+print_info: file format = GGUF V3 (latest)
+print_info: file size   = 0.00 MiB (32.00 BPW)
+print_info: file size   = 0.00 MiB (32.00 BPW)
+print_info: file type   = (guessed) all F32
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+print_info: file size   = 0.02 MiB (32.00 BPW)
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+init_tokenizer: initializing tokenizer for type 1
+print_info: file size   = 0.02 MiB (32.00 BPW)
+llama_model_loader: - type  f32:   12 tensors
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+print_info: file size   = 0.02 MiB (32.00 BPW)
+print_info: file size   = 0.02 MiB (32.00 BPW)
+print_info: file size   = 0.02 MiB (32.00 BPW)
+print_info: file size   = 0.02 MiB (32.00 BPW)
+init_tokenizer: initializing tokenizer for type 2
+init_tokenizer: initializing tokenizer for type 2
+load: 0 unused tokens
+init_tokenizer: initializing tokenizer for type 1
+load: control token:      1 '<s>' is not marked as EOG
+init_tokenizer: initializing tokenizer for type 1
+init_tokenizer: initializing tokenizer for type 1
+init_tokenizer: initializing tokenizer for type 1
+load: printing all EOG tokens:
+init_tokenizer: initializing tokenizer for type 1
+init_tokenizer: initializing tokenizer for type 1
+load:   - 2 ('</s>')
+load: special tokens cache size = 3
+load: 0 unused tokens
+load: control token:      1 '<s>' is not marked as EOG
+load: token to piece cache size = 0.0003 MB
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: n_ctx_train           = 64
+load: 0 unused tokens
+print_info: n_embd_inp            = 8
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+load: 0 unused tokens
+print_info: n_head                = 2
+load: printing all EOG tokens:
+load:   - 2 ('</s>')
+load: control token:      1 '<s>' is not marked as EOG
+load: special tokens cache size = 3
+load: 0 unused tokens
+load: 0 unused tokens
+print_info: n_head_kv             = 2
+load: control token:      1 '<s>' is not marked as EOG
+print_info: n_rot                 = 4
+load: 0 unused tokens
+print_info: n_swa                 = 0
+print_info: is_swa_any            = 0
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+load: control token:      1 '<s>' is not marked as EOG
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+load: control token:      1 '<s>' is not marked as EOG
+print_info: n_embd_head_v         = 4
+load: token to piece cache size = 0.0003 MB
+print_info: file size   = 0.02 MiB (32.00 BPW)
+print_info: n_gqa                 = 1
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: n_ctx_train           = 64
+load: printing all EOG tokens:
+load:   - 2 ('</s>')
+print_info: n_embd_k_gqa          = 8
+load: special tokens cache size = 3
+print_info: n_embd_inp            = 8
+print_info: n_embd_v_gqa          = 8
+print_info: f_norm_eps            = 0.0e+00
+load: printing all EOG tokens:
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+print_info: f_norm_rms_eps        = 1.0e-05
+load:   - 2 ('</s>')
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_logit_scale         = 0.0e+00
+load: printing all EOG tokens:
+print_info: f_attn_scale          = 0.0e+00
+load: special tokens cache size = 3
+print_info: f_attn_value_scale    = 0.0000
+load: printing all EOG tokens:
+print_info: n_head                = 2
+print_info: n_ff                  = 16
+load:   - 2 ('</s>')
+load:   - 2 ('</s>')
+load: special tokens cache size = 3
+print_info: n_head_kv             = 2
+print_info: n_rot                 = 4
+print_info: n_expert              = 0
+print_info: n_expert_used         = 0
+load: token to piece cache size = 0.0003 MB
+print_info: n_swa                 = 0
+print_info: is_swa_any            = 0
+load: special tokens cache size = 3
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: non_causal_type       = 0
+print_info: n_expert_groups       = 0
+print_info: n_group_used          = 0
+print_info: causal attn           = 1
+print_info: n_ctx_train           = 64
+print_info: n_embd_head_k         = 4
+init_tokenizer: initializing tokenizer for type 1
+load: token to piece cache size = 0.0003 MB
+print_info: n_embd_inp            = 8
+print_info: n_embd_head_v         = 4
+print_info: n_gqa                 = 1
+load: token to piece cache size = 0.0003 MB
+print_info: n_embd_k_gqa          = 8
+print_info: arch                  = llama
+print_info: n_embd                = 8
+print_info: pooling type          = -1
+print_info: vocab_only            = 0
+print_info: n_embd_v_gqa          = 8
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+print_info: f_norm_eps            = 0.0e+00
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: freq_base_train       = 10000.0
+print_info: no_alloc              = 0
+print_info: n_ctx_train           = 64
+load: token to piece cache size = 0.0003 MB
+print_info: n_embd_inp            = 8
+print_info: n_embd                = 8
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: arch                  = llama
+print_info: n_embd_out            = 8
+print_info: no_alloc              = 0
+print_info: freq_scale_train      = 1
+print_info: n_ctx_train           = 64
+print_info: n_embd_out            = 8
+print_info: n_embd_inp            = 8
+print_info: vocab_only            = 0
+print_info: n_ctx_orig_yarn       = 64
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+print_info: n_layer               = 1
+print_info: n_head                = 2
+print_info: n_head_kv             = 2
+print_info: no_alloc              = 0
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: n_ctx_train           = 64
+print_info: n_embd_inp            = 8
+print_info: n_layer_all           = 1
+print_info: n_layer               = 1
+print_info: n_rot                 = 4
+print_info: n_swa                 = 0
+print_info: n_embd                = 8
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: f_logit_scale         = 0.0e+00
+print_info: n_embd_out            = 8
+print_info: n_layer_all           = 1
+print_info: is_swa_any            = 0
+print_info: n_head                = 2
+print_info: f_attn_scale          = 0.0e+00
+print_info: non_causal_type       = 0
+print_info: rope_finetuned        = unknown
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_embd_head_k         = 4
+print_info: n_ff                  = 16
+init_tokenizer: initializing tokenizer for type 1
+print_info: n_head_kv             = 2
+print_info: n_layer               = 1
+print_info: n_head                = 2
+load: 0 unused tokens
+print_info: n_head_kv             = 2
+load: control token:      1 '<s>' is not marked as EOG
+print_info: n_expert              = 0
+print_info: n_layer_all           = 1
+print_info: model type            = ?B
+print_info: n_rot                 = 4
+print_info: n_swa                 = 0
+print_info: n_embd_head_v         = 4
+print_info: model params          = 4.97 K
+print_info: is_swa_any            = 0
+print_info: n_head                = 2
+print_info: n_expert_used         = 0
+print_info: n_head_kv             = 2
+print_info: general.name          = n/a
+print_info: n_rot                 = 4
+print_info: n_swa                 = 0
+print_info: n_gqa                 = 1
+print_info: is_swa_any            = 0
+print_info: non_causal_type       = 0
+print_info: vocab type            = SPM
+print_info: n_embd_k_gqa          = 8
+print_info: n_expert_groups       = 0
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+print_info: n_embd_head_k         = 4
+print_info: n_group_used          = 0
+print_info: n_embd_head_v         = 4
+print_info: n_embd_v_gqa          = 8
+print_info: f_norm_eps            = 0.0e+00
+print_info: n_rot                 = 4
+print_info: n_swa                 = 0
+print_info: is_swa_any            = 0
+load: printing all EOG tokens:
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+print_info: causal attn           = 1
+print_info: pooling type          = -1
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: rope type             = 0
+load:   - 2 ('</s>')
+print_info: n_vocab               = 269
+load: special tokens cache size = 3
+print_info: n_merges              = 0
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: n_gqa                 = 1
+print_info: n_embd_head_v         = 4
+print_info: n_gqa                 = 1
+print_info: n_embd_k_gqa          = 8
+print_info: BOS token             = 1 '<s>'
+print_info: n_embd_v_gqa          = 8
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_norm_eps            = 0.0e+00
+print_info: rope scaling          = linear
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: n_embd_k_gqa          = 8
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: LF token              = 23 '<0x0A>'
+print_info: f_logit_scale         = 0.0e+00
+print_info: EOG token             = 2 '</s>'
+print_info: f_attn_scale          = 0.0e+00
+print_info: max token length      = 6
+load: 0 unused tokens
+print_info: freq_base_train       = 10000.0
+print_info: n_embd_v_gqa          = 8
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: freq_scale_train      = 1
+load: control token:      1 '<s>' is not marked as EOG
+print_info: f_logit_scale         = 0.0e+00
+load: control token:      1 '<s>' is not marked as EOG
+print_info: f_norm_eps            = 0.0e+00
+load: token to piece cache size = 0.0003 MB
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: arch                  = llama
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_ctx_orig_yarn       = 64
+print_info: f_logit_scale         = 0.0e+00
+print_info: f_attn_scale          = 0.0e+00
+print_info: n_embd_head_v         = 4
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+print_info: n_ff                  = 16
+print_info: vocab_only            = 0
+print_info: n_expert              = 0
+print_info: n_expert_used         = 0
+print_info: n_expert_groups       = 0
+print_info: n_group_used          = 0
+print_info: f_attn_value_scale    = 0.0000
+print_info: no_alloc              = 0
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+print_info: model type            = ?B
+print_info: n_ctx_train           = 64
+print_info: n_gqa                 = 1
+print_info: n_embd_k_gqa          = 8
+print_info: f_attn_scale          = 0.0e+00
+print_info: model params          = 4.97 K
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+load: printing all EOG tokens:
+print_info: general.name          = n/a
+print_info: n_ff                  = 16
+load: printing all EOG tokens:
+load:   - 2 ('</s>')
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_embd_inp            = 8
+print_info: n_ff                  = 16
+load:   - 2 ('</s>')
+print_info: causal attn           = 1
+print_info: n_expert              = 0
+print_info: vocab type            = SPM
+print_info: n_expert_used         = 0
+create_tensor: loading tensor token_embd.weight
+print_info: n_expert_groups       = 0
+print_info: n_group_used          = 0
+print_info: n_vocab               = 269
+load: special tokens cache size = 3
+print_info: n_merges              = 0
+print_info: n_expert              = 0
+print_info: n_expert_used         = 0
+print_info: BOS token             = 1 '<s>'
+print_info: causal attn           = 1
+print_info: pooling type          = -1
+load: special tokens cache size = 3
+print_info: pooling type          = -1
+print_info: EOS token             = 2 '</s>'
+print_info: rope type             = 0
+print_info: n_embd                = 8
+print_info: rope scaling          = linear
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+print_info: freq_base_train       = 10000.0
+print_info: freq_scale_train      = 1
+print_info: freq_base_train       = 10000.0
+print_info: n_ctx_orig_yarn       = 64
+print_info: UNK token             = 0 '<unk>'
+print_info: n_embd_out            = 8
+print_info: freq_scale_train      = 1
+print_info: n_layer               = 1
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: n_layer_all           = 1
+print_info: n_ctx_orig_yarn       = 64
+print_info: n_head                = 2
+print_info: n_embd_v_gqa          = 8
+print_info: n_head_kv             = 2
+print_info: LF token              = 23 '<0x0A>'
+load: token to piece cache size = 0.0003 MB
+load: token to piece cache size = 0.0003 MB
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+print_info: arch                  = llama
+print_info: f_norm_eps            = 0.0e+00
+print_info: n_rot                 = 4
+create_tensor: loading tensor output_norm.weight
+print_info: vocab_only            = 0
+print_info: n_expert_groups       = 0
+print_info: arch                  = llama
+print_info: rope_finetuned        = unknown
+print_info: n_group_used          = 0
+print_info: n_swa                 = 0
+print_info: vocab_only            = 0
+print_info: model type            = ?B
+print_info: EOG token             = 2 '</s>'
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: no_alloc              = 0
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: causal attn           = 1
+print_info: model type            = ?B
+create_tensor: loading tensor output.weight
+print_info: pooling type          = -1
+print_info: is_swa_any            = 0
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: non_causal_type       = 0
+print_info: n_ctx_train           = 64
+print_info: no_alloc              = 0
+print_info: f_logit_scale         = 0.0e+00
+print_info: model params          = 4.97 K
+print_info: general.name          = n/a
+print_info: f_attn_scale          = 0.0e+00
+print_info: rope type             = 0
+print_info: max token length      = 6
+create_tensor: loading tensor blk.0.attn_norm.weight
+print_info: model params          = 4.97 K
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: rope scaling          = linear
+print_info: n_embd_inp            = 8
+print_info: general.name          = n/a
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_ctx_train           = 64
+print_info: n_embd_inp            = 8
+print_info: vocab type            = SPM
+print_info: n_vocab               = 269
+print_info: freq_base_train       = 10000.0
+print_info: n_embd_head_k         = 4
+print_info: freq_scale_train      = 1
+print_info: n_ff                  = 16
+print_info: n_embd                = 8
+print_info: n_expert              = 0
+print_info: n_embd_head_v         = 4
+create_tensor: loading tensor blk.0.attn_qkv.weight
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+create_tensor: loading tensor blk.0.attn_q.weight
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+print_info: n_gqa                 = 1
+print_info: n_expert_used         = 0
+create_tensor: loading tensor blk.0.attn_k.weight
+print_info: n_expert_groups       = 0
+print_info: vocab type            = SPM
+print_info: n_group_used          = 0
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor token_embd.weight
+print_info: n_ctx_orig_yarn       = 64
+print_info: n_vocab               = 269
+print_info: n_layer               = 1
+print_info: n_embd_k_gqa          = 8
+print_info: n_merges              = 0
+print_info: n_layer_all           = 1
+print_info: causal attn           = 1
+print_info: BOS token             = 1 '<s>'
+print_info: rope_yarn_log_mul     = 0.0000
+create_tensor: loading tensor blk.0.attn_q.bias
+print_info: EOS token             = 2 '</s>'
+print_info: rope_finetuned        = unknown
+print_info: UNK token             = 0 '<unk>'
+print_info: n_embd_out            = 8
+print_info: n_head                = 2
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor output_norm.weight
+print_info: model type            = ?B
+print_info: model params          = 4.97 K
+print_info: n_head_kv             = 2
+print_info: pooling type          = -1
+print_info: n_rot                 = 4
+print_info: rope type             = 0
+print_info: n_layer               = 1
+create_tensor: loading tensor output.weight
+print_info: LF token              = 23 '<0x0A>'
+print_info: general.name          = n/a
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.attn_norm.weight
+print_info: rope scaling          = linear
+print_info: freq_base_train       = 10000.0
+print_info: max token length      = 6
+create_tensor: loading tensor blk.0.attn_output.weight
+print_info: n_swa                 = 0
+create_tensor: loading tensor blk.0.attn_qkv.weight
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: freq_scale_train      = 1
+print_info: vocab type            = SPM
+create_tensor: loading tensor blk.0.attn_q.weight
+print_info: n_layer_all           = 1
+create_tensor: loading tensor blk.0.attn_output.bias
+print_info: n_ctx_orig_yarn       = 64
+print_info: is_swa_any            = 0
+print_info: n_head                = 2
+print_info: n_vocab               = 269
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: n_merges              = 0
+print_info: non_causal_type       = 0
+print_info: rope_finetuned        = unknown
+print_info: n_embd_v_gqa          = 8
+create_tensor: loading tensor blk.0.attn_v.weight
+print_info: f_norm_eps            = 0.0e+00
+print_info: model type            = ?B
+print_info: n_head_kv             = 2
+print_info: model params          = 4.97 K
+create_tensor: loading tensor blk.0.attn_q.bias
+print_info: general.name          = n/a
+print_info: n_embd_head_k         = 4
+create_tensor: loading tensor rope_freqs.weight
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: BOS token             = 1 '<s>'
+create_tensor: loading tensor blk.0.ffn_gate.weight
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.attn_k.bias
+print_info: n_embd_head_v         = 4
+print_info: f_max_alibi_bias      = 0.0e+00
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.attn_v.bias
+print_info: n_gqa                 = 1
+print_info: EOS token             = 2 '</s>'
+print_info: f_logit_scale         = 0.0e+00
+print_info: UNK token             = 0 '<unk>'
+print_info: n_embd_k_gqa          = 8
+print_info: LF token              = 23 '<0x0A>'
+print_info: n_rot                 = 4
+print_info: vocab type            = SPM
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor token_embd.weight
+print_info: n_embd_v_gqa          = 8
+print_info: n_vocab               = 269
+print_info: n_merges              = 0
+print_info: BOS token             = 1 '<s>'
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: f_norm_eps            = 0.0e+00
+print_info: LF token              = 23 '<0x0A>'
+create_tensor: loading tensor blk.0.attn_output.bias
+print_info: f_attn_scale          = 0.0e+00
+create_tensor: loading tensor output_norm.weight
+print_info: n_swa                 = 0
+print_info: f_attn_value_scale    = 0.0000
+print_info: is_swa_any            = 0
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: EOG token             = 2 '</s>'
+print_info: max token length      = 6
+print_info: n_merges              = 0
+print_info: f_clamp_kqv           = 0.0e+00
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: non_causal_type       = 0
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: n_embd_head_k         = 4
+print_info: n_embd_head_v         = 4
+print_info: f_logit_scale         = 0.0e+00
+create_tensor: loading tensor output.weight
+print_info: n_ff                  = 16
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_up.weight
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+print_info: n_expert              = 0
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor blk.0.ffn_gate.bias
+print_info: BOS token             = 1 '<s>'
+print_info: f_attn_scale          = 0.0e+00
+create_tensor: loading tensor blk.0.ffn_gate.weight
+print_info: f_attn_value_scale    = 0.0000
+create_tensor: loading tensor blk.0.ffn_down.bias
+print_info: n_expert_used         = 0
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.ffn_up.bias
+print_info: n_gqa                 = 1
+print_info: n_ff                  = 16
+print_info: n_expert_groups       = 0
+print_info: EOS token             = 2 '</s>'
+create_tensor: loading tensor token_embd.weight
+print_info: UNK token             = 0 '<unk>'
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+print_info: n_embd_k_gqa          = 8
+create_tensor: loading tensor blk.0.attn_k.scale
+print_info: n_embd_v_gqa          = 8
+print_info: LF token              = 23 '<0x0A>'
+print_info: n_group_used          = 0
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.attn_q.weight
+print_info: causal attn           = 1
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor output_norm.weight
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_k.weight
+print_info: pooling type          = -1
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor blk.0.ffn_up.weight
+create_tensor: loading tensor output.weight
+print_info: max token length      = 6
+print_info: rope type             = 0
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: n_expert              = 0
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.ffn_gate.scale
+print_info: n_expert_used         = 0
+create_tensor: loading tensor blk.0.attn_v.weight
+print_info: rope scaling          = linear
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_down.bias
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.attn_q.bias
+print_info: n_expert_groups       = 0
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor token_embd.weight
+print_info: EOG token             = 2 '</s>'
+print_info: max token length      = 6
+print_info: f_norm_eps            = 0.0e+00
+create_tensor: loading tensor blk.0.attn_q.input_scale
+print_info: freq_base_train       = 10000.0
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor blk.0.attn_k.bias
+print_info: n_group_used          = 0
+create_tensor: loading tensor output_norm.weight
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: freq_scale_train      = 1
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_k.weight
+print_info: f_clamp_kqv           = 0.0e+00
+create_tensor: loading tensor blk.0.attn_v.bias
+print_info: n_ctx_orig_yarn       = 64
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.attn_v.input_scale
+print_info: causal attn           = 1
+create_tensor: loading tensor blk.0.attn_output.weight
+print_info: pooling type          = -1
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor output.weight
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor token_embd.weight
+create_tensor: loading tensor blk.0.attn_output.bias
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_logit_scale         = 0.0e+00
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.attn_v.scale
+print_info: f_attn_scale          = 0.0e+00
+print_info: rope_yarn_log_mul     = 0.0000
+create_tensor: loading tensor blk.0.attn_output.weight
+print_info: f_attn_value_scale    = 0.0000
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor output_norm.weight
+create_tensor: loading tensor blk.0.attn_output.scale
+print_info: n_ff                  = 16
+create_tensor: loading tensor blk.0.ffn_gate.weight
+print_info: freq_base_train       = 10000.0
+print_info: n_expert              = 0
+print_info: freq_scale_train      = 1
+create_tensor: loading tensor blk.0.attn_qkv.weight
+create_tensor: loading tensor blk.0.ffn_gate.scale
+print_info: n_ctx_orig_yarn       = 64
+create_tensor: loading tensor blk.0.attn_output.bias
+create_tensor: loading tensor output.weight
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor blk.0.attn_norm.weight
+print_info: model type            = ?B
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor blk.0.attn_qkv.weight
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.ffn_up.weight
+print_info: rope_finetuned        = unknown
+print_info: n_expert_used         = 0
+print_info: n_expert_groups       = 0
+create_tensor: loading tensor blk.0.attn_v.weight
+print_info: model type            = ?B
+print_info: n_group_used          = 0
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor blk.0.ffn_gate.bias
+print_info: model params          = 4.97 K
+print_info: model params          = 4.97 K
+create_tensor: loading tensor blk.0.ffn_gate.weight
+print_info: general.name          = n/a
+print_info: causal attn           = 1
+print_info: vocab type            = SPM
+create_tensor: loading tensor blk.0.attn_k.bias
+print_info: n_vocab               = 269
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.attn_v.bias
+print_info: pooling type          = -1
+create_tensor: loading tensor blk.0.ffn_up.weight
+print_info: rope type             = 0
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.attn_output.weight
+print_info: rope scaling          = linear
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.attn_output.bias
+print_info: general.name          = n/a
+print_info: freq_base_train       = 10000.0
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: freq_scale_train      = 1
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor blk.0.ffn_down.bias
+print_info: n_ctx_orig_yarn       = 64
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.attn_q.input_scale
+print_info: n_merges              = 0
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.ffn_gate.weight
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+print_info: BOS token             = 1 '<s>'
+print_info: vocab type            = SPM
+print_info: model type            = ?B
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_v.input_scale
+print_info: model params          = 4.97 K
+print_info: general.name          = n/a
+print_info: n_vocab               = 269
+print_info: vocab type            = SPM
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.attn_q.bias
+print_info: EOS token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_k.bias
+print_info: UNK token             = 0 '<unk>'
+create_tensor: loading tensor blk.0.ffn_down.weight
+print_info: n_vocab               = 269
+print_info: n_merges              = 0
+create_tensor: loading tensor blk.0.attn_v.bias
+print_info: BOS token             = 1 '<s>'
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: LF token              = 23 '<0x0A>'
+print_info: LF token              = 23 '<0x0A>'
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_output.weight
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.ffn_up.weight
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.attn_k.scale
+print_info: max token length      = 6
+create_tensor: loading tensor blk.0.attn_v.scale
+print_info: max token length      = 6
+create_tensor: loading tensor blk.0.attn_output.bias
+create_tensor: loading tensor blk.0.ffn_gate.bias
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+print_info: n_merges              = 0
+create_tensor: loading tensor blk.0.ffn_down.bias
+print_info: BOS token             = 1 '<s>'
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: EOS token             = 2 '</s>'
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+print_info: UNK token             = 0 '<unk>'
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.ffn_norm.weight
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+.load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor token_embd.weight
+print_info: LF token              = 23 '<0x0A>'
+.create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor token_embd.weight
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.ffn_gate.weight
+create_tensor: loading tensor blk.0.ffn_gate.scale
+.create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor output_norm.weight
+print_info: max token length      = 6
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor output_norm.weight
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor output.weight
+create_tensor: loading tensor blk.0.ffn_up.weight
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_output.scale
+.create_tensor: loading tensor output.weight
+create_tensor: loading tensor blk.0.ffn_down.bias
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+.create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+create_tensor: loading tensor blk.0.attn_q.input_scale
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.attn_q.weight
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor token_embd.weight
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor output_norm.weight
+.done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.ffn_down.scale
+..create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.attn_q.input_scale
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.ffn_down.scale
+.create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.ffn_up.scale
+
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.attn_q.input_scale
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.attn_output.bias
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.attn_q.input_scale
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor output.weight
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.attn_q.bias
+load: model vocab missing newline token, using special_pad_id instead
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+load: model vocab missing newline token, using special_pad_id instead
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.attn_k.bias
+load: default special token 'tokenizer.ggml.bos_token_id' = 11 out of vocab range, disabling
+create_tensor: loading tensor blk.0.attn_v.bias
+load: model vocab missing newline token, using special_pad_id instead
+load: default special token 'tokenizer.ggml.eos_token_id' = 11 out of vocab range, disabling
+create_tensor: loading tensor blk.0.attn_v.input_scale
+load: default special token 'tokenizer.ggml.bos_token_id' = 11 out of vocab range, disabling
+.create_tensor: loading tensor blk.0.attn_output.input_scale
+load: default special token 'tokenizer.ggml.bos_token_id' = 11 out of vocab range, disabling
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+load: default special token 'tokenizer.ggml.eos_token_id' = 11 out of vocab range, disabling
+...load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.attn_norm.weight
+load: default special token 'tokenizer.ggml.eos_token_id' = 11 out of vocab range, disabling
+load: 0 unused tokens
+..load: 0 unused tokens
+create_tensor: loading tensor blk.0.attn_output.bias
+..create_tensor: loading tensor blk.0.attn_qkv.weight
+.load: control token:      1 '<s>' is not marked as EOG
+....load: 0 unused tokens
+..create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor blk.0.ffn_norm.weight
+load: printing all EOG tokens:
+load: control token:      1 '<s>' is not marked as EOG
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor rope_freqs.weight
+..create_tensor: loading tensor blk.0.ffn_gate.weight
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+load:   - 2 ('</s>')
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor rope_freqs.weight
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+load: special tokens cache size = 3
+.load: control token:      1 '<s>' is not marked as EOG
+load: printing all EOG tokens:
+load:   - 2 ('</s>')
+load: special tokens cache size = 3
+..create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.ffn_gate.weight
+.test encode_maps_inner_spaces_to_word_boundaries ... load: printing all EOG tokens:
+ok
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.ffn_up.weight
+..create_tensor: loading tensor blk.0.ffn_up.weight
+
+.load:   - 2 ('</s>')
+create_tensor: loading tensor blk.0.ffn_gate.bias
+.
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.ffn_up.bias
+load: special tokens cache size = 3
+create_tensor: loading tensor blk.0.attn_q.scale
+load: token to piece cache size = 0.0000 MB
+create_tensor: loading tensor blk.0.ffn_gate.bias
+load: token to piece cache size = 0.0000 MB
+load: token to piece cache size = 0.0000 MB
+create_tensor: loading tensor blk.0.ffn_down.bias
+..print_info: arch                  = llama
+.print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+.create_tensor: loading tensor blk.0.ffn_up.bias
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.attn_q.scale
+..print_info: n_ctx_train           = 64
+
+.create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_output.scale
+.create_tensor: loading tensor blk.0.ffn_gate.scale
+..print_info: n_embd_inp            = 8
+print_info: n_embd                = 8
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.ffn_up.scale
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: n_ctx_train           = 64
+create_tensor: loading tensor blk.0.attn_q.input_scale
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_v.weight
+print_info: n_embd_inp            = 8
+.create_tensor: loading tensor blk.0.attn_q.bias
+print_info: n_embd                = 8
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.ffn_gate.scale
+print_info: n_embd_out            = 8
+create_tensor: loading tensor blk.0.attn_v.input_scale
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+.print_info: n_head                = 2
+create_tensor: loading tensor blk.0.attn_v.bias
+print_info: n_head_kv             = 2
+.print_info: n_rot                 = 4
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.ffn_down.scale
+print_info: n_embd_out            = 8
+print_info: n_layer               = 1
+.create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.ffn_up.scale
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+create_tensor: loading tensor blk.0.attn_output.bias
+print_info: no_alloc              = 0
+print_info: n_swa                 = 0
+print_info: is_swa_any            = 0
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+print_info: n_embd_head_v         = 4
+print_info: n_gqa                 = 1
+print_info: n_embd_k_gqa          = 8
+print_info: n_embd_v_gqa          = 8
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: f_norm_eps            = 0.0e+00
+print_info: f_norm_rms_eps        = 1.0e-05
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+print_info: n_layer_all           = 1
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+print_info: n_head                = 2
+print_info: n_head_kv             = 2
+.done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor rope_freqs.weight
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: n_rot                 = 4
+create_tensor: loading tensor blk.0.ffn_gate.weight
+
+print_info: n_ctx_train           = 64
+print_info: n_swa                 = 0
+print_info: n_embd_inp            = 8
+print_info: is_swa_any            = 0
+create_tensor: loading tensor blk.0.attn_q.input_scale
+print_info: non_causal_type       = 0
+create_tensor: loading tensor blk.0.ffn_down.weight
+test out_of_range_ids_are_clean_errors ... create_tensor: loading tensor blk.0.attn_k.input_scale
+okprint_info: n_embd_head_k         = 4
+
+print_info: n_embd_head_v         = 4
+print_info: f_logit_scale         = 0.0e+00
+print_info: n_embd                = 8
+create_tensor: loading tensor blk.0.ffn_up.weight
+print_info: f_attn_scale          = 0.0e+00
+print_info: f_attn_value_scale    = 0.0000
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+print_info: n_ff                  = 16
+create_tensor: loading tensor blk.0.attn_v.input_scale
+test encode_empty_matches_spm_convention ... .ok
+.create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_output.input_scale
+print_info: n_embd_out            = 8
+.create_tensor: loading tensor blk.0.ffn_down.bias
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+create_tensor: loading tensor blk.0.ffn_up.bias
+print_info: n_head                = 2
+create_tensor: loading tensor blk.0.attn_q.scale
+print_info: n_head_kv             = 2
+.print_info: n_expert              = 0
+print_info: n_rot                 = 4
+.test eog_and_control_matrix ... ok
+....create_tensor: loading tensor blk.0.attn_k.scale
+print_info: n_gqa                 = 1
+print_info: n_expert_used         = 0
+print_info: n_swa                 = 0
+create_tensor: loading tensor blk.0.attn_v.scale
+print_info: is_swa_any            = 0
+print_info: n_expert_groups       = 0
+create_tensor: loading tensor blk.0.attn_output.scale
+.test decode_rejects_bad_ids_and_bad_utf8 ... okprint_info: non_causal_type       = 0
+
+print_info: n_embd_head_k         = 4
+
+print_info: n_embd_head_v         = 4
+print_info: n_group_used          = 0
+create_tensor: loading tensor blk.0.ffn_gate.scale
+.print_info: n_embd_k_gqa          = 8
+print_info: n_gqa                 = 1
+.print_info: causal attn           = 1
+print_info: pooling type          = -1
+print_info: n_embd_k_gqa          = 8
+print_info: rope type             = 0
+print_info: n_embd_v_gqa          = 8
+print_info: rope scaling          = linear
+.print_info: n_embd_v_gqa          = 8
+print_info: f_norm_eps            = 0.0e+00
+print_info: f_norm_eps            = 0.0e+00
+print_info: freq_base_train       = 10000.0
+print_info: f_norm_rms_eps        = 1.0e-05
+.print_info: f_clamp_kqv           = 0.0e+00
+
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: freq_scale_train      = 1
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_logit_scale         = 0.0e+00
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_logit_scale         = 0.0e+00
+print_info: f_attn_scale          = 0.0e+00
+print_info: n_ctx_orig_yarn       = 64
+print_info: f_attn_scale          = 0.0e+00
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_ff                  = 16
+print_info: n_expert              = 0
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: n_expert_used         = 0
+print_info: n_expert_groups       = 0
+print_info: n_group_used          = 0
+print_info: causal attn           = 1
+print_info: pooling type          = -1
+print_info: f_attn_value_scale    = 0.0000
+print_info: rope_finetuned        = unknown
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+print_info: model type            = ?B
+print_info: freq_base_train       = 10000.0
+print_info: model params          = 0.84 K
+print_info: general.name          = n/a
+print_info: vocab type            = BPE
+print_info: n_vocab               = 11
+print_info: n_merges              = 4
+print_info: n_ff                  = 16
+print_info: BOS token             = 1 '<s>'
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: EOG token             = 2 '</s>'
+print_info: freq_scale_train      = 1
+print_info: max token length      = 5
+print_info: n_expert              = 0
+print_info: n_ctx_orig_yarn       = 64
+print_info: n_expert_used         = 0
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: n_expert_groups       = 0
+print_info: rope_finetuned        = unknown
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: n_group_used          = 0
+print_info: causal attn           = 1
+print_info: pooling type          = -1
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+print_info: model type            = ?B
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+print_info: model params          = 0.84 K
+test encode_is_byte_exact_and_deterministic ... print_info: general.name          = n/a
+ok
+print_info: vocab type            = BPE
+print_info: freq_base_train       = 10000.0
+test encode_add_special_wraps_with_bos_eos ... ok
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+print_info: freq_scale_train      = 1
+print_info: n_vocab               = 11
+print_info: n_ctx_orig_yarn       = 64
+print_info: n_merges              = 4
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+print_info: model type            = ?B
+print_info: model params          = 0.84 K
+print_info: general.name          = n/a
+print_info: BOS token             = 1 '<s>'
+create_tensor: loading tensor token_embd.weight
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+llama_model_loader: loaded meta data with 18 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-llama.gguf (version GGUF V3 (latest))
+print_info: vocab type            = BPE
+print_info: n_vocab               = 11
+print_info: n_merges              = 4
+print_info: BOS token             = 1 '<s>'
+print_info: EOG token             = 2 '</s>'
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+print_info: max token length      = 5
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: EOG token             = 2 '</s>'
+print_info: max token length      = 5
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+create_tensor: loading tensor output_norm.weight
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+create_tensor: loading tensor output.weight
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+create_tensor: loading tensor token_embd.weight
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+create_tensor: loading tensor token_embd.weight
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+create_tensor: loading tensor output_norm.weight
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+create_tensor: loading tensor output_norm.weight
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+create_tensor: loading tensor output.weight
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+create_tensor: loading tensor blk.0.attn_norm.weight
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+create_tensor: loading tensor output.weight
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+create_tensor: loading tensor blk.0.attn_qkv.weight
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+create_tensor: loading tensor blk.0.attn_norm.weight
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+create_tensor: loading tensor blk.0.attn_qkv.weight
+create_tensor: loading tensor blk.0.attn_q.weight
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.attn_q.input_scale
+llama_model_loader: loaded meta data with 18 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-llama.gguf (version GGUF V3 (latest))
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.attn_output.input_scale
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.attn_output.bias
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.attn_v.bias
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor blk.0.attn_output.bias
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+create_tensor: loading tensor rope_freqs.weight
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.ffn_gate.weight
+create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor rope_freqs.weight
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+create_tensor: loading tensor blk.0.ffn_up.weight
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+create_tensor: loading tensor blk.0.ffn_gate.weight
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+create_tensor: loading tensor blk.0.ffn_gate.bias
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.ffn_up.weight
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+create_tensor: loading tensor blk.0.ffn_down.bias
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.attn_k.scale
+llama_model_loader: - type  f32:   12 tensors
+create_tensor: loading tensor blk.0.attn_q.scale
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+..print_info: file format = GGUF V3 (latest)
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_q.weight
+.print_info: file type   = (guessed) all F32
+.create_tensor: loading tensor blk.0.attn_k.scale
+.create_tensor: loading tensor blk.0.attn_output.scale
+print_info: file size   = 0.02 MiB (32.00 BPW)
+create_tensor: loading tensor blk.0.attn_v.scale
+.create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.attn_k.weight
+.llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+..llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor blk.0.attn_v.weight
+llama_model_loader: loaded meta data with 20 key-value pairs and 12 tensors from /tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core/tests/fixtures/gguf/tiny-tok.gguf (version GGUF V3 (latest))
+.create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.ffn_down.scale
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+create_tensor: loading tensor blk.0.attn_q.bias
+.create_tensor: loading tensor blk.0.ffn_down.scale
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 32
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+.create_tensor: loading tensor blk.0.ffn_up.scale
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 32
+create_tensor: loading tensor blk.0.ffn_up.scale
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+.create_tensor: loading tensor blk.0.attn_q.input_scale
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+.create_tensor: loading tensor blk.0.attn_k.bias
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+create_tensor: loading tensor blk.0.attn_v.bias
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+.create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_q.input_scale
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
+.llama_model_loader: - type  f32:   12 tensors
+llama_model_loader: - kv   0:                       general.architecture str              = llama
+llama_model_loader: - kv   1:                           llama.vocab_size u32              = 269
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_output.weight
+.llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+
+print_info: file format = GGUF V3 (latest)
+create_tensor: loading tensor blk.0.attn_output.input_scale
+llama_model_loader: - kv   2:                       llama.context_length u32              = 64
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+llama_model_loader: - kv   3:                     llama.embedding_length u32              = 8
+create_tensor: loading tensor blk.0.attn_output.bias
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+create_tensor: loading tensor blk.0.attn_v.input_scale
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+print_info: file type   = (guessed) all F32
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+llama_model_loader: - kv   4:                          llama.block_count u32              = 1
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.attn_output.input_scale
+init_tokenizer: initializing tokenizer for type 1
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,32]      = ["<unk>", "<s>", "</s>", "tok3", "tok...
+llama_model_loader: - kv   5:                  llama.feed_forward_length u32              = 16
+create_tensor: loading tensor rope_freqs.weight
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+llama_model_loader: - kv   6:                 llama.attention.head_count u32              = 2
+print_info: file size   = 0.02 MiB (32.00 BPW)
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,32]      = [0.000000, 0.000000, 0.000000, 0.0000...
+create_tensor: loading tensor blk.0.ffn_gate.weight
+llama_model_loader: - kv   7:              llama.attention.head_count_kv u32              = 2
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,32]      = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.ffn_down.weight
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+create_tensor: loading tensor blk.0.ffn_up.weight
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+llama_model_loader: - kv   8:                       llama.rope.freq_base f32              = 10000.000000
+.
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.ffn_gate.bias
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.ffn_up.bias
+llama_model_loader: - kv   9:     llama.attention.layer_norm_rms_epsilon f32              = 0.000010
+create_tensor: loading tensor blk.0.attn_q.scale
+llama_model_loader: - kv  10:                       tokenizer.ggml.model str              = llama
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.attn_v.scale
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,32]      = ["<unk>", "<s>", "</s>", "tok3", "tok...
+create_tensor: loading tensor blk.0.attn_output.scale
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+load: 0 unused tokens
+create_tensor: loading tensor blk.0.ffn_gate.scale
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,32]      = [0.000000, 0.000000, 0.000000, 0.0000...
+create_tensor: loading tensor blk.0.ffn_down.scale
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - type  f32:   12 tensors
+create_tensor: loading tensor blk.0.ffn_up.scale
+test decode_renders_and_skips_specials_by_flag ... llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,32]      = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+create_tensor: loading tensor blk.0.attn_q.input_scale
+ok
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+llama_model_loader: - kv  11:                      tokenizer.ggml.tokens arr[str,269]     = ["<unk>", "<s>", "</s>", "tok0", "tok...
+load_tensors:   CPU_Mapped model buffer size =     0.00 MiB
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+load: control token:      1 '<s>' is not marked as EOG
+.llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+.print_info: file size   = 0.00 MiB (32.00 BPW)
+.load_tensors:   CPU_Mapped model buffer size =     0.00 MiB
+..init_tokenizer: initializing tokenizer for type 1
+....llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+...llama_model_loader: - type  f32:   12 tensors
+.load: printing all EOG tokens:
+.load:   - 2 ('</s>')
+print_info: file format = GGUF V3 (latest)
+print_info: file type   = (guessed) all F32
+init_tokenizer: initializing tokenizer for type 1
+load: special tokens cache size = 3
+print_info: file size   = 0.00 MiB (32.00 BPW)
+.
+test parse_special_controls_special_spellings ... ok
+load: token to piece cache size = 0.0003 MB
+print_info: arch                  = llama
+print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: n_ctx_train           = 64
+print_info: n_embd_inp            = 8
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+print_info: n_head                = 2
+print_info: n_head_kv             = 2
+print_info: n_rot                 = 4
+print_info: n_swa                 = 0
+init_tokenizer: initializing tokenizer for type 1
+load: 0 unused tokens
+create_tensor: loading tensor blk.0.attn_k.input_scale
+load: control token:      1 '<s>' is not marked as EOG
+llama_model_loader: - kv  12:                      tokenizer.ggml.scores arr[f32,269]     = [0.000000, 0.000000, 0.000000, 0.0000...
+print_info: is_swa_any            = 0
+.create_tensor: loading tensor blk.0.attn_v.input_scale
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+print_info: n_embd_head_v         = 4
+.print_info: n_gqa                 = 1
+llama_model_loader: - kv  13:                  tokenizer.ggml.token_type arr[i32,269]     = [2, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, ...
+.create_tensor: loading tensor blk.0.attn_output.input_scale
+print_info: n_embd_k_gqa          = 8
+llama_model_loader: - kv  14:                      tokenizer.ggml.merges arr[str,3]       = ["t o", "k e", "t o k"]
+load: printing all EOG tokens:
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+llama_model_loader: - kv  15:                tokenizer.ggml.bos_token_id u32              = 1
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+load:   - 2 ('</s>')
+llama_model_loader: - kv  16:                tokenizer.ggml.eos_token_id u32              = 2
+load: special tokens cache size = 3
+print_info: n_embd_v_gqa          = 8
+load: SPM vocabulary, but newline token not found: unordered_map::at! Using special_pad_id instead.llama_model_loader: - kv  17:            tokenizer.ggml.unknown_token_id u32              = 0
+llama_model_loader: - kv  18:               tokenizer.ggml.add_bos_token bool             = true
+print_info: f_norm_eps            = 0.0e+00
+load: SPM vocabulary, but newline token not found: unordered_map::at! Using special_pad_id instead....print_info: f_norm_rms_eps        = 1.0e-05
+..llama_model_loader: - kv  19:               tokenizer.ggml.add_eos_token bool             = true
+llama_model_loader: - type  f32:   12 tensors
+.
+load_tensors:   CPU_Mapped model buffer size =     0.00 MiB
+load: 0 unused tokens
+load: 0 unused tokens
+load: token to piece cache size = 0.0003 MB
+load: control token:      1 '<s>' is not marked as EOG
+print_info: f_clamp_kqv           = 0.0e+00
+.load: printing all EOG tokens:
+print_info: arch                  = llama
+load: control token:      1 '<s>' is not marked as EOG
+.print_info: vocab_only            = 0
+test bpe_has_no_implicit_special_tokens ... .okprint_info: file format = GGUF V3 (latest)
+
+load:   - 2 ('</s>')
+print_info: file type   = (guessed) all F32
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: no_alloc              = 0
+print_info: file size   = 0.02 MiB (32.00 BPW)
+load: special tokens cache size = 3
+print_info: f_logit_scale         = 0.0e+00
+load: printing all EOG tokens:
+print_info: n_ctx_train           = 64
+load:   - 2 ('</s>')
+print_info: f_attn_scale          = 0.0e+00
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_ff                  = 16
+.print_info: n_expert              = 0
+print_info: n_embd_inp            = 8
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: n_expert_used         = 0
+load: token to piece cache size = 0.0001 MB
+load: special tokens cache size = 3
+.print_info: n_layer               = 1
+print_info: n_expert_groups       = 0
+.load: token to piece cache size = 0.0001 MB
+print_info: n_layer_all           = 1
+print_info: n_head                = 2
+print_info: n_group_used          = 0
+print_info: arch                  = llama
+print_info: n_head_kv             = 2
+print_info: causal attn           = 1
+print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: n_ctx_train           = 64
+print_info: pooling type          = -1
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+print_info: n_rot                 = 4
+print_info: arch                  = llama
+print_info: n_embd_inp            = 8
+print_info: freq_base_train       = 10000.0
+print_info: n_swa                 = 0
+.print_info: vocab_only            = 0
+print_info: no_alloc              = 0
+print_info: freq_scale_train      = 1
+print_info: n_ctx_train           = 64
+print_info: is_swa_any            = 0
+print_info: n_embd                = 8
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+print_info: n_embd_inp            = 8
+.print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: n_embd_out            = 8
+print_info: n_embd_head_v         = 4
+print_info: n_ctx_orig_yarn       = 64
+print_info: n_layer               = 1
+.print_info: n_layer_all           = 1
+print_info: n_layer               = 1
+print_info: n_head                = 2
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+print_info: model type            = ?B
+print_info: model params          = 4.97 K
+print_info: n_layer_all           = 1
+print_info: n_gqa                 = 1
+init_tokenizer: initializing tokenizer for type 1
+print_info: general.name          = n/a
+print_info: n_head_kv             = 2
+print_info: n_rot                 = 4
+.print_info: vocab type            = SPM
+print_info: n_vocab               = 269
+print_info: n_embd_k_gqa          = 8
+print_info: n_swa                 = 0
+print_info: is_swa_any            = 0
+print_info: n_merges              = 0
+..print_info: BOS token             = 1 '<s>'
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: LF token              = 23 '<0x0A>'
+print_info: EOG token             = 2 '</s>'
+print_info: max token length      = 6
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor token_embd.weight
+test bpe_merges_produce_exact_ids ... print_info: non_causal_type       = 0
+ok
+print_info: n_embd_head_k         = 4
+print_info: n_embd_head_v         = 4
+print_info: n_gqa                 = 1
+print_info: n_embd_v_gqa          = 8
+print_info: n_embd_k_gqa          = 8
+print_info: n_embd_v_gqa          = 8
+create_tensor: loading tensor output_norm.weight
+print_info: f_norm_eps            = 0.0e+00
+print_info: f_norm_eps            = 0.0e+00
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: f_clamp_kqv           = 0.0e+00
+create_tensor: loading tensor output.weight
+load: 0 unused tokens
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: n_head                = 2
+print_info: f_max_alibi_bias      = 0.0e+00
+load: control token:      1 '<s>' is not marked as EOG
+print_info: f_logit_scale         = 0.0e+00
+print_info: f_attn_scale          = 0.0e+00
+print_info: f_logit_scale         = 0.0e+00
+print_info: f_attn_scale          = 0.0e+00
+create_tensor: loading tensor blk.0.attn_norm.weight
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_head_kv             = 2
+print_info: n_rot                 = 4
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_swa                 = 0
+print_info: n_ff                  = 16
+print_info: n_expert              = 0
+print_info: n_expert_used         = 0
+test bpe_fixture_metadata_is_correct ... print_info: n_ff                  = 16
+ok
+print_info: n_expert              = 0
+print_info: n_expert_groups       = 0
+print_info: n_expert_used         = 0
+print_info: is_swa_any            = 0
+create_tensor: loading tensor blk.0.attn_qkv.weight
+print_info: n_group_used          = 0
+print_info: causal attn           = 1
+print_info: pooling type          = -1
+print_info: n_expert_groups       = 0
+create_tensor: loading tensor blk.0.attn_q.weight
+print_info: non_causal_type       = 0
+print_info: n_embd_head_k         = 4
+print_info: n_embd_head_v         = 4
+print_info: n_group_used          = 0
+load: printing all EOG tokens:
+load:   - 2 ('</s>')
+load: special tokens cache size = 3
+print_info: causal attn           = 1
+print_info: pooling type          = -1
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+create_tensor: loading tensor blk.0.attn_k.weight
+print_info: rope type             = 0
+print_info: rope scaling          = linear
+print_info: freq_base_train       = 10000.0
+print_info: n_gqa                 = 1
+print_info: freq_base_train       = 10000.0
+print_info: freq_scale_train      = 1
+print_info: n_ctx_orig_yarn       = 64
+create_tensor: loading tensor blk.0.attn_v.weight
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: freq_scale_train      = 1
+print_info: n_ctx_orig_yarn       = 64
+print_info: rope_yarn_log_mul     = 0.0000
+load: token to piece cache size = 0.0003 MB
+print_info: rope_finetuned        = unknown
+print_info: rope_finetuned        = unknown
+print_info: arch                  = llama
+print_info: model type            = ?B
+print_info: model type            = ?B
+print_info: model params          = 4.97 K
+print_info: general.name          = n/a
+print_info: vocab type            = SPM
+print_info: n_vocab               = 269
+print_info: n_merges              = 0
+print_info: BOS token             = 1 '<s>'
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: LF token              = 23 '<0x0A>'
+print_info: EOG token             = 2 '</s>'
+print_info: model params          = 1.18 K
+print_info: general.name          = n/a
+print_info: vocab type            = SPM
+print_info: n_vocab               = 32
+print_info: n_embd_k_gqa          = 8
+print_info: max token length      = 6
+print_info: vocab_only            = 0
+create_tensor: loading tensor blk.0.attn_q.bias
+print_info: n_embd_v_gqa          = 8
+print_info: f_norm_eps            = 0.0e+00
+create_tensor: loading tensor blk.0.attn_k.bias
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: n_merges              = 0
+print_info: f_norm_rms_eps        = 1.0e-05
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: no_alloc              = 0
+print_info: BOS token             = 1 '<s>'
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+print_info: EOS token             = 2 '</s>'
+print_info: n_ctx_train           = 64
+print_info: UNK token             = 0 '<unk>'
+create_tensor: loading tensor blk.0.attn_v.bias
+print_info: f_max_alibi_bias      = 0.0e+00
+print_info: f_logit_scale         = 0.0e+00
+create_tensor: loading tensor token_embd.weight
+create_tensor: loading tensor blk.0.attn_output.weight
+print_info: n_embd_inp            = 8
+print_info: n_embd                = 8
+print_info: n_embd_out            = 8
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_output.bias
+print_info: max token length      = 5
+print_info: f_attn_scale          = 0.0e+00
+print_info: n_layer               = 1
+print_info: n_layer_all           = 1
+create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor output_norm.weight
+print_info: n_head                = 2
+print_info: f_attn_value_scale    = 0.0000
+create_tensor: loading tensor rope_freqs.weight
+print_info: n_head_kv             = 2
+create_tensor: loading tensor blk.0.ffn_gate.weight
+print_info: n_rot                 = 4
+create_tensor: loading tensor output.weight
+print_info: n_ff                  = 16
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: n_swa                 = 0
+create_tensor: loading tensor blk.0.ffn_down.weight
+print_info: is_swa_any            = 0
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+print_info: non_causal_type       = 0
+create_tensor: loading tensor blk.0.ffn_up.weight
+print_info: n_embd_head_k         = 4
+print_info: n_expert              = 0
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.ffn_gate.bias
+print_info: n_embd_head_v         = 4
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.attn_qkv.weight
+print_info: n_expert_used         = 0
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor token_embd.weight
+print_info: n_gqa                 = 1
+print_info: n_expert_groups       = 0
+print_info: n_group_used          = 0
+create_tensor: loading tensor blk.0.attn_q.weight
+print_info: causal attn           = 1
+print_info: n_embd_k_gqa          = 8
+print_info: n_embd_v_gqa          = 8
+create_tensor: loading tensor blk.0.attn_k.weight
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor output_norm.weight
+print_info: pooling type          = -1
+print_info: f_norm_eps            = 0.0e+00
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor output.weight
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.attn_q.bias
+print_info: rope type             = 0
+print_info: f_norm_rms_eps        = 1.0e-05
+print_info: rope scaling          = linear
+print_info: f_clamp_kqv           = 0.0e+00
+print_info: freq_base_train       = 10000.0
+create_tensor: loading tensor blk.0.attn_norm.weight
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+print_info: f_max_alibi_bias      = 0.0e+00
+create_tensor: loading tensor blk.0.attn_output.scale
+print_info: f_logit_scale         = 0.0e+00
+print_info: freq_scale_train      = 1
+print_info: f_attn_scale          = 0.0e+00
+create_tensor: loading tensor blk.0.attn_q.weight
+create_tensor: loading tensor blk.0.attn_k.bias
+print_info: n_ctx_orig_yarn       = 64
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.attn_k.weight
+print_info: f_attn_value_scale    = 0.0000
+print_info: n_ff                  = 16
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.ffn_down.scale
+print_info: rope_yarn_log_mul     = 0.0000
+print_info: rope_finetuned        = unknown
+create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.attn_output.bias
+print_info: n_expert              = 0
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: model type            = ?B
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor blk.0.attn_k.bias
+print_info: n_expert_used         = 0
+print_info: n_expert_groups       = 0
+create_tensor: loading tensor blk.0.attn_q.input_scale
+print_info: model params          = 1.18 K
+create_tensor: loading tensor blk.0.ffn_gate.weight
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor blk.0.ffn_down.weight
+print_info: general.name          = n/a
+print_info: vocab type            = SPM
+print_info: n_group_used          = 0
+create_tensor: loading tensor blk.0.ffn_up.weight
+print_info: causal attn           = 1
+create_tensor: loading tensor blk.0.attn_k.input_scale
+print_info: pooling type          = -1
+create_tensor: loading tensor blk.0.attn_output.bias
+create_tensor: loading tensor blk.0.attn_v.input_scale
+print_info: rope type             = 0
+create_tensor: loading tensor blk.0.ffn_norm.weight
+print_info: n_vocab               = 32
+print_info: n_merges              = 0
+print_info: BOS token             = 1 '<s>'
+create_tensor: loading tensor rope_freqs.weight
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.bias
+print_info: rope scaling          = linear
+create_tensor: loading tensor blk.0.ffn_gate.weight
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+print_info: freq_base_train       = 10000.0
+create_tensor: loading tensor blk.0.ffn_up.bias
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_q.scale
+print_info: freq_scale_train      = 1
+print_info: max token length      = 5
+create_tensor: loading tensor blk.0.ffn_up.weight
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+print_info: n_ctx_orig_yarn       = 64
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_v.scale
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor token_embd.weight
+print_info: rope_yarn_log_mul     = 0.0000
+create_tensor: loading tensor blk.0.ffn_gate.scale
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+print_info: rope_finetuned        = unknown
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.ffn_down.scale
+print_info: model type            = ?B
+print_info: model params          = 4.97 K
+create_tensor: loading tensor blk.0.ffn_up.scale
+print_info: general.name          = n/a
+create_tensor: loading tensor output_norm.weight
+create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_q.input_scale
+print_info: vocab type            = SPM
+print_info: n_vocab               = 269
+print_info: n_merges              = 0
+print_info: BOS token             = 1 '<s>'
+create_tensor: loading tensor blk.0.attn_k.scale
+print_info: EOS token             = 2 '</s>'
+print_info: UNK token             = 0 '<unk>'
+print_info: LF token              = 23 '<0x0A>'
+create_tensor: loading tensor output.weight
+print_info: EOG token             = 2 '</s>'
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_output.scale
+print_info: max token length      = 6
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.attn_norm.weight
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_qkv.weight
+load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.attn_q.weight
+.create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.attn_q.input_scale
+load_tensors: layer   0 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_k.weight
+load_tensors: layer   1 assigned to device CPU, is_swa = 0
+create_tensor: loading tensor blk.0.attn_v.input_scale
+.create_tensor: loading tensor blk.0.attn_v.weight
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor token_embd.weight
+create_tensor: loading tensor blk.0.attn_q.bias
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+.create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.attn_v.bias
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor output_norm.weight
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+.create_tensor: loading tensor blk.0.ffn_down.input_scale
+create_tensor: loading tensor blk.0.attn_output.weight
+create_tensor: loading tensor output.weight
+.create_tensor: loading tensor blk.0.attn_norm.weight
+.create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.attn_output.bias
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.ffn_norm.weight
+create_tensor: loading tensor blk.0.attn_qkv.weight
+.create_tensor: loading tensor rope_freqs.weight
+.create_tensor: loading tensor blk.0.attn_q.weight
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+create_tensor: loading tensor blk.0.ffn_gate.weight
+create_tensor: loading tensor blk.0.attn_k.weight
+.create_tensor: loading tensor blk.0.ffn_down.weight
+create_tensor: loading tensor blk.0.attn_v.weight
+..create_tensor: loading tensor blk.0.ffn_up.weight
+create_tensor: loading tensor blk.0.attn_q.bias
+..
+.create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_k.bias
+create_tensor: loading tensor blk.0.ffn_down.bias
+create_tensor: loading tensor blk.0.attn_v.bias
+create_tensor: loading tensor blk.0.ffn_up.bias
+.create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.attn_output.weight
+.load_tensors:   CPU_Mapped model buffer size =     0.00 MiB
+create_tensor: loading tensor blk.0.attn_k.scale
+create_tensor: loading tensor blk.0.attn_output.bias
+.create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.ffn_norm.weight
+.create_tensor: loading tensor rope_freqs.weight
+.create_tensor: loading tensor blk.0.ffn_gate.weight
+create_tensor: loading tensor blk.0.attn_output.scale
+..create_tensor: loading tensor blk.0.ffn_down.weight
+
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.ffn_up.weight
+create_tensor: loading tensor blk.0.ffn_down.scale
+.create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.ffn_gate.bias
+create_tensor: loading tensor blk.0.attn_q.input_scale
+.create_tensor: loading tensor blk.0.ffn_down.bias
+..create_tensor: loading tensor blk.0.attn_k.input_scale
+.create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.ffn_up.bias
+create_tensor: loading tensor blk.0.attn_output.input_scale
+.create_tensor: loading tensor blk.0.ffn_gate.input_scale
+.create_tensor: loading tensor blk.0.attn_q.scale
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+.
+create_tensor: loading tensor blk.0.ffn_up.input_scale
+create_tensor: loading tensor blk.0.attn_k.scale
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+create_tensor: loading tensor blk.0.attn_v.scale
+create_tensor: loading tensor blk.0.attn_output.scale
+create_tensor: loading tensor blk.0.ffn_gate.scale
+create_tensor: loading tensor blk.0.ffn_down.scale
+create_tensor: loading tensor blk.0.ffn_up.scale
+create_tensor: loading tensor blk.0.attn_q.input_scale
+create_tensor: loading tensor blk.0.attn_k.input_scale
+create_tensor: loading tensor blk.0.attn_v.input_scale
+create_tensor: loading tensor blk.0.attn_output.input_scale
+create_tensor: loading tensor blk.0.ffn_gate.input_scale
+create_tensor: loading tensor blk.0.ffn_down.input_scale
+test token_text_score_attr_cover_all_classes ... create_tensor: loading tensor blk.0.ffn_up.input_scale
+ok
+done_getting_tensors: tensor 'token_embd.weight' (f32) (and 11 others) cannot be used with preferred buffer type CPU_REPACK, using CPU instead
+load_tensors:   CPU_Mapped model buffer size =     0.02 MiB
+.test spm_round_trip_maps_spaces_to_word_boundaries ... okload_tensors:   CPU_Mapped model buffer size =     0.00 MiB
+
+.test tiny_fixture_metadata_is_correct ... ok
+.................
+.
+test tiny_encode_empty_only ... ok
+test tok_fixture_metadata_is_correct ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

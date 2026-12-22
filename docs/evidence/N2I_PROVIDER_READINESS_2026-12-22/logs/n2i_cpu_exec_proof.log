@@ -1,0 +1,31 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running tests/cpu_exec_proof.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/8f167a3abc779dd8/out/cpu_exec_proof-8f167a3abc779dd8)
+
+running 24 tests
+test matmul_accepts_strided_b ... ok
+test binary_rejects_dtype_shape_backend_mismatch ... ok
+test dropped_parents_do_not_dangle_views ... ok
+test add_sub_mul_exact ... ok
+test dropped_intermediates_do_not_dangle_results ... ok
+test concat_exact_all_dims_and_rejections ... ok
+test graph_recompute_reads_retained_inputs ... ok
+test div_exact_and_division_by_zero_is_arithmetic ... ok
+test end_to_end_mlp_is_bit_identical_across_runs ... ok
+test matmul_hand_computed_and_oracle_crossed ... ok
+test get_rows_exact_and_oob_rejected ... ok
+test matmul_rejects ... ok
+test attention_scores_hand_computed ... ok
+test norm_centers_exact_case_and_eps_rules ... ok
+test plan_recompute_is_deterministic_and_live ... ok
+test rms_norm_exact_case_and_oracle ... ok
+test rope_modes_and_rejections ... ok
+test rope_neox_matches_oracle ... ok
+test scale_sqr_sqrt_exact_and_nan ... ok
+test silu_and_swiglu_match_oracle ... ok
+test soft_max_exact_case_and_oracle ... ok
+test soft_max_ext_mask_scale_and_rejections ... ok
+test unary_rejects_non_f32_and_strided ... ok
+test thread_count_does_not_change_results ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

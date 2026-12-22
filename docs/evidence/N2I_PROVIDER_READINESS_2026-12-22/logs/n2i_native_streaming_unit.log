@@ -1,0 +1,25 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.88s
+     Running unittests src/lib.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 12 tests
+test native_streaming::tests::bind_replacement_generations_and_id_reuse ... ok
+test native_streaming::tests::operation_lease_quarantine_is_idempotent_and_updates_resource_safety ... ok
+test native_streaming::tests::expert_group_binding_is_atomic_and_per_expert_slot ... ok
+test native_streaming::tests::release_completion_exact_generation_and_aba_protection ... ok
+test native_streaming::tests::immediate_release_and_shutdown_release_live_resources ... ok
+test native_streaming::tests::register_rejects_reusing_released_same_generation ... ok
+test native_streaming::tests::release_while_inflight_defers_destruction_until_lease_drop ... ok
+test native_streaming::tests::shared_registry_covers_dense_expert_and_paged_metadata ... ok
+test native_streaming::tests::release_completion_tracks_operation_leases_and_retained_references ... ok
+test native_streaming::tests::read_leases_allow_multiple_readers_and_exclude_mutation ... ok
+
+running 1 test
+test native_streaming::tests::process_latch_quarantines_streaming_resource_observation_in_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 178 filtered out; finished in 0.00s
+
+test native_streaming::tests::process_latch_quarantines_streaming_resource_observation_in_child ... ok
+test native_streaming::tests::release_completion_tracks_immediate_deferred_and_repeated_release ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 0.01s

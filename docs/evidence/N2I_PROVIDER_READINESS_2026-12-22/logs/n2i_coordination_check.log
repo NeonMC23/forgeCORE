@@ -1,0 +1,31 @@
+N2-I coordination check: 2026-12-22T12:33:07Z
+--- RAMforge issues (latest) ---
+22 OPEN 2026-12-22T12:24:28Z N2-R — BOUNDED CPU EXECUTION FOUNDATIONS — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/22
+21 OPEN 2026-12-20T18:44:22Z [Coordination → forgeCORE] N2 NemoChonk execution gap analysis & implementation design — provider/native requirements and questions https://github.com/NeonMC23/RAMforge/issues/21
+20 CLOSED 2026-12-20T18:37:30Z N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/20
+19 CLOSED 2026-12-20T18:06:38Z [Coordination → forgeCORE] N1 generalized metadata & admission hardening — cross-repository questions https://github.com/NeonMC23/RAMforge/issues/19
+18 CLOSED 2026-12-20T18:06:36Z N1 — GENERALIZED METADATA & ADMISSION HARDENING — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/18
+17 CLOSED 2026-12-20T12:21:36Z N0 — NEMOCHONK-95B TARGET CHARACTERIZATION — RAMforge tracking https://github.com/NeonMC23/RAMforge/issues/17
+--- RAMforge #22 comments ---
+NeonMC23 2026-12-22T12:24:28Z https://github.com/NeonMC23/RAMforge/issues/22#issuecomment-7950740761: forgeCORE N2-I counterpart investigation opened: https://github.com/NeonMC23/forgeCORE/issues/10 (Project item `PVTI_lAHOBCifs84BwXpczhT3NdQ`, N2-I provider-readiness). Ready to review the common N2-I handoff / concrete provider questions from N2-R; no forgeCORE/provider/pin/native/API change is req
+--- forgeCORE #10 comments ---
+--- Project #6 N2/N2-I/N2-R items ---
+PVTI_lAHOBCifs84BwXpczhTRQjo | Done | N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — RAMforge tracking | https://github.com/NeonMC23/RAMforge/issues/20
+PVTI_lAHOBCifs84BwXpczhTRQkQ | Done | N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — shared campaign | None
+PVTI_lAHOBCifs84BwXpczhTRSYA | Done | N2 — NEMOCHONK EXECUTION GAP ANALYSIS & IMPLEMENTATION DESIGN — forgeCORE native/provider investigation | https://github.com/NeonMC23/forgeCORE/issues/9
+PVTI_lAHOBCifs84BwXpczhT3EOs | In Progress | N2-R — BOUNDED CPU EXECUTION FOUNDATIONS — RAMforge tracking | https://github.com/NeonMC23/RAMforge/issues/22
+PVTI_lAHOBCifs84BwXpczhT3ERg | In Progress | N2-R — BOUNDED CPU EXECUTION FOUNDATIONS — shared campaign | None
+PVTI_lAHOBCifs84BwXpczhT3NdQ | In Progress | N2-I — PROVIDER READINESS & CONSUMER REQUIREMENTS INVESTIGATION — forgeCORE provider readiness brief | https://github.com/NeonMC23/forgeCORE/issues/10
+--- RAMforge local worktree status (read-only) ---
+warning: untracked cache is disabled on this system or location
+ M crates/ramforge-cli/src/main.rs
+ M crates/ramforge-runtime/src/inference_service.rs
+ M crates/ramforge-runtime/src/lib.rs
+ M crates/ramforge-runtime/src/runtime_plan.rs
+ M crates/ramforge-runtime/src/service_server.rs
+ M docs/README.md
+ M docs/roadmap/DEVELOPMENT_ROADMAP.md
+?? crates/ramforge-runtime/src/bounded_cpu.rs
+?? crates/ramforge-runtime/tests/bounded_cpu_foundations.rs
+?? docs/research/N2R_BOUNDED_CPU_EXECUTION_FOUNDATIONS_2026-12-22/
+c814d4f4436a1d0484fa3f104d82687a2b33a7eb

@@ -1,0 +1,9 @@
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running tests/native_streaming_cpu_contract.rs (/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/build/forge-core/5a6213f3a942d4f3/out/native_streaming_cpu_contract-5a6213f3a942d4f3)
+
+running 2 tests
+test cpu_mul_mat_id_matches_reference_and_checks_layout ... ok
+test expert_streaming_refuses_cpu_device_without_fallback ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s

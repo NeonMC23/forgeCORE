@@ -1,0 +1,23 @@
+     Locking 7 packages to highest compatible versions
+   Compiling forge-sys v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-core)
+   Compiling forge-staging v0.1.0 (/tmp/opencode/forgeCORE-n2i-provider-readiness/crates/forge-staging)
+   Compiling n2i_probe v0.1.0 (/tmp/opencode/n2i_probe)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.58s
+     Running `/var/tmp/forge-toolchain/stage0-audit-2026-12-20/target-cpu/debug/n2i_probe`
+MODEL tiny-llama: tensors=12 host=12 file_backed=12 non_file_backed=[] buffer_types={"CPU_Mapped": 12} effective_gpu_layers=0 size_bytes=4704 n_params=1176 vocab=32 n_layer=1
+MAPPINGS tiny-llama: entries=12 file_backed=12 shared_generation=Some(1)
+MODEL_MEM tiny-llama: buffer_type="CPU_Mapped" device="" model=4704 context=0 compute=0
+CONTEXT tiny-llama: requested_ctx=64 effective n_ctx=256 n_ctx_seq=256 n_batch=16 n_ubatch=16 n_seq_max=1 n_threads=2 n_threads_batch=2 active=1 inflight=0 inflight_model=false quiescent=true synchronized=true state_size=17
+CONTEXT_MEM tiny-llama: buffer_type="CPU_Mapped" device="" model=4704 context=0 compute=0 total=4704
+CONTEXT_MEM tiny-llama: buffer_type="CPU" device="" model=0 context=8192 compute=53056 total=61248
+HOST_TOTALS tiny-llama: context_bytes=8192 compute_bytes=53056 sum=61248
+AFTER_DROP tiny-llama: active=0 inflight=0 quiescent=true
+MODEL tiny-qwen2moe: tensors=37 host=37 file_backed=37 non_file_backed=[] buffer_types={"CPU_Mapped": 37} effective_gpu_layers=0 size_bytes=27456 n_params=6864 vocab=32 n_layer=2
+MAPPINGS tiny-qwen2moe: entries=37 file_backed=37 shared_generation=Some(2)
+MODEL_MEM tiny-qwen2moe: buffer_type="CPU_Mapped" device="" model=27456 context=0 compute=0
+CONTEXT tiny-qwen2moe: requested_ctx=64 effective n_ctx=256 n_ctx_seq=256 n_batch=16 n_ubatch=16 n_seq_max=1 n_threads=2 n_threads_batch=2 active=1 inflight=0 inflight_model=false quiescent=true synchronized=true state_size=20
+CONTEXT_MEM tiny-qwen2moe: buffer_type="CPU_Mapped" device="" model=27456 context=0 compute=0 total=27456
+CONTEXT_MEM tiny-qwen2moe: buffer_type="CPU" device="" model=0 context=32768 compute=58304 total=91072
+HOST_TOTALS tiny-qwen2moe: context_bytes=32768 compute_bytes=58304 sum=91072
+AFTER_DROP tiny-qwen2moe: active=0 inflight=0 quiescent=true
