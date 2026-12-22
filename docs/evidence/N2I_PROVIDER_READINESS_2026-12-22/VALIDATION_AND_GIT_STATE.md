@@ -116,7 +116,7 @@ Results (`logs/n2i_fixture_probe.log`):
 | Check | Result | Log |
 |---|---|---|
 | `sh scripts/check-docs.sh` before N2-I docs | `documentation links checked: 563 relative links in 113 files, 0 missing` | `logs/n2i_docs_links_baseline.log` |
-| `sh scripts/check-docs.sh` after N2-I evidence set and `docs/README.md` index row | `documentation links checked: 586 relative links in 119 files, 0 missing` | `logs/n2i_docs_links.log` |
+| `sh scripts/check-docs.sh` after N2-I evidence set and `docs/README.md` index row | `documentation links checked: 590 relative links in 120 files, 0 missing` | `logs/n2i_docs_links.log` |
 | `git diff --check` / `git diff --cached --check` | clean; no whitespace errors | `logs/n2i_git_diff_check.log` |
 | Diff scope check | docs-only (`docs/evidence/N2I_PROVIDER_READINESS_2026-12-22/`, `docs/README.md`); no `crates/`, `patches/`, `scripts/`, `Cargo.*` changes | `logs/n2i_diff_scope.log` |
 
@@ -151,6 +151,20 @@ Results (`logs/n2i_fixture_probe.log`):
   (or a common handoff if one appears) without changing RAMforge code/pin.
 - Hub README is patched via GraphQL after closeout and read back; final
   readback recorded in issue #10 final report comment.
+
+## 6.1 Post-publication addendum (RAMforge N2-R closeout)
+
+After N2-I's first docs-only publication at
+`3c9ce1b15d8a58318378d931ef436950f3ca3c60`, RAMforge published N2-R code
+`795250e48cca8ee9f771104a64c3bc2fc72a935d` and docs
+`332d02b196f94c996e73c2c4c5bd03382a42695e`, and closed issue #22 at
+`2026-12-22T12:34:21Z` (final comment
+`#issuecomment-7951039953`). The published N2-R report retains the same five
+N2-I questions, confirms no provider change is requested, reports
+`effective_context_tokens`, and documents upstream context rounding. Answers and
+provider deliverables are unchanged; details in
+[`ADDENDUM_PUBLISHED_N2R_2026-12-22.md`](ADDENDUM_PUBLISHED_N2R_2026-12-22.md).
+No provider/RAMforge source/API/pin/native/model change was made.
 
 ## 7. Limitations
 

@@ -91,6 +91,7 @@ validation. **Manual validation: NOT TESTED.**
 | [`GAPS_OWNERSHIP_AND_DELIVERABLES.md`](GAPS_OWNERSHIP_AND_DELIVERABLES.md) | Prioritized provider deliverables (P0 required = none; P1 separate native NemoChonk prerequisites; P2 optional non-blocking docs/tests), already-satisfied list, RAMforge-owned responsibilities, native/platform dependencies, cross-repo decisions/questions, minimal prerequisites and validation scenarios VS1–VS12 |
 | [`VALIDATION_AND_GIT_STATE.md`](VALIDATION_AND_GIT_STATE.md) | Evidence classes, executed commands/results/logs, out-of-tree probe, exact Git revisions/state, preservation, limitations and publication status |
 | [`results/N2I_FINAL_REPORT.md`](results/N2I_FINAL_REPORT.md) | Final report summary with exact revisions, provider answers, tests run, limitations and publication status |
+| [`ADDENDUM_PUBLISHED_N2R_2026-12-22.md`](ADDENDUM_PUBLISHED_N2R_2026-12-22.md) | Post-publication addendum reconciling RAMforge's final N2-R publication (`795250e...` code / `332d02b...` docs, #22 closed `12:34:21Z`): same Q1–Q5, still no provider change required |
 
 Raw validation logs are under [`logs/`](logs/).
 
@@ -135,3 +136,9 @@ Raw validation logs are under [`logs/`](logs/).
   helper (no force push); exact final public commit SHA and Hub readback are
   recorded in issue #10 final comment and Project #6 README.
 - **Manual validation remains NOT TESTED; no model/inference/hardware claim.**
+- **Post-publication reconciliation:** RAMforge published N2-R code
+  `795250e48cca8ee9f771104a64c3bc2fc72a935d` + docs
+  `332d02b196f94c996e73c2c4c5bd03382a42695e` and closed #22 at
+  `2026-12-22T12:34:21Z`; see
+  [`ADDENDUM_PUBLISHED_N2R_2026-12-22.md`](ADDENDUM_PUBLISHED_N2R_2026-12-22.md).
+  Conclusions/Q1–Q5 answers unchanged.
