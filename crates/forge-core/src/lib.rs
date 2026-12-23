@@ -95,6 +95,11 @@ pub use gpu::expert::{
     CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
 };
 pub use gpu::expert_demand::{GpuExpertDemandExecution, GpuExpertDemandHandler};
+pub use gpu::expert_transfer::{
+    GpuExpertTransferCapabilities, GpuExpertTransferJob, GpuExpertTransferJobId,
+    GpuExpertTransferSnapshot, GpuExpertTransferState, GpuExpertTransferStats,
+    GPU_EXPERT_TRANSFER_CONTRACT_VERSION, MAX_EXPERT_TRANSFER_HISTORY,
+};
 pub use gpu::paged_kv::{
     GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvCopyObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvCowReport,
@@ -118,9 +123,9 @@ pub use gpu::{
     GpuHostStageReport, GpuLeaseMode, GpuMemoryAccess, GpuMemoryInfo, GpuMemoryOwnership,
     GpuMemoryPlacement, GpuObservation, GpuResourceFence, GpuResourceId, GpuResourceKind,
     GpuResourceLease, GpuRuntime, GpuRuntimeStats, GpuStream, GpuStreamInfo, GpuStreamKind,
-    GpuStreamState, GpuStreamingBinding, GpuSyncReport, GpuTransfer, GpuTransferDirection,
-    GpuTransferEndpoint, GpuTransferReport, GpuTransferRequest, DEFAULT_GPU_BUFFER_ALIGNMENT,
-    GPU_RUNTIME_CONTRACT_VERSION,
+    GpuStreamState, GpuStreamingBinding, GpuSyncReport, GpuTransfer, GpuTransferAccounting,
+    GpuTransferDirection, GpuTransferEndpoint, GpuTransferReport, GpuTransferRequest,
+    DEFAULT_GPU_BUFFER_ALIGNMENT, GPU_RUNTIME_CONTRACT_VERSION,
 };
 pub use graph::{Graph, NodeInfo, Plan, DEFAULT_GRAPH_CAPACITY};
 pub use memory::{Memory, SeqState, State};

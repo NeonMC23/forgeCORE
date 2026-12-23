@@ -600,6 +600,9 @@ mod tests {
         let operation_lease = registry
             .begin_operation(&[NativeStreamingResourceRef::new(11, 1)])
             .expect("operation lease");
+        operation_lease
+            .accumulate_completion_io(11, 1, 2, 4)
+            .expect("weighted completion I/O");
         let read_lease = registry
             .acquire_lease(11, 1, NativeStreamingLeaseMode::SharedRead)
             .expect("read lease");
@@ -825,5 +828,93 @@ mod tests {
         assert_eq!(registry.state().total_consumptions, 3);
         assert!(completion.is_destroyed());
         assert_eq!(registry.state().live_resources, 0);
+    }
+
+    #[test]
+    fn weighted_completion_io_is_promoted_once_after_proven_completion() {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let stream = runtime.default_stream(cpu).expect("default stream");
+        let registry = NativeStreamingRegistry::new();
+        let descriptor = |resource_id| NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::PagedKv,
+            resource_id,
+            resource_generation: 1,
+            tensor_name: Some(format!("block-{resource_id}")),
+            expert: None,
+            layer: None,
+            byte_size: 64,
+            alignment: 64,
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership: NativeStreamingOwnership::RuntimeOwned,
+            immutable: false,
+            device: Some(cpu),
+        };
+        for resource_id in [21, 22] {
+            registry
+                .register(
+                    descriptor(resource_id),
+                    Box::new(()),
+                    NativeBindingEvidence::default(),
+                )
+                .expect("register");
+        }
+        let operation_lease = registry
+            .begin_operation(&[
+                NativeStreamingResourceRef::new(21, 1),
+                NativeStreamingResourceRef::new(22, 1),
+            ])
+            .expect("operation lease");
+        operation_lease
+            .accumulate_completion_io(21, 1, 8, 0)
+            .expect("weighted reads");
+        operation_lease
+            .accumulate_completion_io(22, 1, 0, 3)
+            .expect("weighted writes");
+        assert!(operation_lease
+            .accumulate_completion_io(99, 1, 1, 1)
+            .is_err());
+        let read_lease = registry
+            .acquire_lease(21, 1, NativeStreamingLeaseMode::SharedRead)
+            .expect("read lease");
+        let write_lease = registry
+            .acquire_lease(22, 1, NativeStreamingLeaseMode::ExclusiveWrite)
+            .expect("write lease");
+        let fence = stream.record_fence().expect("completion fence");
+        let mut operation = GpuAsyncOperation::new(
+            fence,
+            vec![operation_lease],
+            vec![read_lease, write_lease],
+            Vec::new(),
+        )
+        .with_completion_consumption();
+        assert_eq!(registry.observation(21, 1).unwrap().consume_count, 0);
+        assert_eq!(registry.observation(21, 1).unwrap().write_count, 0);
+        assert_eq!(registry.observation(22, 1).unwrap().write_count, 0);
+        assert_eq!(registry.state().total_consumptions, 0);
+        assert_eq!(
+            operation.wait().expect("completion"),
+            GpuAsyncState::Completed
+        );
+        let observation_21 = registry.observation(21, 1).unwrap();
+        assert_eq!(observation_21.consume_count, 8);
+        assert_eq!(observation_21.read_count, 8);
+        assert_eq!(observation_21.write_count, 0);
+        let observation_22 = registry.observation(22, 1).unwrap();
+        assert_eq!(observation_22.consume_count, 0);
+        assert_eq!(observation_22.read_count, 0);
+        assert_eq!(observation_22.write_count, 3);
+        assert_eq!(registry.state().total_consumptions, 8);
+        // Repeated terminal observation must not double-apply custom weights.
+        assert_eq!(operation.wait().expect("repeat"), GpuAsyncState::Completed);
+        assert_eq!(registry.observation(21, 1).unwrap().consume_count, 8);
+        assert_eq!(registry.observation(22, 1).unwrap().write_count, 3);
+        assert_eq!(registry.state().total_consumptions, 8);
     }
 }

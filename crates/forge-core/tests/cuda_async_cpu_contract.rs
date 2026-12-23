@@ -251,6 +251,62 @@ fn event_fence_and_transfer_wait_timeout_contracts() {
 }
 
 #[test]
+fn transfer_accounting_promotes_bytes_only_after_completion_proof() {
+    let (runtime, cpu) = cpu_runtime();
+    let source = runtime
+        .allocate(
+            cpu,
+            GpuMemoryPlacement::HostPageable,
+            256,
+            64,
+            GpuMemoryAccess::ReadWrite,
+        )
+        .expect("source");
+    let destination = runtime
+        .allocate(
+            cpu,
+            GpuMemoryPlacement::HostPageable,
+            256,
+            64,
+            GpuMemoryAccess::ReadWrite,
+        )
+        .expect("destination");
+    source.write_host(0, &[0x5au8; 256]).expect("write source");
+    let stream = runtime.default_stream(cpu).expect("default stream");
+    let before = runtime.transfer_accounting().expect("accounting before");
+    // Rejected validation leaves completion accounting untouched.
+    assert!(matches!(
+        runtime.submit_transfer(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, 0),
+        ),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    assert_eq!(runtime.transfer_accounting().unwrap(), before);
+    let transfer = runtime
+        .submit_transfer(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, 256),
+        )
+        .expect("H2H transfer");
+    assert!(transfer.wait().expect("wait").completed);
+    let after = runtime.transfer_accounting().expect("accounting after");
+    assert_eq!(after.submitted_operations, before.submitted_operations + 1);
+    assert_eq!(after.submitted_bytes, before.submitted_bytes + 256);
+    assert_eq!(after.completed_operations, before.completed_operations + 1);
+    assert_eq!(after.completed_bytes, before.completed_bytes + 256);
+    assert_eq!(after.failed_operations, before.failed_operations);
+    assert_eq!(after.failed_bytes, before.failed_bytes);
+    assert_eq!(after.unknown_bytes, before.unknown_bytes);
+    assert_eq!(after.inflight_operations, before.inflight_operations);
+    let mut copied = [0u8; 256];
+    destination
+        .read_host(0, &mut copied)
+        .expect("read destination");
+    assert_eq!(copied, [0x5au8; 256]);
+}
+
+#[test]
 fn cpu_context_rejects_cuda_event_interop_truthfully() {
     set_log_quiet(true);
     let (runtime, cpu) = cpu_runtime();

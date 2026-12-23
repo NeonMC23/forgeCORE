@@ -1,0 +1,1606 @@
+//! FC-ASYNC-01 provider-owned asynchronous expert-transfer job primitive.
+//!
+//! This module is an additive, versioned contract above the R12.0 GPU runtime
+//! transfer/stream/event primitives. It accepts only an owned, runtime-minted
+//! `HostPinned` source and an owned `DeviceLocal` destination on the same
+//! runtime/device, retains both exact handles and generations for the full
+//! asynchronous interval, submits on a provider-owned transfer stream,
+//! records a provider-owned completion fence, and exposes targeted completion
+//! observation with idempotent terminal snapshots.
+//!
+//! Submission is never completion. Timeout returns `NotReady` and leaves the
+//! job pending and retained. Pending cancellation returns
+//! `CancellationUnsupported` and changes nothing. Any post-submission failure
+//! is `FailedRetained`: all ownership is retained, the process safety latch is
+//! armed, and no destructor frees potentially referenced GPU memory.
+//!
+//! The initial contract scope is H2D only (owned pinned host -> owned device
+//! buffer). Borrowed [`super::GpuExternalHostBuffer`] registrations, device
+//! views, D2H/D2D/H2H jobs and caller-supplied raw streams are excluded. No
+//! scheduler, prefetch policy, publication/binding or overlap claim is made.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::MutexGuard;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use forge_staging::gpu_driver as raw;
+
+use crate::gpu::safety::{
+    self, GpuFailure, GpuFailureSource, GpuOperationObservation, GpuOperationSafetyState,
+    GpuRecoveryRequirement,
+};
+use crate::gpu::{
+    GpuBackend, GpuBuffer, GpuDeviceId, GpuError, GpuMemoryAccess, GpuMemoryOwnership,
+    GpuMemoryPlacement, GpuResourceFence, GpuResourceId, GpuRuntime, GpuStream, GpuStreamKind,
+    GpuTransfer, GpuTransferDirection, GpuTransferReport, GpuTransferRequest, RuntimeInner,
+};
+
+/// Version of the additive FC-ASYNC-01 asynchronous expert-transfer contract.
+pub const GPU_EXPERT_TRANSFER_CONTRACT_VERSION: u32 = 1;
+
+/// Maximum number of terminal transfer-job metadata records retained by a
+/// runtime. Retained records are metadata only and never own resources.
+pub const MAX_EXPERT_TRANSFER_HISTORY: usize = 64;
+
+fn now_unix_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+fn saturating_add(value: &mut u64, amount: u64) {
+    *value = value.saturating_add(amount);
+}
+
+/// Provider-bound identity of one transfer job.
+///
+/// `runtime_epoch` distinguishes runtime incarnations in the same process;
+/// `(job_id, job_generation)` identifies the job within that runtime and lets
+/// history lookup reject stale/ab-used identity observations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GpuExpertTransferJobId {
+    pub runtime_epoch: u64,
+    pub job_id: u64,
+    pub job_generation: u64,
+}
+
+/// Terminal/pending state of an expert-transfer job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GpuExpertTransferState {
+    /// Submission accepted; completion is not proven and resources are retained.
+    Pending,
+    /// Completion proof obtained from the native transfer report and the
+    /// provider completion fence. Completion-associated retentions are released
+    /// exactly once.
+    Completed,
+    /// Post-submission failure/uncertainty. All ownership remains retained and
+    /// the process safety latch requires a restart.
+    FailedRetained,
+}
+
+/// Capability declaration of the FC-ASYNC-01 job class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GpuExpertTransferCapabilities {
+    pub contract_version: u32,
+    pub host_to_device: bool,
+    pub device_to_host: bool,
+    pub device_to_device: bool,
+    pub host_to_host: bool,
+    pub in_flight_cancellation: bool,
+    pub provider_owned_stream: bool,
+    pub provider_owned_completion_fence: bool,
+    pub borrowed_host_source: bool,
+    pub bounded_history_capacity: usize,
+}
+
+/// Immutable snapshot of one job's identity, state and accounting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuExpertTransferSnapshot {
+    pub contract_version: u32,
+    pub job_id: GpuExpertTransferJobId,
+    pub state: GpuExpertTransferState,
+    pub device: GpuDeviceId,
+    pub source_resource_id: GpuResourceId,
+    pub source_generation: u64,
+    pub source_offset: u64,
+    pub destination_resource_id: GpuResourceId,
+    pub destination_generation: u64,
+    pub destination_offset: u64,
+    pub byte_length: u64,
+    pub direction: GpuTransferDirection,
+    pub stream_id: u64,
+    pub native_operation_id: u64,
+    pub completion_event_id: u64,
+    pub submitted_ns: u64,
+    pub terminal_ns: Option<u64>,
+    pub wait_ns: u64,
+    pub duration_ns: u64,
+    /// Bytes accepted for asynchronous transfer.
+    pub submitted_bytes: u64,
+    /// Bytes proven complete. Always `0` until completion proof, then the full
+    /// requested length; a CUDA copy has no partial byte-progress contract.
+    pub completed_bytes: u64,
+    /// Bytes belonging to a failed-retained job (full length, never partial).
+    pub failed_bytes: u64,
+    /// Bytes whose completion was not proven as either completed or failed.
+    /// Currently `0` for live handles; retained in the contract for explicit
+    /// unknown-outcome accounting.
+    pub unknown_bytes: u64,
+    /// Submitted bytes still in flight while state is pending.
+    pub inflight_bytes: u64,
+    pub source_retained: bool,
+    pub destination_retained: bool,
+    pub retentions_released: bool,
+    pub failure: Option<GpuFailure>,
+}
+
+/// Bounded per-runtime job accounting and history counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GpuExpertTransferStats {
+    pub contract_version: u32,
+    pub submitted_jobs: u64,
+    pub submitted_bytes: u64,
+    pub completed_jobs: u64,
+    pub completed_bytes: u64,
+    pub failed_jobs: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub inflight_jobs: u64,
+    /// Pending plus failed-retained jobs whose retentions remain unresolved.
+    pub unresolved_jobs: u64,
+    /// Failed jobs retained until process restart.
+    pub retained_failed_jobs: u64,
+    pub history_capacity: usize,
+    pub history_entries: usize,
+    pub history_evictions: u64,
+}
+
+/// Internal runtime state shared by the job handles, history and shutdown gate.
+pub(crate) struct ExpertTransferRuntimeState {
+    history: VecDeque<GpuExpertTransferSnapshot>,
+    submitted_jobs: u64,
+    submitted_bytes: u64,
+    completed_jobs: u64,
+    completed_bytes: u64,
+    failed_jobs: u64,
+    failed_bytes: u64,
+    unknown_bytes: u64,
+    inflight_jobs: u64,
+    retained_failed_jobs: u64,
+    history_evictions: u64,
+}
+
+impl ExpertTransferRuntimeState {
+    pub(crate) fn new() -> Self {
+        Self {
+            history: VecDeque::with_capacity(MAX_EXPERT_TRANSFER_HISTORY),
+            submitted_jobs: 0,
+            submitted_bytes: 0,
+            completed_jobs: 0,
+            completed_bytes: 0,
+            failed_jobs: 0,
+            failed_bytes: 0,
+            unknown_bytes: 0,
+            inflight_jobs: 0,
+            retained_failed_jobs: 0,
+            history_evictions: 0,
+        }
+    }
+
+    fn push_history(&mut self, snapshot: GpuExpertTransferSnapshot) {
+        if self.history.len() >= MAX_EXPERT_TRANSFER_HISTORY {
+            self.history.pop_front();
+            saturating_add(&mut self.history_evictions, 1);
+        }
+        self.history.push_back(snapshot);
+    }
+}
+
+fn lock_job_state(inner: &RuntimeInner) -> MutexGuard<'_, ExpertTransferRuntimeState> {
+    inner
+        .expert_transfer_state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl RuntimeInner {
+    fn reserve_expert_transfer(&self, bytes: u64) -> Result<GpuExpertTransferJobId, GpuError> {
+        self.with_handle(|_| (raw::FGPU_OK, ()))?;
+        let job_id = self.next_transfer_job_id.fetch_add(1, Ordering::AcqRel);
+        if job_id == 0 || job_id == u64::MAX {
+            return Err(GpuError::Busy(
+                "expert transfer job identity space exhausted".to_string(),
+            ));
+        }
+        let identity = GpuExpertTransferJobId {
+            runtime_epoch: self.runtime_epoch(),
+            job_id,
+            job_generation: 1,
+        };
+        {
+            let mut state = lock_job_state(self);
+            saturating_add(&mut state.submitted_jobs, 1);
+            saturating_add(&mut state.submitted_bytes, bytes);
+            saturating_add(&mut state.inflight_jobs, 1);
+        }
+        self.unresolved_transfer_jobs.fetch_add(1, Ordering::AcqRel);
+        Ok(identity)
+    }
+
+    fn complete_expert_transfer(&self, snapshot: GpuExpertTransferSnapshot) {
+        let mut current = self.unresolved_transfer_jobs.load(Ordering::Acquire);
+        loop {
+            if current == 0 {
+                return;
+            }
+            match self.unresolved_transfer_jobs.compare_exchange_weak(
+                current,
+                current - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+        let mut state = lock_job_state(self);
+        if state.inflight_jobs > 0 {
+            state.inflight_jobs -= 1;
+        }
+        saturating_add(&mut state.completed_jobs, 1);
+        saturating_add(&mut state.completed_bytes, snapshot.completed_bytes);
+        state.push_history(snapshot);
+    }
+
+    fn fail_expert_transfer(&self, snapshot: GpuExpertTransferSnapshot) {
+        let mut state = lock_job_state(self);
+        if state.inflight_jobs > 0 {
+            state.inflight_jobs -= 1;
+        }
+        saturating_add(&mut state.failed_jobs, 1);
+        saturating_add(&mut state.failed_bytes, snapshot.failed_bytes);
+        saturating_add(&mut state.unknown_bytes, snapshot.unknown_bytes);
+        saturating_add(&mut state.retained_failed_jobs, 1);
+        state.push_history(snapshot);
+        // Deliberately do not decrement unresolved_transfer_jobs: a failed
+        // job retains ownership and blocks shutdown until process restart.
+    }
+}
+
+/// Provider-owned asynchronous expert transfer job handle.
+///
+/// The handle owns retained source/destination handles, the native transfer
+/// operation, the provider-owned stream and completion fence until completion
+/// is proven. A pending drop waits for terminal proof; a failed drop leaks all
+/// ownership fail-closed and leaves the runtime shutdown gate closed.
+pub struct GpuExpertTransferJob {
+    inner: std::sync::Arc<RuntimeInner>,
+    identity: GpuExpertTransferJobId,
+    device: GpuDeviceId,
+    source: Option<GpuBuffer>,
+    destination: Option<GpuBuffer>,
+    backend: Option<TransferBackend>,
+    state: GpuExpertTransferState,
+    snapshot: GpuExpertTransferSnapshot,
+    terminal_error: Option<GpuError>,
+    guard_active: bool,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl fmt::Debug for GpuExpertTransferJob {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GpuExpertTransferJob")
+            .field("job_id", &self.identity)
+            .field("device", &self.device)
+            .field("state", &self.state)
+            .field("source_retained", &self.source.is_some())
+            .field("destination_retained", &self.destination.is_some())
+            .field("snapshot", &self.snapshot)
+            .finish()
+    }
+}
+
+struct NativeTransferResources {
+    transfer: Option<GpuTransfer>,
+    stream: Option<GpuStream>,
+    fence: Option<GpuResourceFence>,
+}
+
+#[cfg(test)]
+struct SyntheticTransfer {
+    state: SyntheticTransferState,
+    auto_complete_on_wait: bool,
+    duration_ns: u64,
+}
+
+#[cfg(test)]
+enum SyntheticTransferState {
+    Pending,
+    Completed,
+    Failed(GpuError),
+}
+
+enum TransferBackend {
+    Native(NativeTransferResources),
+    #[cfg(test)]
+    Synthetic(SyntheticTransfer),
+}
+
+enum DriverPoll {
+    Pending,
+    Completed { wait_ns: u64, duration_ns: u64 },
+}
+
+fn failure_from_job_error(error: &GpuError) -> GpuFailure {
+    let code = unsafe { raw::fgpu_last_cuda_result() };
+    let cuda_code = (code != 0).then_some(code);
+    safety::failure_from_error(error, GpuFailureSource::StagingRuntime, cuda_code)
+}
+
+struct SnapshotResources<'a> {
+    source_info: &'a crate::gpu::GpuBufferInfo,
+    source_offset: u64,
+    destination_info: &'a crate::gpu::GpuBufferInfo,
+    destination_offset: u64,
+    byte_length: u64,
+}
+
+struct SnapshotNative {
+    stream_id: u64,
+    native_operation_id: u64,
+    completion_event_id: u64,
+    submitted_ns: u64,
+}
+
+impl GpuExpertTransferJob {
+    fn build_snapshot(
+        identity: GpuExpertTransferJobId,
+        device: GpuDeviceId,
+        resources: SnapshotResources<'_>,
+        native: SnapshotNative,
+    ) -> GpuExpertTransferSnapshot {
+        let SnapshotResources {
+            source_info,
+            source_offset,
+            destination_info,
+            destination_offset,
+            byte_length,
+        } = resources;
+        let SnapshotNative {
+            stream_id,
+            native_operation_id,
+            completion_event_id,
+            submitted_ns,
+        } = native;
+        GpuExpertTransferSnapshot {
+            contract_version: GPU_EXPERT_TRANSFER_CONTRACT_VERSION,
+            job_id: identity,
+            state: GpuExpertTransferState::Pending,
+            device,
+            source_resource_id: source_info.resource_id,
+            source_generation: source_info.generation,
+            source_offset,
+            destination_resource_id: destination_info.resource_id,
+            destination_generation: destination_info.generation,
+            destination_offset,
+            byte_length,
+            direction: GpuTransferDirection::HostToDevice,
+            stream_id,
+            native_operation_id,
+            completion_event_id,
+            submitted_ns,
+            terminal_ns: None,
+            wait_ns: 0,
+            duration_ns: 0,
+            submitted_bytes: byte_length,
+            completed_bytes: 0,
+            failed_bytes: 0,
+            unknown_bytes: 0,
+            inflight_bytes: byte_length,
+            source_retained: true,
+            destination_retained: true,
+            retentions_released: false,
+            failure: None,
+        }
+    }
+
+    /// Contract version implemented by this job.
+    pub fn contract_version(&self) -> u32 {
+        GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+    }
+
+    /// Provider-bound job identity (runtime epoch + job id/generation).
+    pub fn job_id(&self) -> GpuExpertTransferJobId {
+        self.identity
+    }
+
+    /// Capability declaration for this job class.
+    pub fn capabilities(&self) -> GpuExpertTransferCapabilities {
+        expert_transfer_capabilities()
+    }
+
+    /// Cached completion state without polling.
+    pub fn state(&self) -> GpuExpertTransferState {
+        self.state
+    }
+
+    /// Current immutable snapshot; terminal snapshots are stable and repeated
+    /// observation never double-releases resources or counters.
+    pub fn snapshot(&self) -> &GpuExpertTransferSnapshot {
+        &self.snapshot
+    }
+
+    /// Bounded failure record for a failed-retained job.
+    pub fn failure(&self) -> Option<&GpuFailure> {
+        self.snapshot.failure.as_ref()
+    }
+
+    /// Provider-owned completion fence for ordering compute/other streams after
+    /// this transfer without global synchronization. Available while the job is
+    /// pending or proven completed; unavailable once failed-retained.
+    pub fn completion_fence(&self) -> Option<&GpuResourceFence> {
+        if self.state == GpuExpertTransferState::FailedRetained {
+            return None;
+        }
+        match self.backend.as_ref()? {
+            TransferBackend::Native(resources) => resources.fence.as_ref(),
+            #[cfg(test)]
+            TransferBackend::Synthetic(_) => None,
+        }
+    }
+
+    /// Bounded safety observation for this job.
+    pub fn safety(&self) -> GpuOperationObservation {
+        let state = match self.state {
+            GpuExpertTransferState::Pending => GpuOperationSafetyState::InFlight,
+            GpuExpertTransferState::Completed => GpuOperationSafetyState::Completed,
+            GpuExpertTransferState::FailedRetained => GpuOperationSafetyState::FailedRetained,
+        };
+        GpuOperationObservation {
+            contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
+            state,
+            failure: self.snapshot.failure.clone(),
+            affected_resources: 2,
+            retained_operation_leases: u32::from(self.snapshot.source_retained),
+            retained_read_leases: u32::from(self.snapshot.source_retained),
+            retained_write_leases: u32::from(self.snapshot.destination_retained),
+            retained_tensors: 0,
+            retained_transfer_operations: u32::from(match self.backend.as_ref() {
+                Some(TransferBackend::Native(resources)) => resources.transfer.is_some(),
+                #[cfg(test)]
+                Some(TransferBackend::Synthetic(_)) => true,
+                None => false,
+            }),
+            recovery: if self.state == GpuExpertTransferState::FailedRetained {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+        }
+    }
+
+    fn validate_report_against(
+        snapshot: &GpuExpertTransferSnapshot,
+        report: &GpuTransferReport,
+    ) -> Result<(), GpuError> {
+        if report.completed
+            && report.source_resource_id == snapshot.source_resource_id
+            && report.source_generation == snapshot.source_generation
+            && report.destination_resource_id == snapshot.destination_resource_id
+            && report.destination_generation == snapshot.destination_generation
+            && report.byte_length == snapshot.byte_length
+            && report.direction == GpuTransferDirection::HostToDevice
+            && report.operation_id == snapshot.native_operation_id
+        {
+            return Ok(());
+        }
+        Err(GpuError::Internal(format!(
+            "native transfer completion report did not prove the exact expert transfer job {}",
+            snapshot.job_id.job_id
+        )))
+    }
+
+    fn poll_driver(&mut self) -> Result<DriverPoll, GpuError> {
+        let snapshot = self.snapshot.clone();
+        let backend = self
+            .backend
+            .as_mut()
+            .ok_or_else(|| GpuError::InvalidState("job backend is not retained".to_string()))?;
+        match backend {
+            TransferBackend::Native(resources) => {
+                let transfer = resources.transfer.as_ref().ok_or_else(|| {
+                    GpuError::InvalidState("native transfer operation is not retained".to_string())
+                })?;
+                let Some(report) = transfer.query()? else {
+                    return Ok(DriverPoll::Pending);
+                };
+                Self::validate_report_against(&snapshot, &report)?;
+                let fence = resources.fence.as_ref().ok_or_else(|| {
+                    GpuError::InvalidState("native completion fence is not retained".to_string())
+                })?;
+                match fence.query()? {
+                    crate::gpu::GpuEventState::Complete => Ok(DriverPoll::Completed {
+                        wait_ns: report.wait_ns,
+                        duration_ns: report.duration_ns,
+                    }),
+                    crate::gpu::GpuEventState::Pending => Ok(DriverPoll::Pending),
+                    crate::gpu::GpuEventState::NeverRecorded => Err(GpuError::InvalidState(
+                        "async expert transfer completion event was not recorded".to_string(),
+                    )),
+                }
+            }
+            #[cfg(test)]
+            TransferBackend::Synthetic(synthetic) => match &synthetic.state {
+                SyntheticTransferState::Pending => Ok(DriverPoll::Pending),
+                SyntheticTransferState::Completed => Ok(DriverPoll::Completed {
+                    wait_ns: 0,
+                    duration_ns: synthetic.duration_ns,
+                }),
+                SyntheticTransferState::Failed(error) => Err(error.clone()),
+            },
+        }
+    }
+
+    fn wait_driver(&mut self) -> Result<DriverPoll, GpuError> {
+        let snapshot = self.snapshot.clone();
+        let backend = self
+            .backend
+            .as_mut()
+            .ok_or_else(|| GpuError::InvalidState("job backend is not retained".to_string()))?;
+        match backend {
+            TransferBackend::Native(resources) => {
+                let transfer = resources.transfer.as_ref().ok_or_else(|| {
+                    GpuError::InvalidState("native transfer operation is not retained".to_string())
+                })?;
+                let report = transfer.wait()?;
+                Self::validate_report_against(&snapshot, &report)?;
+                let fence = resources.fence.as_ref().ok_or_else(|| {
+                    GpuError::InvalidState("native completion fence is not retained".to_string())
+                })?;
+                let fence_wait_ns = fence.wait()?;
+                Ok(DriverPoll::Completed {
+                    wait_ns: report.wait_ns.saturating_add(fence_wait_ns),
+                    duration_ns: report.duration_ns,
+                })
+            }
+            #[cfg(test)]
+            TransferBackend::Synthetic(synthetic) => {
+                if matches!(synthetic.state, SyntheticTransferState::Pending)
+                    && synthetic.auto_complete_on_wait
+                {
+                    synthetic.state = SyntheticTransferState::Completed;
+                }
+                match &synthetic.state {
+                    SyntheticTransferState::Pending => Ok(DriverPoll::Pending),
+                    SyntheticTransferState::Completed => Ok(DriverPoll::Completed {
+                        wait_ns: 0,
+                        duration_ns: synthetic.duration_ns,
+                    }),
+                    SyntheticTransferState::Failed(error) => Err(error.clone()),
+                }
+            }
+        }
+    }
+
+    fn mark_completed(
+        &mut self,
+        wait_ns: u64,
+        duration_ns: u64,
+    ) -> Result<GpuExpertTransferState, GpuError> {
+        // Release the provider-owned stream only after completion proof. With
+        // no pending operation left on the stream, release is a metadata
+        // destruction and does not synchronize the device or backend.
+        if let Some(TransferBackend::Native(resources)) = self.backend.as_mut() {
+            if let Some(mut stream) = resources.stream.take() {
+                if let Err(error) = stream.release() {
+                    resources.stream = Some(stream);
+                    return Err(error);
+                }
+                drop(stream);
+            }
+            // Dropping the completed GpuTransfer releases/prunes its native
+            // operation metadata exactly once.
+            let _ = resources.transfer.take();
+        }
+        // Completion-associated retentions release exactly once. The caller's
+        // own handles (if still held) remain independent.
+        let _ = self.source.take();
+        let _ = self.destination.take();
+        let terminal_ns = now_unix_ns();
+        self.state = GpuExpertTransferState::Completed;
+        self.terminal_error = None;
+        self.snapshot.state = GpuExpertTransferState::Completed;
+        self.snapshot.terminal_ns = Some(terminal_ns);
+        self.snapshot.wait_ns = wait_ns;
+        self.snapshot.duration_ns = duration_ns;
+        self.snapshot.completed_bytes = self.snapshot.byte_length;
+        self.snapshot.failed_bytes = 0;
+        self.snapshot.unknown_bytes = 0;
+        self.snapshot.inflight_bytes = 0;
+        self.snapshot.source_retained = false;
+        self.snapshot.destination_retained = false;
+        self.snapshot.retentions_released = true;
+        self.snapshot.failure = None;
+        if self.guard_active {
+            self.guard_active = false;
+            self.inner.complete_expert_transfer(self.snapshot.clone());
+        }
+        Ok(GpuExpertTransferState::Completed)
+    }
+
+    fn mark_failed(&mut self, error: &GpuError) -> Result<GpuExpertTransferState, GpuError> {
+        if self.state == GpuExpertTransferState::FailedRetained {
+            return Err(self.terminal_error.clone().unwrap_or_else(|| error.clone()));
+        }
+        if self.state == GpuExpertTransferState::Completed {
+            return Ok(GpuExpertTransferState::Completed);
+        }
+        let failure = failure_from_job_error(error);
+        safety::latch_process(&failure, 1, 2);
+        self.state = GpuExpertTransferState::FailedRetained;
+        self.terminal_error = Some(error.clone());
+        self.snapshot.state = GpuExpertTransferState::FailedRetained;
+        self.snapshot.terminal_ns = Some(now_unix_ns());
+        self.snapshot.completed_bytes = 0;
+        // A CUDA async copy exposes no partial byte completion. Terminal
+        // failure retains the full requested byte count as failed/unknown and
+        // never exposes destination bytes as valid.
+        self.snapshot.failed_bytes = self.snapshot.byte_length;
+        self.snapshot.unknown_bytes = 0;
+        self.snapshot.inflight_bytes = 0;
+        self.snapshot.source_retained = self.source.is_some();
+        self.snapshot.destination_retained = self.destination.is_some();
+        self.snapshot.retentions_released = false;
+        self.snapshot.failure = Some(failure);
+        // Keep guard_active true so RuntimeInner::shutdown keeps refusing.
+        self.inner.fail_expert_transfer(self.snapshot.clone());
+        Err(error.clone())
+    }
+
+    fn terminal_result(&self) -> Result<GpuExpertTransferState, GpuError> {
+        match self.state {
+            GpuExpertTransferState::Pending => Ok(GpuExpertTransferState::Pending),
+            GpuExpertTransferState::Completed => Ok(GpuExpertTransferState::Completed),
+            GpuExpertTransferState::FailedRetained => {
+                Err(self.terminal_error.clone().unwrap_or_else(|| {
+                    GpuError::InvalidState("expert transfer job failed".to_string())
+                }))
+            }
+        }
+    }
+
+    /// Poll completion without blocking. Completion transitions once and
+    /// releases completion-associated retentions exactly once; timeout is not
+    /// involved here. A failed job returns its stable terminal typed error.
+    pub fn query(&mut self) -> Result<GpuExpertTransferState, GpuError> {
+        if self.state != GpuExpertTransferState::Pending {
+            return self.terminal_result();
+        }
+        match self.poll_driver() {
+            Ok(DriverPoll::Pending) => Ok(GpuExpertTransferState::Pending),
+            Ok(DriverPoll::Completed {
+                wait_ns,
+                duration_ns,
+            }) => match self.mark_completed(wait_ns, duration_ns) {
+                Ok(state) => Ok(state),
+                Err(error) => self.mark_failed(&error),
+            },
+            Err(error) => self.mark_failed(&error),
+        }
+    }
+
+    /// Block until completion proof or terminal failure. Repeated calls after
+    /// completion return `Completed` idempotently.
+    pub fn wait(&mut self) -> Result<GpuExpertTransferState, GpuError> {
+        if self.state != GpuExpertTransferState::Pending {
+            return self.terminal_result();
+        }
+        match self.wait_driver() {
+            Ok(DriverPoll::Pending) => {
+                // A blocking native wait must eventually return completion or
+                // failure; a synthetic pending wait without auto-completion is
+                // treated as not-ready without changing state.
+                Err(GpuError::NotReady(
+                    "async expert transfer wait did not produce completion proof".to_string(),
+                ))
+            }
+            Ok(DriverPoll::Completed {
+                wait_ns,
+                duration_ns,
+            }) => match self.mark_completed(wait_ns, duration_ns) {
+                Ok(state) => Ok(state),
+                Err(error) => self.mark_failed(&error),
+            },
+            Err(error) => self.mark_failed(&error),
+        }
+    }
+
+    /// Poll completion until proven or until `timeout` elapses. Timeout returns
+    /// `NotReady` and leaves the job pending and retained.
+    pub fn wait_timeout(&mut self, timeout: Duration) -> Result<GpuExpertTransferState, GpuError> {
+        if self.state != GpuExpertTransferState::Pending {
+            return self.terminal_result();
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.query()? {
+                GpuExpertTransferState::Pending => {}
+                state => return Ok(state),
+            }
+            if Instant::now() >= deadline {
+                return Err(GpuError::NotReady(
+                    "async expert transfer wait timed out".to_string(),
+                ));
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+
+    /// Request cancellation. In-flight CUDA copy cancellation is unsupported;
+    /// a pending job returns `CancellationUnsupported` and remains pending and
+    /// retained. Completed jobs return `Completed`; failed jobs return their
+    /// stable terminal error. This method never fabricates `Cancelled`.
+    pub fn cancel(&mut self) -> Result<GpuExpertTransferState, GpuError> {
+        match self.state {
+            GpuExpertTransferState::Pending => Err(GpuError::CancellationUnsupported(
+                "in-flight CUDA expert transfer cancellation is not supported".to_string(),
+            )),
+            GpuExpertTransferState::Completed => Ok(GpuExpertTransferState::Completed),
+            GpuExpertTransferState::FailedRetained => self.terminal_result(),
+        }
+    }
+
+    #[cfg(test)]
+    fn synthetic_mark_completed(&mut self) {
+        if let Some(TransferBackend::Synthetic(synthetic)) = self.backend.as_mut() {
+            synthetic.state = SyntheticTransferState::Completed;
+        }
+    }
+
+    #[cfg(test)]
+    fn synthetic_mark_failed(&mut self, error: GpuError) {
+        if let Some(TransferBackend::Synthetic(synthetic)) = self.backend.as_mut() {
+            synthetic.state = SyntheticTransferState::Failed(error);
+        }
+    }
+}
+
+impl Drop for GpuExpertTransferJob {
+    fn drop(&mut self) {
+        if self.state == GpuExpertTransferState::Pending {
+            let _ = self.wait();
+        }
+        if self.state == GpuExpertTransferState::Completed {
+            // Retentions were already released once; dropping the remaining
+            // backend fence/synthetic marker is safe.
+            return;
+        }
+        // Failed-retained (or a pending job whose wait could not prove
+        // completion): never run destructors for retained ownership.
+        if let Some(backend) = self.backend.take() {
+            std::mem::forget(backend);
+        }
+        if let Some(source) = self.source.take() {
+            std::mem::forget(source);
+        }
+        if let Some(destination) = self.destination.take() {
+            std::mem::forget(destination);
+        }
+        // guard_active stays true / unresolved job counter stays non-zero.
+    }
+}
+
+impl Drop for TransferBackend {
+    fn drop(&mut self) {
+        // Let enum fields run their normal destructors on the safe paths
+        // (completed fence drop, synthetic marker drop). NativeTransferResources
+        // fields are Options so the fail-closed path can forget the whole enum.
+    }
+}
+
+fn expert_transfer_capabilities() -> GpuExpertTransferCapabilities {
+    GpuExpertTransferCapabilities {
+        contract_version: GPU_EXPERT_TRANSFER_CONTRACT_VERSION,
+        host_to_device: true,
+        device_to_host: false,
+        device_to_device: false,
+        host_to_host: false,
+        in_flight_cancellation: false,
+        provider_owned_stream: true,
+        provider_owned_completion_fence: true,
+        borrowed_host_source: false,
+        bounded_history_capacity: MAX_EXPERT_TRANSFER_HISTORY,
+    }
+}
+
+impl GpuRuntime {
+    /// FC-ASYNC-01 capability declaration for the asynchronous expert-transfer
+    /// job class.
+    pub fn expert_transfer_capabilities(&self) -> GpuExpertTransferCapabilities {
+        expert_transfer_capabilities()
+    }
+
+    /// Submit one provider-owned asynchronous pinned-host -> device expert
+    /// transfer job. All validation occurs before any native retention or GPU
+    /// work. Returned handles are always `Pending`, even if the copy finishes
+    /// immediately; completion requires targeted proof.
+    pub fn submit_expert_transfer(
+        &self,
+        source: &GpuBuffer,
+        source_offset: u64,
+        destination: &GpuBuffer,
+        destination_offset: u64,
+        byte_length: u64,
+    ) -> Result<GpuExpertTransferJob, GpuError> {
+        if !std::sync::Arc::ptr_eq(&self.inner, &source.inner)
+            || !std::sync::Arc::ptr_eq(&self.inner, &destination.inner)
+        {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer buffers belong to a different GPU runtime".to_string(),
+            ));
+        }
+        source.ensure_active()?;
+        destination.ensure_active()?;
+        if byte_length == 0 {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer byte length must be non-zero".to_string(),
+            ));
+        }
+        if source_offset > u64::MAX - byte_length || destination_offset > u64::MAX - byte_length {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer byte range overflows".to_string(),
+            ));
+        }
+        let source_info = source.info()?;
+        let destination_info = destination.info()?;
+        if source_info.resource_id == destination_info.resource_id {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer source and destination must differ".to_string(),
+            ));
+        }
+        if source.device() != destination.device() {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert transfer source device {} does not match destination device {}",
+                source.device().index(),
+                destination.device().index()
+            )));
+        }
+        if source_offset > source_info.byte_length
+            || byte_length > source_info.byte_length - source_offset
+        {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer source range is out of bounds".to_string(),
+            ));
+        }
+        if destination_offset > destination_info.byte_length
+            || byte_length > destination_info.byte_length - destination_offset
+        {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer destination range is out of bounds".to_string(),
+            ));
+        }
+        if source_info.placement != GpuMemoryPlacement::HostPinned
+            || source_info.ownership != GpuMemoryOwnership::Owned
+            || source_info.registered_host
+            || source_info.underlying_resource_id.is_some()
+        {
+            return Err(GpuError::Unsupported(
+                "expert transfer source must be an owned runtime-minted HostPinned buffer; \
+                 borrowed/external host registrations and pageable sources are excluded"
+                    .to_string(),
+            ));
+        }
+        if destination_info.placement != GpuMemoryPlacement::DeviceLocal
+            || destination_info.ownership != GpuMemoryOwnership::Owned
+            || destination_info.underlying_resource_id.is_some()
+        {
+            return Err(GpuError::Unsupported(
+                "expert transfer destination must be an owned runtime-minted DeviceLocal buffer; \
+                 device views and external registrations are excluded"
+                    .to_string(),
+            ));
+        }
+        if destination_info.access != GpuMemoryAccess::ReadWrite {
+            return Err(GpuError::InvalidArgument(
+                "expert transfer destination must be writable".to_string(),
+            ));
+        }
+        if !source_info.release_eligible || !destination_info.release_eligible {
+            return Err(GpuError::Busy(
+                "expert transfer source or destination has conflicting active operations, leases or bindings"
+                    .to_string(),
+            ));
+        }
+        let device_info = self.device_info(source.device())?;
+        if device_info.backend != GpuBackend::Cuda {
+            return Err(GpuError::Unsupported(
+                "expert transfer jobs require a CUDA device".to_string(),
+            ));
+        }
+        if !device_info.initialized {
+            return Err(GpuError::DeviceNotInitialized(
+                "expert transfer device has not been initialized".to_string(),
+            ));
+        }
+        if !device_info.available || !device_info.healthy {
+            return Err(GpuError::DeviceUnavailable(
+                "expert transfer device is unavailable".to_string(),
+            ));
+        }
+
+        let source_retained = source.retain_for_job()?;
+        let destination_retained = destination.retain_for_job()?;
+        let stream = match self.create_stream(source.device(), GpuStreamKind::Transfer) {
+            Ok(stream) => stream,
+            Err(error) => {
+                drop(source_retained);
+                drop(destination_retained);
+                return Err(error);
+            }
+        };
+        let transfer = match self.submit_transfer(
+            &stream,
+            GpuTransferRequest::between(
+                &source_retained,
+                source_offset,
+                &destination_retained,
+                destination_offset,
+                byte_length,
+            ),
+        ) {
+            Ok(transfer) => transfer,
+            Err(error) => {
+                if RuntimeInner::is_uncertain_error(&error) || safety::process_restart_required() {
+                    // Native submission may already own queued work/quarantine;
+                    // never run destructors on potentially referenced resources.
+                    std::mem::forget(source_retained);
+                    std::mem::forget(destination_retained);
+                    std::mem::forget(stream);
+                } else {
+                    drop(source_retained);
+                    drop(destination_retained);
+                    drop(stream);
+                }
+                return Err(error);
+            }
+        };
+        let operation_id = transfer.operation_id();
+        let initial_report = transfer.initial_report().clone();
+        let fence = match stream.record_fence() {
+            Ok(fence) => fence,
+            Err(error) => {
+                // Transfer accepted by native but completion can no longer be
+                // proven. Fail closed with process latch and leak every owner.
+                let failure = failure_from_job_error(&error);
+                safety::latch_process(&failure, 1, 2);
+                std::mem::forget(source_retained);
+                std::mem::forget(destination_retained);
+                std::mem::forget(stream);
+                std::mem::forget(transfer);
+                return Err(error);
+            }
+        };
+        let identity = match self.inner.reserve_expert_transfer(byte_length) {
+            Ok(identity) => identity,
+            Err(error) => {
+                let failure = failure_from_job_error(&error);
+                safety::latch_process(&failure, 1, 2);
+                std::mem::forget(source_retained);
+                std::mem::forget(destination_retained);
+                std::mem::forget(stream);
+                std::mem::forget(fence);
+                std::mem::forget(transfer);
+                return Err(error);
+            }
+        };
+        let stream_id = initial_report.stream_id;
+        let event_id = fence.event_id();
+        let snapshot = GpuExpertTransferJob::build_snapshot(
+            identity,
+            source.device(),
+            SnapshotResources {
+                source_info: &source_info,
+                source_offset,
+                destination_info: &destination_info,
+                destination_offset,
+                byte_length,
+            },
+            SnapshotNative {
+                stream_id,
+                native_operation_id: operation_id,
+                completion_event_id: event_id,
+                submitted_ns: initial_report.submit_ns,
+            },
+        );
+        Ok(GpuExpertTransferJob {
+            inner: std::sync::Arc::clone(&self.inner),
+            identity,
+            device: source.device(),
+            source: Some(source_retained),
+            destination: Some(destination_retained),
+            backend: Some(TransferBackend::Native(NativeTransferResources {
+                transfer: Some(transfer),
+                stream: Some(stream),
+                fence: Some(fence),
+            })),
+            state: GpuExpertTransferState::Pending,
+            snapshot,
+            terminal_error: None,
+            guard_active: true,
+            _not_send: PhantomData,
+        })
+    }
+
+    /// Bounded completion-time accounting and history counters for this
+    /// runtime's expert-transfer jobs.
+    pub fn expert_transfer_stats(&self) -> Result<GpuExpertTransferStats, GpuError> {
+        // Read-only metadata observation remains available after a safety latch.
+        self.inner.with_observation_raw(|_| (raw::FGPU_OK, ()))?;
+        let state = lock_job_state(&self.inner);
+        Ok(GpuExpertTransferStats {
+            contract_version: GPU_EXPERT_TRANSFER_CONTRACT_VERSION,
+            submitted_jobs: state.submitted_jobs,
+            submitted_bytes: state.submitted_bytes,
+            completed_jobs: state.completed_jobs,
+            completed_bytes: state.completed_bytes,
+            failed_jobs: state.failed_jobs,
+            failed_bytes: state.failed_bytes,
+            unknown_bytes: state.unknown_bytes,
+            inflight_jobs: state.inflight_jobs,
+            unresolved_jobs: self.inner.unresolved_transfer_jobs.load(Ordering::Acquire) as u64,
+            retained_failed_jobs: state.retained_failed_jobs,
+            history_capacity: MAX_EXPERT_TRANSFER_HISTORY,
+            history_entries: state.history.len(),
+            history_evictions: state.history_evictions,
+        })
+    }
+
+    /// Bounded terminal job history, oldest first. Entries are metadata-only
+    /// snapshots and never retain resources.
+    pub fn expert_transfer_history(&self) -> Result<Vec<GpuExpertTransferSnapshot>, GpuError> {
+        self.inner.with_observation_raw(|_| (raw::FGPU_OK, ()))?;
+        let state = lock_job_state(&self.inner);
+        Ok(state.history.iter().cloned().collect())
+    }
+
+    /// Look up a bounded terminal job record by provider identity. A foreign
+    /// runtime epoch is rejected, a mismatched job generation is rejected as
+    /// stale, and a not-yet-terminal or history-evicted id returns `None`.
+    pub fn expert_transfer_record(
+        &self,
+        identity: GpuExpertTransferJobId,
+    ) -> Result<Option<GpuExpertTransferSnapshot>, GpuError> {
+        self.inner.with_observation_raw(|_| (raw::FGPU_OK, ()))?;
+        if identity.runtime_epoch != self.inner.runtime_epoch() {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert transfer job belongs to runtime epoch {}, not {}",
+                identity.runtime_epoch,
+                self.inner.runtime_epoch()
+            )));
+        }
+        let state = lock_job_state(&self.inner);
+        for snapshot in &state.history {
+            if snapshot.job_id.job_id == identity.job_id {
+                if snapshot.job_id.job_generation != identity.job_generation {
+                    return Err(GpuError::StaleGeneration(format!(
+                        "expert transfer job {} generation {} is stale (current {})",
+                        identity.job_id, identity.job_generation, snapshot.job_id.job_generation
+                    )));
+                }
+                return Ok(Some(snapshot.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    fn submit_synthetic_expert_transfer(
+        &self,
+        source: &GpuBuffer,
+        destination: &GpuBuffer,
+        byte_length: u64,
+        auto_complete_on_wait: bool,
+    ) -> Result<GpuExpertTransferJob, GpuError> {
+        let source_info = source.info()?;
+        let destination_info = destination.info()?;
+        let source_retained = source.retain_for_job()?;
+        let destination_retained = destination.retain_for_job()?;
+        let identity = self.inner.reserve_expert_transfer(byte_length)?;
+        let snapshot = GpuExpertTransferJob::build_snapshot(
+            identity,
+            source.device(),
+            SnapshotResources {
+                source_info: &source_info,
+                source_offset: 0,
+                destination_info: &destination_info,
+                destination_offset: 0,
+                byte_length,
+            },
+            SnapshotNative {
+                stream_id: 0,
+                native_operation_id: 0,
+                completion_event_id: 0,
+                submitted_ns: now_unix_ns(),
+            },
+        );
+        Ok(GpuExpertTransferJob {
+            inner: std::sync::Arc::clone(&self.inner),
+            identity,
+            device: source.device(),
+            source: Some(source_retained),
+            destination: Some(destination_retained),
+            backend: Some(TransferBackend::Synthetic(SyntheticTransfer {
+                state: SyntheticTransferState::Pending,
+                auto_complete_on_wait,
+                duration_ns: 42,
+            })),
+            state: GpuExpertTransferState::Pending,
+            snapshot,
+            terminal_error: None,
+            guard_active: true,
+            _not_send: PhantomData,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::safety::process_safety_observation;
+    use crate::gpu::{GpuBackend, GpuMemoryAccess, GpuMemoryPlacement};
+
+    fn cpu_runtime() -> (GpuRuntime, GpuDeviceId) {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        (runtime, cpu)
+    }
+
+    fn cpu_pageable(runtime: &GpuRuntime, cpu: GpuDeviceId, bytes: u64) -> GpuBuffer {
+        runtime
+            .allocate(
+                cpu,
+                GpuMemoryPlacement::HostPageable,
+                bytes,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("pageable buffer")
+    }
+
+    #[test]
+    fn capabilities_and_public_validation_have_no_side_effects() {
+        let (runtime, cpu) = cpu_runtime();
+        let capabilities = runtime.expert_transfer_capabilities();
+        assert_eq!(capabilities.contract_version, 1);
+        assert!(capabilities.host_to_device);
+        assert!(!capabilities.device_to_host);
+        assert!(!capabilities.device_to_device);
+        assert!(!capabilities.host_to_host);
+        assert!(!capabilities.in_flight_cancellation);
+        assert!(!capabilities.borrowed_host_source);
+        assert_eq!(
+            capabilities.bounded_history_capacity,
+            MAX_EXPERT_TRANSFER_HISTORY
+        );
+
+        let source = cpu_pageable(&runtime, cpu, 128);
+        let destination = cpu_pageable(&runtime, cpu, 128);
+        let before = runtime.expert_transfer_stats().expect("stats");
+        assert!(matches!(
+            runtime.submit_expert_transfer(&source, 0, &destination, 0, 0),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            runtime.submit_expert_transfer(&source, 128, &destination, 0, 0),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            runtime.submit_expert_transfer(&source, 0, &source, 0, 64),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            runtime.submit_expert_transfer(&source, 120, &destination, 0, 16),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            runtime.submit_expert_transfer(&source, 0, &destination, 0, 64),
+            Err(GpuError::Unsupported(_))
+        ));
+        let other = GpuRuntime::new().expect("other runtime");
+        let other_cpu = other
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("other cpu")
+            .id;
+        let foreign = cpu_pageable(&other, other_cpu, 128);
+        assert!(matches!(
+            runtime.submit_expert_transfer(&source, 0, &foreign, 0, 64),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        let after = runtime.expert_transfer_stats().expect("stats");
+        assert_eq!(after.submitted_jobs, before.submitted_jobs);
+        assert_eq!(after.unresolved_jobs, 0);
+        assert_eq!(after.submitted_bytes, before.submitted_bytes);
+        assert!(runtime.expert_transfer_history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn synthetic_lifecycle_timeout_cancel_retention_and_shutdown_guard() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 256);
+        let mut destination = cpu_pageable(&runtime, cpu, 256);
+        let mut job = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 128, true)
+            .expect("synthetic job");
+        let identity = job.job_id();
+        assert_eq!(identity.runtime_epoch, runtime.runtime_epoch());
+        assert_eq!(identity.job_generation, 1);
+        assert_eq!(job.state(), GpuExpertTransferState::Pending);
+        assert_eq!(job.snapshot().submitted_bytes, 128);
+        assert_eq!(job.snapshot().completed_bytes, 0);
+        assert_eq!(job.snapshot().inflight_bytes, 128);
+        assert!(job.snapshot().source_retained);
+        assert!(job.snapshot().destination_retained);
+        assert!(!job.snapshot().retentions_released);
+        assert_eq!(job.query().unwrap(), GpuExpertTransferState::Pending);
+        assert!(matches!(
+            job.wait_timeout(Duration::from_millis(2)),
+            Err(GpuError::NotReady(_))
+        ));
+        assert_eq!(job.state(), GpuExpertTransferState::Pending);
+        assert!(matches!(
+            job.cancel(),
+            Err(GpuError::CancellationUnsupported(_))
+        ));
+        assert_eq!(job.state(), GpuExpertTransferState::Pending);
+        // Retained handles cannot be strictly released while the job holds them.
+        assert!(matches!(source.release(), Err(GpuError::Busy(_))));
+        assert!(matches!(destination.release(), Err(GpuError::Busy(_))));
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.submitted_jobs, 1);
+        assert_eq!(stats.submitted_bytes, 128);
+        assert_eq!(stats.inflight_jobs, 1);
+        assert_eq!(stats.unresolved_jobs, 1);
+        assert_eq!(stats.completed_bytes, 0);
+        assert!(
+            !runtime
+                .safety_observation()
+                .expect("runtime safety")
+                .can_shutdown
+        );
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        assert!(runtime.expert_transfer_record(identity).unwrap().is_none());
+
+        job.synthetic_mark_completed();
+        assert_eq!(job.query().unwrap(), GpuExpertTransferState::Completed);
+        assert_eq!(job.snapshot().completed_bytes, 128);
+        assert_eq!(job.snapshot().failed_bytes, 0);
+        assert_eq!(job.snapshot().inflight_bytes, 0);
+        assert!(!job.snapshot().source_retained);
+        assert!(!job.snapshot().destination_retained);
+        assert!(job.snapshot().retentions_released);
+        assert_eq!(job.wait().unwrap(), GpuExpertTransferState::Completed);
+        assert_eq!(job.cancel().unwrap(), GpuExpertTransferState::Completed);
+        assert_eq!(
+            job.wait_timeout(Duration::from_millis(1)).unwrap(),
+            GpuExpertTransferState::Completed
+        );
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.completed_jobs, 1);
+        assert_eq!(stats.completed_bytes, 128);
+        assert_eq!(stats.failed_bytes, 0);
+        assert_eq!(stats.inflight_jobs, 0);
+        assert_eq!(stats.unresolved_jobs, 0);
+        assert_eq!(stats.history_entries, 1);
+        assert!(
+            runtime
+                .safety_observation()
+                .expect("runtime safety")
+                .can_shutdown
+        );
+        let record = runtime
+            .expert_transfer_record(identity)
+            .unwrap()
+            .expect("terminal record");
+        assert_eq!(record.state, GpuExpertTransferState::Completed);
+        assert_eq!(record.completed_bytes, 128);
+        assert!(runtime
+            .expert_transfer_record(GpuExpertTransferJobId {
+                runtime_epoch: identity.runtime_epoch,
+                job_id: identity.job_id,
+                job_generation: 9,
+            })
+            .is_err());
+        // Completed retentions released once; caller handles remain independently releasable.
+        source.release().expect("source release after completion");
+        destination
+            .release()
+            .expect("destination release after completion");
+        // The completed job handle still exists; it holds no unresolved job.
+        runtime.shutdown().expect("shutdown after completion");
+        drop(job);
+    }
+
+    #[test]
+    fn synthetic_pending_drop_waits_and_completes_cleanly() {
+        let (runtime, cpu) = cpu_runtime();
+        let source = cpu_pageable(&runtime, cpu, 64);
+        let destination = cpu_pageable(&runtime, cpu, 64);
+        let job = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 64, true)
+            .expect("synthetic job");
+        assert_eq!(runtime.expert_transfer_stats().unwrap().unresolved_jobs, 1);
+        drop(job);
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.completed_jobs, 1);
+        assert_eq!(stats.completed_bytes, 64);
+        assert_eq!(stats.unresolved_jobs, 0);
+        assert_eq!(stats.inflight_jobs, 0);
+        runtime
+            .shutdown()
+            .expect("shutdown after pending drop drained");
+    }
+
+    #[test]
+    fn synthetic_history_is_bounded_and_identity_checked() {
+        let (runtime, cpu) = cpu_runtime();
+        let source = cpu_pageable(&runtime, cpu, 32);
+        let destination = cpu_pageable(&runtime, cpu, 32);
+        let mut ids = Vec::new();
+        for _ in 0..(MAX_EXPERT_TRANSFER_HISTORY + 5) {
+            let mut job = runtime
+                .submit_synthetic_expert_transfer(&source, &destination, 32, true)
+                .expect("synthetic job");
+            ids.push(job.job_id());
+            job.synthetic_mark_completed();
+            assert_eq!(job.query().unwrap(), GpuExpertTransferState::Completed);
+        }
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.history_entries, MAX_EXPERT_TRANSFER_HISTORY);
+        assert_eq!(stats.history_evictions, 5);
+        assert_eq!(
+            stats.completed_jobs,
+            (MAX_EXPERT_TRANSFER_HISTORY + 5) as u64
+        );
+        assert_eq!(
+            stats.completed_bytes,
+            ((MAX_EXPERT_TRANSFER_HISTORY + 5) * 32) as u64
+        );
+        let history = runtime.expert_transfer_history().unwrap();
+        assert_eq!(history.len(), MAX_EXPERT_TRANSFER_HISTORY);
+        assert_eq!(history.first().unwrap().job_id, ids[5]);
+        assert_eq!(history.last().unwrap().job_id, *ids.last().unwrap());
+        assert!(runtime.expert_transfer_record(ids[0]).unwrap().is_none());
+        assert!(runtime
+            .expert_transfer_record(*ids.last().unwrap())
+            .unwrap()
+            .is_some());
+        let latest = *ids.last().unwrap();
+        let stale = GpuExpertTransferJobId {
+            job_generation: latest.job_generation + 1,
+            ..latest
+        };
+        assert!(matches!(
+            runtime.expert_transfer_record(stale),
+            Err(GpuError::StaleGeneration(_))
+        ));
+        let foreign = GpuExpertTransferJobId {
+            runtime_epoch: latest.runtime_epoch + 1,
+            ..latest
+        };
+        assert!(matches!(
+            runtime.expert_transfer_record(foreign),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        let other = GpuRuntime::new().expect("other runtime");
+        assert_ne!(
+            other.runtime_epoch(),
+            runtime.runtime_epoch(),
+            "runtime epochs must be unique"
+        );
+    }
+
+    #[test]
+    fn synthetic_failure_retains_and_latches_process_in_child() {
+        if std::env::var_os("FORGE_ASYNC_FAILURE_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::expert_transfer::tests::synthetic_failure_retains_and_latches_process_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_ASYNC_FAILURE_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(status.success(), "child failure test failed: {status}");
+            assert!(!process_safety_observation().restart_required);
+            return;
+        }
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 128);
+        let mut destination = cpu_pageable(&runtime, cpu, 128);
+        let mut job = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 128, false)
+            .expect("synthetic job");
+        let identity = job.job_id();
+        job.synthetic_mark_failed(GpuError::Cuda("injected transfer failure".to_string()));
+        assert!(matches!(job.query(), Err(GpuError::Cuda(_))));
+        assert_eq!(job.state(), GpuExpertTransferState::FailedRetained);
+        assert_eq!(job.snapshot().failed_bytes, 128);
+        assert_eq!(job.snapshot().completed_bytes, 0);
+        assert!(job.snapshot().source_retained);
+        assert!(job.snapshot().destination_retained);
+        assert!(!job.snapshot().retentions_released);
+        assert!(job.completion_fence().is_none());
+        assert!(job.failure().is_some());
+        assert!(matches!(job.query(), Err(GpuError::Cuda(_))));
+        assert!(matches!(job.wait(), Err(GpuError::Cuda(_))));
+        assert!(matches!(job.cancel(), Err(GpuError::Cuda(_))));
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.failed_jobs, 1);
+        assert_eq!(stats.failed_bytes, 128);
+        assert_eq!(stats.completed_bytes, 0);
+        assert_eq!(stats.inflight_jobs, 0);
+        assert_eq!(stats.unresolved_jobs, 1);
+        assert_eq!(stats.retained_failed_jobs, 1);
+        assert_eq!(stats.history_entries, 1);
+        let record = runtime.expert_transfer_record(identity).unwrap().unwrap();
+        assert_eq!(record.state, GpuExpertTransferState::FailedRetained);
+        assert_eq!(record.failed_bytes, 128);
+        assert!(process_safety_observation().restart_required);
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        assert!(matches!(source.release(), Err(GpuError::Busy(_))));
+        assert!(matches!(destination.release(), Err(GpuError::Busy(_))));
+        // Dropping the failed handle must leak all retained ownership; the
+        // shutdown gate remains closed and counters are unchanged.
+        drop(job);
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        let after = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(after.failed_jobs, 1);
+        assert_eq!(after.failed_bytes, 128);
+        assert_eq!(after.unresolved_jobs, 1);
+        // Dropping the caller's own handles only drops their reference counts;
+        // the leaked failed job still owns one retained handle per resource.
+        drop(source);
+        drop(destination);
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+    }
+
+    #[test]
+    #[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+    fn cuda_expert_transfer_native_operation_history_is_pruned() {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cuda = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cuda && device.available)
+            .expect("CUDA device")
+            .id;
+        runtime.initialize_device(cuda).expect("initialize CUDA");
+        let source = runtime
+            .allocate_host_pinned(cuda, 4096)
+            .expect("pinned source");
+        let destination = runtime
+            .allocate_device(cuda, 4096)
+            .expect("device destination");
+        source.write_host(0, &[0x7bu8; 4096]).expect("write source");
+        let operation_count = || {
+            let mut count = 0u32;
+            let code =
+                unsafe { raw::fgpu_runtime_operation_count(runtime.inner.handle, &mut count) };
+            assert_eq!(code, raw::FGPU_OK);
+            count
+        };
+        assert_eq!(operation_count(), 0);
+        for _ in 0..(MAX_EXPERT_TRANSFER_HISTORY + 4) {
+            let mut job = runtime
+                .submit_expert_transfer(&source, 0, &destination, 0, 4096)
+                .expect("submit job");
+            assert_eq!(operation_count(), 1, "pending native operation is tracked");
+            assert_eq!(
+                job.wait_timeout(Duration::from_secs(10)).expect("job wait"),
+                GpuExpertTransferState::Completed
+            );
+            assert_eq!(
+                operation_count(),
+                0,
+                "completed operation metadata must be pruned immediately"
+            );
+        }
+        let stats = runtime.expert_transfer_stats().expect("stats");
+        assert_eq!(stats.history_entries, MAX_EXPERT_TRANSFER_HISTORY);
+        assert_eq!(stats.history_evictions, 4);
+        let mut source = source;
+        let mut destination = destination;
+        source.release().expect("release source");
+        destination.release().expect("release destination");
+        runtime.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    #[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+    fn cuda_expert_transfer_failure_injection_retains_and_blocks_shutdown_in_child() {
+        if std::env::var_os("FORGE_ASYNC_CUDA_FAILURE_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::expert_transfer::tests::cuda_expert_transfer_failure_injection_retains_and_blocks_shutdown_in_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("FORGE_ASYNC_CUDA_FAILURE_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(status.success(), "child CUDA failure test failed: {status}");
+            assert!(!process_safety_observation().restart_required);
+            return;
+        }
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cuda = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cuda && device.available)
+            .expect("CUDA device")
+            .id;
+        runtime.initialize_device(cuda).expect("initialize CUDA");
+        let source = runtime
+            .allocate_host_pinned(cuda, 64 * 1024)
+            .expect("pinned source");
+        let destination = runtime
+            .allocate_device(cuda, 64 * 1024)
+            .expect("device destination");
+        source
+            .write_host(0, &[0x5au8; 64 * 1024])
+            .expect("write source");
+        let mut job = runtime
+            .submit_expert_transfer(&source, 0, &destination, 0, 64 * 1024)
+            .expect("submit job");
+        let code =
+            unsafe { raw::fgpu_test_force_device_quarantine(runtime.inner.handle, cuda.index()) };
+        assert_eq!(code, raw::FGPU_OK);
+        let error = job.query().expect_err("quarantined job query must fail");
+        assert!(
+            matches!(error, GpuError::Cuda(_) | GpuError::DeviceUnavailable(_)),
+            "{error:?}"
+        );
+        assert_eq!(job.state(), GpuExpertTransferState::FailedRetained);
+        assert_eq!(job.snapshot().failed_bytes, 64 * 1024);
+        assert_eq!(job.snapshot().completed_bytes, 0);
+        assert!(job.snapshot().source_retained);
+        assert!(job.snapshot().destination_retained);
+        assert!(job.failure().is_some());
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        let accounting = runtime
+            .transfer_accounting()
+            .expect("accounting after failure");
+        assert_eq!(accounting.failed_bytes, 64 * 1024);
+        assert_eq!(accounting.completed_bytes, 0);
+        assert_eq!(accounting.unknown_bytes, 0);
+        assert_eq!(accounting.quarantined_operations, 1);
+        assert!(process_safety_observation().restart_required);
+        drop(job);
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        // Intentionally leak destination/runtime state in child.
+        drop(destination);
+        std::mem::forget(source);
+        std::mem::forget(runtime);
+    }
+}

@@ -1,0 +1,186 @@
+# FC-ASYNC-01 provider asynchronous expert-transfer job primitive
+
+**Status:** current reference for the additive FC-ASYNC-01 provider contract
+(contract version **1**). **Date:** 2026-12-23.
+**Scope:** forgeCORE provider primitive only; no RAMforge/Studio changes, no
+scheduler/prefetch/overlap policy, no publication/binding automation.
+**Manual validation:** **NOT TESTED**.
+
+Related design records (historical/design context): [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md),
+[`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md),
+[`FORGECORE_ASYNC_ARCHITECTURE.md`](FORGECORE_ASYNC_ARCHITECTURE.md),
+[`RESOURCE_OWNERSHIP_AND_COMPLETION.md`](RESOURCE_OWNERSHIP_AND_COMPLETION.md),
+[`IMPLEMENTATION_PHASE_PLAN.md`](IMPLEMENTATION_PHASE_PLAN.md).
+
+## 1. Contract surface
+
+The primitive lives in `forge_core::gpu::expert_transfer` and is re-exported at
+the crate root:
+
+- `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`
+- `MAX_EXPERT_TRANSFER_HISTORY = 64`
+- `GpuExpertTransferJob`, `GpuExpertTransferJobId`,
+  `GpuExpertTransferState`, `GpuExpertTransferSnapshot`,
+  `GpuExpertTransferCapabilities`, `GpuExpertTransferStats`
+- `GpuRuntime::{submit_expert_transfer, expert_transfer_capabilities,
+  expert_transfer_stats, expert_transfer_history, expert_transfer_record,
+  transfer_accounting, runtime_epoch}`
+- `GpuTransferAccounting` (completion-time runtime transfer accounting)
+- `GpuExpertTransferJob::{contract_version, job_id, capabilities, state,
+  snapshot, failure, completion_fence, safety, query, wait, wait_timeout,
+  cancel}`
+
+Existing public Rust signatures, contract versions, error enum variants and
+C struct layouts are preserved. Native backing additions in
+`forge-staging/native/gpu_runtime.{h,cpp}` are additive C ABI symbols/fields
+(`fgpu_buffer_retain`, `fgpu_transfer_release`,
+`fgpu_runtime_get_transfer_accounting`, `fgpu_runtime_operation_count`,
+`fgpu_transfer_accounting`); the pinned llama.cpp series/manifest remains
+**14 patches / 30 files** at `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
+(`b13531`).
+
+## 2. Initial scope and exclusions
+
+Enabled scope is **owned runtime-minted `HostPinned` source → owned
+runtime-minted writable `DeviceLocal` destination on the same runtime/device**,
+single-owner-thread use. Validation occurs before retention or GPU work:
+
+- same runtime, active handles, nonzero in-bounds ranges, writable destination,
+  distinct source/destination, same CUDA device initialized/available;
+- source must be `HostPinned` + `Owned` + not registered-host; borrowed
+  `GpuExternalHostBuffer` slices, pageable sources and external registrations
+  are rejected;
+- destination must be `DeviceLocal` + `Owned`; device views/external
+  registrations are rejected;
+- source/destination must have no conflicting active operations, leases or
+  bindings (`Busy` before native stream/resource mutation).
+
+Explicit exclusions/non-claims: D2H/D2D/H2H job variants, borrowed host
+sources, device views, caller-supplied raw streams/events, in-flight
+cancellation, automatic compute-stream publication/binding, schedulers,
+prefetch/backpressure/cache policy, multi-GPU/peer transfers, device-loss
+recovery, and any pipeline/overlap/performance claim. Legacy `GpuTransfer`
+auto-drain shutdown behavior is unchanged; the new job guard applies only to
+`GpuExpertTransferJob`.
+
+## 3. Lifecycle and identity
+
+States are `Pending → Completed | FailedRetained`:
+
+- **Submission is never completion.** `submit_expert_transfer` returns a
+  `Pending` handle even if the copy finishes immediately. Completion requires
+  both the native transfer report and the provider completion fence to prove
+  completion.
+- **Identity:** `GpuExpertTransferJobId { runtime_epoch, job_id,
+  job_generation }`. `runtime_epoch` is unique per live runtime incarnation in
+  the process; `job_id` is monotonic per runtime; `job_generation` is exactly
+  validated by history lookup (`StaleGeneration` on mismatch, `InvalidArgument`
+  on foreign runtime epoch).
+- **Retention:** each job explicitly retains source/destination handles using
+  native handle reference counts and owns the R12.0 transfer operation, a
+  provider-owned transfer stream and a provider-owned completion fence. Native
+  operation references hold source read + destination write until completion
+  proof; caller mutation/strict release/binding/publication/duplicate target
+  jobs are refused while pending. Caller `drop`/deferred drop while pending
+  releases only the caller's handle reference; the job keeps backing memory
+  alive until completion.
+- **Completion:** on proof, the provider releases completion-associated
+  retentions exactly once, releases the provider stream and prunes release-safe
+  native operation metadata. The destination is **not** automatically
+  bound/published; publication remains a separate owner-thread step.
+- **Failure:** any post-submission failure/uncertainty (native query/wait
+  failure, quarantine/device loss, completion fence not recorded, identity
+  mismatch, cleanup failure) transitions to `FailedRetained`: all ownership is
+  retained without running destructors, the process safety latch is armed, and
+  the typed error is stable under repeated observation. Source/destination bytes
+  and leases are never freed or published.
+- **Timeout/cancellation:** `wait_timeout` returns `NotReady` and leaves the job
+  pending/retained. `cancel` on a pending job returns
+  `CancellationUnsupported` and changes nothing; completed/failed jobs return
+  their terminal state/error idempotently. No `Cancelled`/`CancelRequested`
+  state is fabricated.
+- **Drop:** dropping a pending handle waits for terminal proof before releasing
+  ownership; a failed handle leaks all retained ownership and keeps the runtime
+  shutdown gate closed.
+
+## 4. Shutdown and bounded history
+
+- `GpuRuntime::shutdown` refuses with `Busy` while any job is unresolved
+  (pending or failed-retained); `safety_observation().can_shutdown` reflects
+  the gate. After proven completion and retention release, shutdown proceeds
+  normally. Shutdown is never treated as job completion or publication proof.
+- Per-runtime Rust terminal history is bounded at
+  `MAX_EXPERT_TRANSFER_HISTORY = 64` metadata-only `GpuExpertTransferSnapshot`
+  entries with explicit eviction accounting; it never owns resources. Oldest
+  evicted records return `None` from `expert_transfer_record`; live job handles
+  retain their own immutable terminal snapshot.
+- Native `Runtime::operations` is bounded by pruning released terminal
+  operations on completion/release (plus a hard cap of 4096 live/retained
+  records). Failed/quarantined records remain retained for safety diagnostics.
+
+## 5. Completion-time accounting
+
+- **Job-scoped accounting** (`GpuExpertTransferSnapshot` and
+  `GpuExpertTransferStats`): submitted bytes are recorded at acceptance;
+  completed bytes become nonzero only on proven completion; failed bytes are
+  recorded only on terminal `FailedRetained`; pending bytes remain in flight.
+  A single CUDA copy has no partial byte-progress contract (completed bytes are
+  `0` or the full requested length; failed jobs report the full failed/unknown
+  byte count, never a partial success).
+- **Native transfer accounting** (`GpuRuntime::transfer_accounting`,
+  `fgpu_transfer_accounting`): submitted/completed/failed/unknown bytes and
+  operation counts; completed/failed byte counters are promoted only on native
+  completion/failure proof. Existing `GpuRuntimeStats.transfer_*` fields remain
+  legacy request/submission accounting and are documented as such; new
+  consumers must use completion-time accounting for admission/backpressure.
+- **Streaming consumption counters:** dense async
+  (`GpuDenseStreaming::matmul_bound_async`), expert async
+  (`GpuExpertStreaming::mul_mat_id_selected_async`) and paged-KV async
+  store/attention (`GpuPagedKv::{store_layer_async, attn_layer_async}`) now
+  promote consume/read/write counts only after the completion fence proves
+  completion, exactly once. Synchronous paged-KV store/attention likewise defer
+  custom per-block completion I/O weights onto the retained operation lease
+  until `synchronize()`. Failed operations record zero consumption. Metadata
+  transfer byte fields remain queued-metadata accounting (separate from
+  completion-time data-transfer/consumption counters).
+
+## 6. Failure injection, event ownership and regressions
+
+- **F07 event ownership:** `Context::{cuda_record_event, cuda_wait_for_event,
+  cuda_record_completion_fence}` now validate event activity, runtime
+  incarnation epoch and CUDA device ordinal against the context's CUDA device
+  before native interop; mismatches return typed `InvalidArgument`/`Unsupported`
+  without quarantining a healthy context. CPU contexts retain truthful
+  `Unsupported`.
+- **Failure injection:** deterministic tests use a synthetic state machine for
+  timeout/cancel/idempotence/history/shutdown/accounting, and the existing
+  internal native test seam `fgpu_test_force_device_quarantine` on RTX 3050 for
+  post-submission native failure/quarantine/process-latch/shutdown-refusal.
+  Hardware device-loss/reset injection, cuda-error injection at every native
+  call, and quarantine recovery remain **not validated/unsupported**.
+- **Regressions preserved:** R11/R12/R13/R14/R15 CPU and RTX suites pass,
+  including legacy `GpuTransfer` shutdown-auto-drain behavior, async
+  dense/expert/paged paths, deferred release, paged ownership and safety latch
+  tests. See [`docs/evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md`](evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md).
+
+## 7. Finding disposition for initial H2D scope
+
+| Finding | Disposition |
+|---|---|
+| FC-ASYNC-F01 pending source/destination ownership | Resolved for initial H2D contract: owned pinned host only, explicit native handle retention + source read/destination write refs, borrowed host rejected, caller drop deferred, tests. |
+| FC-ASYNC-F02 job identity/epoch | Resolved: runtime epoch + monotonic job id/generation, history lookup foreign/stale rejection, stable terminal snapshots. |
+| FC-ASYNC-F03 cancellation semantics | Resolved: pending cancel explicitly unsupported and non-destructive; terminal cancel idempotent; no false cancellation proof. |
+| FC-ASYNC-F04 completion-time accounting | Resolved for job/transfer bytes and dense/expert/paged consumption/read/write counters; legacy submission stats remain documented request counters. |
+| FC-ASYNC-F05 bounded history | Resolved: bounded Rust metadata history + eviction counters; native terminal operation pruning/release + hard cap; tests on CPU/CUDA. |
+| FC-ASYNC-F06 shutdown semantics | Resolved for new job contract: worker shutdown guard refuses `Busy` while pending/failed-retained, no auto-drain completion proof, clean drain succeeds after proof, failure retains/latches/refuses. |
+| FC-ASYNC-F07 event ownership/device validation | Resolved: context event APIs validate runtime epoch/device ordinal before native calls; negative hardware regression added. |
+| FC-ASYNC-F08 paged-KV blockers / cross-thread group atomicity | Remains explicitly out of initial scope (B1/B2/B3/COW exclusions unchanged). |
+| FC-ASYNC-F09 failure injection/device loss | Bounded test-seam validation only; hardware device-loss/reset and recovery remain unsupported/untested. |
+| FC-ASYNC-F10 legacy staging/raw external pointer paths | Legacy staging helpers remain separate synchronous/advanced surfaces; excluded from the job contract. |
+
+**Readiness remains unchanged:** the provider primitive is implemented and
+locally validated for the documented H2D scope, but RAMforge adapter/policy
+integration, hardware fault-injection/device-loss matrix and separate
+authorization are still required for pipeline/overlap/production readiness.
+Manual validation remains **NOT TESTED**. This record does not claim Hub state
+was updated or that Stage 1 overall exit criteria are complete.

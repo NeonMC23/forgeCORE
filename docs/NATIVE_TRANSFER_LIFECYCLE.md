@@ -1,7 +1,19 @@
 # Native transfer lifecycle and state machine
 
-**Status:** **PROPOSAL ONLY — not implemented, not a public API/ABI, not implementation authorization.** This document distinguishes existing R12.0/R13 behavior from proposed future transfer-job semantics. Names for proposed states are descriptive design terms, not public enum/type names.  
+**Status:** **PROPOSAL ONLY — not implemented, not a public API/ABI, not implementation authorization** *(see 2026-12-23 implementation note below for the additive initial H2D job primitive)*. This document distinguishes existing R12.0/R13 behavior from proposed future transfer-job semantics. Names for proposed states are descriptive design terms, not public enum/type names.
 **Baseline:** forgeCORE public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c`; code/contract baseline `55166f9`; upstream `v0.5.0` `7fe450e...`; 14 patches / 29 files at `635cc40` (13/29 at RAMforge pin `55166f9`). **Manual validation:** **NOT TESTED**.
+
+**Implementation note (2026-12-23, FC-ASYNC-01):** the additive initial H2D
+provider job primitive now resolves `FC-ASYNC-F01`–`F07` for the documented
+owned-pinned-host → owned-device single-runtime/owner-thread scope, adds
+completion-time accounting and bounded history, and preserves the legacy
+`GpuTransfer` behavior. See
+[`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md) and
+[`evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/`](evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md).
+`F08`/B1/B2/B3/COW exclusions, `F09` hardware device-loss/fault-injection
+limits and `F10` legacy staging exclusions remain as described below; no
+pipeline/overlap/production claim is made and manual validation remains
+**NOT TESTED**.
 
 Cross-references: [`FORGECORE_ASYNC_ARCHITECTURE.md`](FORGECORE_ASYNC_ARCHITECTURE.md), [`RESOURCE_OWNERSHIP_AND_COMPLETION.md`](RESOURCE_OWNERSHIP_AND_COMPLETION.md), [`DESIGN_EVIDENCE_INDEX.md`](DESIGN_EVIDENCE_INDEX.md).
 

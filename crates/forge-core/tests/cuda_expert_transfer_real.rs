@@ -1,0 +1,415 @@
+//! FC-ASYNC-01 hardware validation for the asynchronous expert-transfer job
+//! contract. Ignored by default; requires the CUDA-enabled native build, CUDA
+//! runtime libraries, a working driver and a physical CUDA GPU.
+//!
+//!   FORGE_LLAMA_DIR=/var/tmp/forge-n22/native \
+//!   FORGE_LLAMA_BUILD_DIR=build-cuda \
+//!   cargo test -p forge-core --test cuda_expert_transfer_real --locked -- \
+//!     --ignored --nocapture --test-threads=1
+
+use std::time::Duration;
+
+use forge_core::{
+    GpuBackend, GpuDeviceId, GpuError, GpuExpertTransferJobId, GpuExpertTransferState,
+    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuRuntime, GpuStreamKind,
+    GpuTransferRequest, GPU_EXPERT_TRANSFER_CONTRACT_VERSION, MAX_EXPERT_TRANSFER_HISTORY,
+};
+
+fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
+    let runtime = GpuRuntime::new().expect("R12.0 GPU runtime");
+    let integration = runtime.ggml_integration().expect("ggml integration");
+    assert!(
+        matches!(
+            integration.status,
+            GpuGgmlIntegrationStatus::NativeCudaAvailable { .. }
+        ),
+        "native ggml CUDA backend unavailable: {:?}",
+        integration.status
+    );
+    let mapping = integration
+        .mappings
+        .iter()
+        .find_map(|state| match state {
+            GpuGgmlDeviceMappingState::Mapped(mapping) if mapping.backend == GpuBackend::Cuda => {
+                Some(mapping)
+            }
+            _ => None,
+        })
+        .expect("mapped CUDA device");
+    let initialized = runtime
+        .initialize_device(mapping.gpu_device)
+        .expect("initialize CUDA device");
+    assert!(initialized.available);
+    (runtime, mapping.gpu_device)
+}
+
+fn pattern(length: usize, seed: u8) -> Vec<u8> {
+    (0..length)
+        .map(|index| seed.wrapping_add((index as u8).wrapping_mul(29)))
+        .collect()
+}
+
+#[test]
+#[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+fn expert_transfer_h2d_lifecycle_accounting_ordering_and_validation() {
+    assert_eq!(GPU_EXPERT_TRANSFER_CONTRACT_VERSION, 1);
+    let (runtime, device) = mapped_cuda();
+    let bytes = 256 * 1024usize;
+    let data = pattern(bytes, 17);
+    let source = runtime
+        .allocate_host_pinned(device, bytes as u64)
+        .expect("pinned source");
+    let destination = runtime
+        .allocate_device(device, bytes as u64)
+        .expect("device destination");
+    source.write_host(0, &data).expect("write source");
+
+    // Pre-submission validation: borrowed external host registrations are
+    // excluded from asynchronous jobs and leave no accounting residue.
+    let before_stats = runtime.expert_transfer_stats().expect("stats");
+    let mut borrowed = vec![0u8; 128];
+    let external = runtime
+        .register_host(device, &mut borrowed)
+        .expect("register borrowed host");
+    let error = runtime
+        .submit_expert_transfer(external.buffer(), 0, &destination, 0, 128)
+        .expect_err("borrowed host must be rejected");
+    assert!(
+        matches!(error, GpuError::Unsupported(_)),
+        "unexpected borrowed-host error: {error:?}"
+    );
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source, 0, &destination, 0, 0),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source, bytes as u64 - 16, &destination, 0, 32),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    let host_destination = runtime
+        .allocate_host_pinned(device, 128)
+        .expect("host destination");
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source, 0, &host_destination, 0, 128),
+        Err(GpuError::Unsupported(_))
+    ));
+    let after_validation = runtime.expert_transfer_stats().expect("stats");
+    assert_eq!(after_validation.submitted_jobs, before_stats.submitted_jobs);
+    assert_eq!(
+        after_validation.submitted_bytes,
+        before_stats.submitted_bytes
+    );
+    drop(external);
+    let mut host_destination = host_destination;
+    host_destination
+        .release()
+        .expect("release host destination");
+
+    let before_accounting = runtime.transfer_accounting().expect("accounting");
+    let capabilities = runtime.expert_transfer_capabilities();
+    assert!(capabilities.host_to_device);
+    assert!(!capabilities.in_flight_cancellation);
+    assert!(!capabilities.borrowed_host_source);
+    assert_eq!(
+        capabilities.bounded_history_capacity,
+        MAX_EXPERT_TRANSFER_HISTORY
+    );
+
+    let mut job = runtime
+        .submit_expert_transfer(&source, 0, &destination, 0, bytes as u64)
+        .expect("submit expert transfer job");
+    let identity = job.job_id();
+    assert_eq!(identity.runtime_epoch, runtime.runtime_epoch());
+    assert_eq!(identity.job_generation, 1);
+    assert_eq!(job.state(), GpuExpertTransferState::Pending);
+    assert_eq!(job.snapshot().contract_version, 1);
+    assert_eq!(job.snapshot().submitted_bytes, bytes as u64);
+    assert_eq!(job.snapshot().completed_bytes, 0);
+    assert_eq!(job.snapshot().failed_bytes, 0);
+    assert_eq!(job.snapshot().inflight_bytes, bytes as u64);
+    assert!(job.snapshot().source_retained);
+    assert!(job.snapshot().destination_retained);
+    assert!(!job.snapshot().retentions_released);
+    assert!(job.snapshot().native_operation_id > 0);
+    assert!(job.snapshot().stream_id > 0);
+    assert!(job.snapshot().completion_event_id > 0);
+    assert!(job.completion_fence().is_some());
+
+    // Submission is not completion: native accounting promotes bytes only
+    // when completion is actually observed.
+    let after_submit = runtime.transfer_accounting().expect("accounting");
+    assert_eq!(
+        after_submit.submitted_bytes - before_accounting.submitted_bytes,
+        bytes as u64
+    );
+    assert_eq!(
+        after_submit.completed_bytes, before_accounting.completed_bytes,
+        "submission must not promote completed bytes"
+    );
+    assert_eq!(
+        after_submit.failed_bytes, before_accounting.failed_bytes,
+        "submission must not promote failed bytes"
+    );
+    let stats = runtime.expert_transfer_stats().expect("stats");
+    assert_eq!(stats.submitted_jobs, before_stats.submitted_jobs + 1);
+    assert_eq!(stats.inflight_jobs, 1);
+    assert_eq!(stats.unresolved_jobs, 1);
+    assert_eq!(stats.completed_bytes, before_stats.completed_bytes);
+
+    // Explicit retention: mutation, strict release, binding/publication and a
+    // duplicate target job are all refused while the job is pending.
+    assert!(matches!(
+        source.write_host(0, &data[..16]),
+        Err(GpuError::Busy(_))
+    ));
+    let mut source_probe = source;
+    let mut destination_probe = destination;
+    assert!(matches!(
+        destination_probe.lease_read(),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(source_probe.release(), Err(GpuError::Busy(_))));
+    assert!(matches!(
+        destination_probe.release(),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(
+        runtime.bind_streaming_resource(
+            &destination_probe,
+            forge_core::StreamingResourceKind::Expert
+        ),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source_probe, 0, &destination_probe, 0, 128),
+        Err(GpuError::Busy(_))
+    ));
+
+    // Pending cancellation is explicitly unsupported and changes nothing.
+    assert!(matches!(
+        job.cancel(),
+        Err(GpuError::CancellationUnsupported(_))
+    ));
+    assert_eq!(job.state(), GpuExpertTransferState::Pending);
+    assert!(job.snapshot().source_retained);
+    assert!(job.snapshot().destination_retained);
+    // Runtime shutdown refuses while the job remains unresolved.
+    assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+
+    // Targeted completion proof.
+    let state = job
+        .wait_timeout(Duration::from_secs(10))
+        .expect("expert transfer wait_timeout");
+    assert_eq!(state, GpuExpertTransferState::Completed);
+    let snapshot = job.snapshot().clone();
+    assert_eq!(snapshot.state, GpuExpertTransferState::Completed);
+    assert_eq!(snapshot.completed_bytes, bytes as u64);
+    assert_eq!(snapshot.failed_bytes, 0);
+    assert_eq!(snapshot.inflight_bytes, 0);
+    assert!(!snapshot.source_retained);
+    assert!(!snapshot.destination_retained);
+    assert!(snapshot.retentions_released);
+    assert!(snapshot.failure.is_none());
+    assert!(snapshot.terminal_ns.is_some());
+
+    // Repeated terminal observation is idempotent and never double-accounts.
+    assert_eq!(job.query().unwrap(), GpuExpertTransferState::Completed);
+    assert_eq!(job.wait().unwrap(), GpuExpertTransferState::Completed);
+    assert_eq!(job.cancel().unwrap(), GpuExpertTransferState::Completed);
+    let stats_after = runtime.expert_transfer_stats().expect("stats after");
+    assert_eq!(stats_after.completed_jobs, 1);
+    assert_eq!(stats_after.completed_bytes, bytes as u64);
+    assert_eq!(stats_after.failed_bytes, 0);
+    assert_eq!(stats_after.inflight_jobs, 0);
+    assert_eq!(stats_after.unresolved_jobs, 0);
+    assert_eq!(stats_after.history_entries, 1);
+    let record = runtime
+        .expert_transfer_record(identity)
+        .expect("record lookup")
+        .expect("terminal record");
+    assert_eq!(record.job_id, identity);
+    assert_eq!(record.completed_bytes, bytes as u64);
+    let stale = GpuExpertTransferJobId {
+        job_generation: identity.job_generation + 1,
+        ..identity
+    };
+    assert!(matches!(
+        runtime.expert_transfer_record(stale),
+        Err(GpuError::StaleGeneration(_))
+    ));
+    let foreign = GpuExpertTransferJobId {
+        runtime_epoch: identity.runtime_epoch + 1,
+        ..identity
+    };
+    assert!(matches!(
+        runtime.expert_transfer_record(foreign),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    let accounting = runtime.transfer_accounting().expect("accounting after");
+    assert_eq!(
+        accounting.completed_bytes - before_accounting.completed_bytes,
+        bytes as u64
+    );
+    assert_eq!(accounting.failed_bytes, before_accounting.failed_bytes);
+    assert_eq!(accounting.unknown_bytes, before_accounting.unknown_bytes);
+
+    // Ordering: a separate stream waits on the provider completion fence
+    // before reading the destination back through an independent D2H copy.
+    let read_stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("read stream");
+    job.completion_fence()
+        .expect("completed fence retained")
+        .wait_on_stream(&read_stream)
+        .expect("read stream waits on job completion fence");
+    let readback = runtime
+        .allocate_host_pinned(device, bytes as u64)
+        .expect("pinned readback");
+    let d2h = runtime
+        .submit_transfer(
+            &read_stream,
+            GpuTransferRequest::between(&destination_probe, 0, &readback, 0, bytes as u64),
+        )
+        .expect("D2H after job fence");
+    assert!(d2h.wait().expect("D2H wait").completed);
+    let mut copied = vec![0u8; bytes];
+    readback.read_host(0, &mut copied).expect("read D2H");
+    assert_eq!(copied, data);
+
+    // Source/destination remain caller-owned after completion and can be
+    // released strictly; a completed job does not publish/bind implicitly.
+    source_probe.release().expect("release source after job");
+    destination_probe
+        .release()
+        .expect("release destination after job");
+    let mut readback = readback;
+    readback.release().expect("release readback");
+    let mut read_stream = read_stream;
+    read_stream.release().expect("release read stream");
+    drop(job);
+    runtime.shutdown().expect("runtime shutdown after drain");
+}
+
+#[test]
+#[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+fn expert_transfer_deferred_release_pending_drop_and_history_bound() {
+    let (runtime, device) = mapped_cuda();
+    let bytes = 64 * 1024usize;
+    let data = pattern(bytes, 41);
+
+    // Deferred release: dropping caller source/destination handles while a job
+    // is pending must not free backing memory; the job's retained handles keep
+    // it alive until completion proof releases them.
+    {
+        let source = runtime
+            .allocate_host_pinned(device, bytes as u64)
+            .expect("pinned source");
+        let destination = runtime
+            .allocate_device(device, bytes as u64)
+            .expect("device destination");
+        source.write_host(0, &data).expect("write source");
+        let mut job = runtime
+            .submit_expert_transfer(&source, 0, &destination, 0, bytes as u64)
+            .expect("submit job");
+        drop(source);
+        drop(destination);
+        assert_eq!(runtime.expert_transfer_stats().unwrap().unresolved_jobs, 1);
+        assert!(runtime.stats().unwrap().current_owned_bytes > 0);
+        assert_eq!(
+            job.wait_timeout(Duration::from_secs(10))
+                .expect("job completion after caller drop"),
+            GpuExpertTransferState::Completed
+        );
+        let after = runtime.stats().expect("stats after completion");
+        assert_eq!(after.current_device_bytes, 0);
+        assert_eq!(after.current_pinned_bytes, 0);
+        assert_eq!(after.current_owned_bytes, 0);
+    }
+
+    // Pending Drop waits for terminal proof and releases retentions cleanly.
+    let source = runtime
+        .allocate_host_pinned(device, bytes as u64)
+        .expect("pinned source 2");
+    let destination = runtime
+        .allocate_device(device, bytes as u64)
+        .expect("device destination 2");
+    source.write_host(0, &data).expect("write source 2");
+    let job = runtime
+        .submit_expert_transfer(&source, 0, &destination, 0, bytes as u64)
+        .expect("submit drop-pending job");
+    drop(job);
+    let after_drop = runtime.expert_transfer_stats().expect("stats");
+    assert_eq!(after_drop.inflight_jobs, 0);
+    assert_eq!(after_drop.unresolved_jobs, 0);
+    assert_eq!(after_drop.completed_jobs, 2);
+    assert_eq!(after_drop.completed_bytes, (2 * bytes) as u64);
+    let mut source = source;
+    let mut destination = destination;
+    source.release().expect("release source 2");
+    destination.release().expect("release destination 2");
+
+    // Bounded terminal history: old metadata is evicted while a live job
+    // handle retains its own terminal snapshot and exact accounting.
+    let source = runtime
+        .allocate_host_pinned(device, 4096)
+        .expect("pinned history source");
+    let destination = runtime
+        .allocate_device(device, 4096)
+        .expect("history destination");
+    source
+        .write_host(0, &[0x33u8; 4096])
+        .expect("write history");
+    let before = runtime
+        .expert_transfer_stats()
+        .expect("stats before history");
+    let mut ids = Vec::new();
+    for _ in 0..(MAX_EXPERT_TRANSFER_HISTORY + 3) {
+        let mut job = runtime
+            .submit_expert_transfer(&source, 0, &destination, 0, 4096)
+            .expect("history job");
+        ids.push(job.job_id());
+        assert_eq!(
+            job.wait_timeout(Duration::from_secs(10))
+                .expect("history job wait"),
+            GpuExpertTransferState::Completed
+        );
+    }
+    let after = runtime
+        .expert_transfer_stats()
+        .expect("stats after history");
+    let total_after = before.history_entries + MAX_EXPERT_TRANSFER_HISTORY + 3;
+    let newly_evicted = total_after - MAX_EXPERT_TRANSFER_HISTORY;
+    let first_retained = newly_evicted - before.history_entries;
+    assert_eq!(after.history_entries, MAX_EXPERT_TRANSFER_HISTORY);
+    assert_eq!(
+        after.history_evictions,
+        before.history_evictions + newly_evicted as u64
+    );
+    assert_eq!(
+        after.completed_jobs,
+        before.completed_jobs + (MAX_EXPERT_TRANSFER_HISTORY + 3) as u64
+    );
+    assert_eq!(
+        after.completed_bytes,
+        before.completed_bytes + ((MAX_EXPERT_TRANSFER_HISTORY + 3) * 4096) as u64
+    );
+    let history = runtime.expert_transfer_history().expect("history");
+    assert_eq!(history.len(), MAX_EXPERT_TRANSFER_HISTORY);
+    assert!(first_retained > 0 && first_retained < ids.len());
+    assert_eq!(history.first().unwrap().job_id, ids[first_retained]);
+    assert_eq!(history.last().unwrap().job_id, *ids.last().unwrap());
+    assert!(runtime.expert_transfer_record(ids[0]).unwrap().is_none());
+    assert!(runtime
+        .expert_transfer_record(ids[first_retained - 1])
+        .unwrap()
+        .is_none());
+    assert!(runtime
+        .expert_transfer_record(*ids.last().unwrap())
+        .unwrap()
+        .is_some());
+    let mut source = source;
+    let mut destination = destination;
+    source.release().expect("release history source");
+    destination.release().expect("release history destination");
+    runtime.shutdown().expect("shutdown clean");
+}

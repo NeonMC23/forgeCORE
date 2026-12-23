@@ -1465,6 +1465,8 @@ impl NativeStreamingRegistry {
             resources: resources.to_vec(),
             metrics: Rc::clone(&self.metrics),
             quarantined: Cell::new(false),
+            completion_io: RefCell::new(BTreeMap::new()),
+            completion_recorded: Cell::new(false),
         })
     }
 
@@ -1484,30 +1486,6 @@ impl NativeStreamingRegistry {
             drop(state);
             self.metrics.borrow_mut().total_consumptions += delta;
         }
-        Ok(())
-    }
-
-    /// Add native paged-KV I/O counts. `reads` increments both `read_count`
-    /// and the aggregate consumption count; `writes` increments `write_count`.
-    pub(crate) fn record_io(
-        &self,
-        resource_id: u64,
-        generation: u64,
-        reads: u64,
-        writes: u64,
-    ) -> Result<(), StreamingError> {
-        if reads == 0 && writes == 0 {
-            return Ok(());
-        }
-        let inner = self.inner.borrow();
-        let core = Self::find_locked(&inner, resource_id, generation)?;
-        {
-            let mut state = core.state.borrow_mut();
-            state.consume_count += reads;
-            state.read_count += reads;
-            state.write_count += writes;
-        }
-        self.metrics.borrow_mut().total_consumptions += reads;
         Ok(())
     }
 
@@ -1953,6 +1931,8 @@ pub struct NativeStreamingOperationLease {
     resources: Vec<NativeStreamingResourceRef>,
     metrics: Rc<RefCell<SharedMetrics>>,
     quarantined: Cell<bool>,
+    completion_io: RefCell<BTreeMap<usize, (u64, u64)>>,
+    completion_recorded: Cell<bool>,
 }
 
 impl NativeStreamingOperationLease {
@@ -1960,21 +1940,81 @@ impl NativeStreamingOperationLease {
         &self.resources
     }
 
-    /// Account one read consumption for every resource covered by this
-    /// operation after its completion fence proved the work finished. This is
-    /// infallible and still safe after a resource was released while the
-    /// operation was in flight because the lease keeps the cores alive.
-    pub(crate) fn record_completed_consumption(&self) {
-        let mut accounted = 0u64;
-        for core in &self.cores {
-            let mut state = core.state.borrow_mut();
-            state.consume_count = state.consume_count.saturating_add(1);
-            state.read_count = state.read_count.saturating_add(1);
-            accounted = accounted.saturating_add(1);
+    /// Attach custom completion-time I/O weights to a resource covered by this
+    /// operation lease (used by paged-KV store/attention kernels). The counts
+    /// are not applied to observations or aggregate counters until
+    /// [`Self::record_completed_consumption`] proves completion. Misuse for a
+    /// resource outside the lease is rejected before any accounting mutation.
+    pub(crate) fn accumulate_completion_io(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+        reads: u64,
+        writes: u64,
+    ) -> Result<(), StreamingError> {
+        if reads == 0 && writes == 0 {
+            return Ok(());
         }
-        if accounted > 0 {
+        let index = self
+            .resources
+            .iter()
+            .position(|reference| {
+                reference.resource_id == resource_id
+                    && reference.resource_generation == resource_generation
+            })
+            .ok_or_else(|| {
+                StreamingError::InvalidArgument(format!(
+                    "completion I/O resource {resource_id} generation {resource_generation} is not covered by operation lease"
+                ))
+            })?;
+        let mut io = self.completion_io.borrow_mut();
+        let entry = io.entry(index).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(reads);
+        entry.1 = entry.1.saturating_add(writes);
+        Ok(())
+    }
+
+    /// Account completion-time consumption for every resource covered by this
+    /// operation after its completion fence proved the work finished. This is
+    /// in-flight-safe and infallible (even after release) because the lease
+    /// keeps resource cores alive. Repeated calls are idempotent.
+    ///
+    /// When weighted paged-KV I/O was attached, those exact read/write counts
+    /// are promoted; otherwise one shared-read consumption is recorded per
+    /// covered resource (dense/expert kernel contract).
+    pub(crate) fn record_completed_consumption(&self) {
+        if self.completion_recorded.replace(true) {
+            return;
+        }
+        let weighted = self.completion_io.borrow();
+        if weighted.is_empty() {
+            let mut accounted = 0u64;
+            for core in &self.cores {
+                let mut state = core.state.borrow_mut();
+                state.consume_count = state.consume_count.saturating_add(1);
+                state.read_count = state.read_count.saturating_add(1);
+                accounted = accounted.saturating_add(1);
+            }
+            if accounted > 0 {
+                let mut metrics = self.metrics.borrow_mut();
+                metrics.total_consumptions = metrics.total_consumptions.saturating_add(accounted);
+            }
+            return;
+        }
+        let mut accounted_reads = 0u64;
+        for (&index, &(reads, writes)) in weighted.iter() {
+            let Some(core) = self.cores.get(index) else {
+                continue;
+            };
+            let mut state = core.state.borrow_mut();
+            state.consume_count = state.consume_count.saturating_add(reads);
+            state.read_count = state.read_count.saturating_add(reads);
+            state.write_count = state.write_count.saturating_add(writes);
+            accounted_reads = accounted_reads.saturating_add(reads);
+        }
+        if accounted_reads > 0 {
             let mut metrics = self.metrics.borrow_mut();
-            metrics.total_consumptions = metrics.total_consumptions.saturating_add(accounted);
+            metrics.total_consumptions = metrics.total_consumptions.saturating_add(accounted_reads);
         }
     }
 

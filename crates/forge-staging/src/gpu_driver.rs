@@ -254,6 +254,20 @@ pub struct FgpuTransferReport {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+pub struct FgpuTransferAccounting {
+    pub submitted_operations: u64,
+    pub submitted_bytes: u64,
+    pub completed_operations: u64,
+    pub completed_bytes: u64,
+    pub failed_operations: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub inflight_operations: u64,
+    pub quarantined_operations: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FgpuStreamInfo {
     pub stream_id: u64,
     pub generation: u64,
@@ -423,6 +437,11 @@ extern "C" {
     ) -> c_int;
     pub fn fgpu_runtime_can_access_peer(runtime: u64, a: u32, b: u32, out: *mut u32) -> c_int;
     pub fn fgpu_runtime_get_stats(runtime: u64, out: *mut FgpuRuntimeStats) -> c_int;
+    pub fn fgpu_runtime_get_transfer_accounting(
+        runtime: u64,
+        out: *mut FgpuTransferAccounting,
+    ) -> c_int;
+    pub fn fgpu_runtime_operation_count(runtime: u64, out_count: *mut u32) -> c_int;
 
     pub fn fgpu_runtime_resource_count(runtime: u64, out_count: *mut u32) -> c_int;
     pub fn fgpu_runtime_resource_at(
@@ -499,6 +518,7 @@ extern "C" {
     ) -> c_int;
     pub fn fgpu_buffer_release(runtime: u64, id: u64, generation: u64) -> c_int;
     pub fn fgpu_buffer_drop(runtime: u64, id: u64, generation: u64) -> c_int;
+    pub fn fgpu_buffer_retain(runtime: u64, id: u64, generation: u64) -> c_int;
 
     pub fn fgpu_stream_create(
         runtime: u64,
@@ -562,6 +582,7 @@ extern "C" {
         operation: u64,
         out_report: *mut FgpuTransferReport,
     ) -> c_int;
+    pub fn fgpu_transfer_release(runtime: u64, operation: u64) -> c_int;
 
     pub fn fgpu_lease_acquire(
         runtime: u64,
@@ -648,6 +669,10 @@ mod tests {
 
         assert_eq!(size_of::<FgpuRuntimeStats>(), 336);
         assert_eq!(offset_of!(FgpuRuntimeStats, transfer_requests), 112);
+        assert_eq!(size_of::<FgpuTransferAccounting>(), 72);
+        assert_eq!(offset_of!(FgpuTransferAccounting, completed_bytes), 24);
+        assert_eq!(offset_of!(FgpuTransferAccounting, failed_bytes), 40);
+        assert_eq!(offset_of!(FgpuTransferAccounting, unknown_bytes), 48);
         assert_eq!(offset_of!(FgpuRuntimeStats, current_registered_bytes), 48);
         assert_eq!(offset_of!(FgpuRuntimeStats, host_read_bytes), 320);
         assert_eq!(offset_of!(FgpuRuntimeStats, driver_version), 328);

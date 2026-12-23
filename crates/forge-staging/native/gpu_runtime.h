@@ -231,6 +231,21 @@ typedef struct fgpu_transfer_report {
     uint32_t completed;
 } fgpu_transfer_report;
 
+// Additive completion-time transfer accounting. Submission counters in
+// fgpu_runtime_stats remain request accounting; bytes in this record move from
+// submitted to completed/failed only after native completion/failure proof.
+typedef struct fgpu_transfer_accounting {
+    uint64_t submitted_operations;
+    uint64_t submitted_bytes;
+    uint64_t completed_operations;
+    uint64_t completed_bytes;
+    uint64_t failed_operations;
+    uint64_t failed_bytes;
+    uint64_t unknown_bytes;
+    uint64_t inflight_operations;
+    uint64_t quarantined_operations;
+} fgpu_transfer_accounting;
+
 typedef struct fgpu_stream_info {
     uint64_t stream_id;
     uint64_t generation;
@@ -274,6 +289,9 @@ FGPU_API int32_t fgpu_runtime_initialize_device(uint64_t runtime, uint32_t index
 FGPU_API int32_t fgpu_runtime_device_memory(uint64_t runtime, uint32_t index, uint64_t * out_free, uint64_t * out_total);
 FGPU_API int32_t fgpu_runtime_can_access_peer(uint64_t runtime, uint32_t a, uint32_t b, uint32_t * out);
 FGPU_API int32_t fgpu_runtime_get_stats(uint64_t runtime, fgpu_runtime_stats * out);
+FGPU_API int32_t fgpu_runtime_get_transfer_accounting(uint64_t runtime,
+        fgpu_transfer_accounting * out);
+FGPU_API int32_t fgpu_runtime_operation_count(uint64_t runtime, uint32_t * out_count);
 
 FGPU_API int32_t fgpu_runtime_resource_count(uint64_t runtime, uint32_t * out_count);
 FGPU_API int32_t fgpu_runtime_resource_at(uint64_t runtime, uint32_t index, uint64_t * out_id, uint64_t * out_generation);
@@ -301,6 +319,11 @@ FGPU_API int32_t fgpu_buffer_read_host(uint64_t runtime, uint64_t id, uint64_t g
         uint64_t offset, void * out, uint64_t bytes);
 FGPU_API int32_t fgpu_buffer_release(uint64_t runtime, uint64_t id, uint64_t generation);
 FGPU_API int32_t fgpu_buffer_drop(uint64_t runtime, uint64_t id, uint64_t generation);
+// Additive handle retention: each live resource starts with one handle
+// reference. Retain increments it for an explicit provider-owned retention
+// (for example an async transfer job); drop decrements and defers native
+// release until the final handle reference drops.
+FGPU_API int32_t fgpu_buffer_retain(uint64_t runtime, uint64_t id, uint64_t generation);
 
 FGPU_API int32_t fgpu_stream_create(uint64_t runtime, uint32_t device_index, uint32_t kind, uint64_t * out_stream);
 FGPU_API int32_t fgpu_runtime_default_stream(uint64_t runtime, uint32_t device_index, uint64_t * out_stream);
@@ -329,6 +352,10 @@ FGPU_API int32_t fgpu_transfer_submit(uint64_t runtime,
 FGPU_API int32_t fgpu_transfer_query(uint64_t runtime, uint64_t operation, fgpu_transfer_report * out_report);
 FGPU_API int32_t fgpu_transfer_wait(uint64_t runtime, uint64_t operation, fgpu_transfer_report * out_report);
 FGPU_API int32_t fgpu_transfer_cancel(uint64_t runtime, uint64_t operation, fgpu_transfer_report * out_report);
+// Release one Rust-side operation handle. Pending operations remain tracked
+// until completion; terminal, non-quarantined operations are pruned so native
+// operation history stays bounded. Failed/quarantined operations are retained.
+FGPU_API int32_t fgpu_transfer_release(uint64_t runtime, uint64_t operation);
 
 FGPU_API int32_t fgpu_lease_acquire(uint64_t runtime, uint64_t resource_id, uint64_t generation,
         uint32_t mode, uint64_t * out_lease);

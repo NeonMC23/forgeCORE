@@ -242,10 +242,18 @@ fn native_cuda_dense_async_event_ordering_and_lifecycle() {
         .matmul_bound_async(1, 1, &activation)
         .expect("async matmul");
     assert_eq!(async_out.operation().state(), GpuAsyncState::Pending);
+    assert_eq!(
+        streaming.resource_observation(1, 1).unwrap().consume_count,
+        0,
+        "dense async enqueue must not increment consumption"
+    );
     let state = async_out
         .wait_timeout(Duration::from_secs(10))
         .expect("async matmul wait_timeout");
     assert_eq!(state, GpuAsyncState::Completed);
+    let completed_dense = streaming.resource_observation(1, 1).unwrap();
+    assert_eq!(completed_dense.consume_count, 1);
+    assert_eq!(completed_dense.read_count, 1);
     let transfer_report = transfer2.wait().expect("transfer2 completion");
     assert!(transfer_report.completed);
     // Completed cancel returns the completed state without error.
@@ -386,7 +394,6 @@ fn decode_one(context: &mut Context, vocab: u32, token: u32, position: u32) -> V
 fn native_cuda_model_context_completion_fence() {
     set_log_quiet(true);
     let (runtime, device) = mapped_cuda();
-    let _ = device;
     let gpu_info = forge_core::enumerate_devices()
         .into_iter()
         .find(|info| matches!(info.device_type, DeviceType::Gpu | DeviceType::Igpu))
@@ -451,6 +458,56 @@ fn native_cuda_model_context_completion_fence() {
         .cuda_wait_for_event(&explicit)
         .expect("context wait for explicit event");
 
+    // F07: event ownership/device validation rejects mismatched events with a
+    // typed error before native interop and keeps the healthy context usable.
+    let cpu_device = runtime
+        .devices()
+        .expect("devices")
+        .into_iter()
+        .find(|device| device.backend == GpuBackend::Cpu)
+        .expect("cpu device")
+        .id;
+    let cpu_event = runtime.create_event(cpu_device).expect("cpu event");
+    assert!(matches!(
+        context.cuda_record_event(&cpu_event),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        context.cuda_wait_for_event(&cpu_event),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    let other_runtime = GpuRuntime::new().expect("second runtime");
+    let other_mapping = other_runtime
+        .ggml_integration()
+        .expect("second integration")
+        .mappings
+        .into_iter()
+        .find_map(|state| match state {
+            GpuGgmlDeviceMappingState::Mapped(mapping) if mapping.backend == GpuBackend::Cuda => {
+                Some(mapping)
+            }
+            _ => None,
+        })
+        .expect("second mapped CUDA device");
+    other_runtime
+        .initialize_device(other_mapping.gpu_device)
+        .expect("initialize second runtime CUDA device");
+    let foreign_event = other_runtime
+        .create_event(other_mapping.gpu_device)
+        .expect("foreign runtime event");
+    assert!(matches!(
+        context.cuda_record_event(&foreign_event),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        context.cuda_wait_for_event(&foreign_event),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    assert_eq!(
+        context.safety_observation().health,
+        forge_core::GpuScopeHealth::Healthy
+    );
+
     // Parity against a fresh CUDA context executing the same token with the
     // ordinary synchronous read path.
     let mut context_b = Context::open(&model, &opts).expect("second CUDA context");
@@ -458,7 +515,14 @@ fn native_cuda_model_context_completion_fence() {
     let diff = max_abs_diff(&logits, &logits_b);
     assert!(diff <= 1e-4, "CUDA decode parity diff={diff}");
 
-    drop((host, target, stream));
+    drop((
+        host,
+        target,
+        stream,
+        cpu_event,
+        foreign_event,
+        other_runtime,
+    ));
     runtime.shutdown().expect("runtime shutdown");
 }
 
@@ -537,6 +601,21 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
     let mut async_expert = experts_session
         .mul_mat_id_selected_async(tensor_name, &activation, &ids, n_used)
         .expect("async MUL_MAT_ID");
+    assert_eq!(
+        experts_session
+            .resource_observation(refs[0].resource_id, 1)
+            .unwrap()
+            .consume_count,
+        0,
+        "expert async enqueue must not increment consumption"
+    );
+    assert_eq!(
+        experts_session
+            .resource_observation(refs[2].resource_id, 1)
+            .unwrap()
+            .consume_count,
+        0
+    );
     let state = async_expert
         .wait_timeout(Duration::from_secs(10))
         .expect("expert async wait_timeout");
@@ -640,12 +719,24 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
     let mut store_op = gpu
         .store_layer_async(0, 0, &positions, &store_k, &store_v)
         .expect("async paged store");
+    let before_store = gpu.block_observation(5001, 1).unwrap().observation;
+    assert_eq!(
+        before_store.write_count, 0,
+        "paged async store write accounting must wait for completion"
+    );
+    assert_eq!(
+        before_store.consume_count, 0,
+        "paged async store enqueue must not increment consumption"
+    );
     assert_eq!(
         store_op
             .wait_timeout(Duration::from_secs(10))
             .expect("store wait_timeout"),
         GpuAsyncState::Completed
     );
+    let after_store = gpu.block_observation(5001, 1).unwrap().observation;
+    assert_eq!(after_store.write_count, positions.len() as u64);
+    assert_eq!(after_store.consume_count, 0);
     gpu.bind_sequence(0, 2, 1, &[42], 2)
         .expect("update committed tokens");
 
@@ -660,11 +751,27 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
         .attn_layer_async(0, &q_tensor, &q_positions, &q_seq_ids, true, scale)
         .expect("async paged attention");
     assert_eq!(
+        gpu.block_observation(5001, 1)
+            .unwrap()
+            .observation
+            .read_count,
+        0,
+        "paged async attention read accounting must wait for completion"
+    );
+    assert_eq!(
         attn_async
             .wait_timeout(Duration::from_secs(10))
             .expect("attn wait_timeout"),
         GpuAsyncState::Completed
     );
+    let after_attn = gpu.block_observation(5001, 1).unwrap().observation;
+    assert_eq!(
+        after_attn.read_count,
+        2 * layout.n_head as u64,
+        "completion promotes exact per-head reads"
+    );
+    assert_eq!(after_attn.consume_count, after_attn.read_count);
+    assert_eq!(after_attn.write_count, positions.len() as u64);
     let attn_out = attn_async.wait().expect("attn output");
     let got = attn_out.to_vec_f32().expect("download attention");
     // CPU reference for one query token at position 1, causal over 2 tokens.

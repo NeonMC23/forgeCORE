@@ -14,6 +14,17 @@ campaign. Its provider proposal and convergence status are documentation only:
 see `docs/RAMFORGE_PROVIDER_CONTRACT.md` and
 `docs/adr/0002-async-provider-contract-design.md`.
 
+**FC-ASYNC-01 provider job note (2026-12-23):** the additive initial H2D
+asynchronous expert-transfer job primitive is implemented under contract
+version 1 (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`) with completion-time
+accounting and bounded history; see
+[`docs/FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md). The
+native llama.cpp manifest/pin is unchanged; `forge-staging` adds additive GPU
+runtime C ABI functions/accounting only. Existing public APIs, layouts and
+contract versions are preserved. This does not change the design note's
+non-authorization or pipeline/overlap/production readiness verdicts; manual
+validation is **NOT TESTED**.
+
 **Current native series note (2026-12-22, N2.2):** pinned upstream is tag
 `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated from `v0.5.0`
 `7fe450e19305b828c199d602c23a8337aaa1f03b`); the verified adapted series is
@@ -402,6 +413,31 @@ lockstep.
   code baseline `52dd15a`). See
   [`R15_NATIVE_OPERATION_SAFETY.md`](R15_NATIVE_OPERATION_SAFETY.md) and
   [`R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md`](R15_1_NATIVE_OPERATION_SAFETY_CORRECTIONS.md).
+- **Asynchronous expert-transfer job primitive (FC-ASYNC-01, contract version 1):**
+  root `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`,
+  `MAX_EXPERT_TRANSFER_HISTORY = 64`, `GpuExpertTransferJob`,
+  `GpuExpertTransferJobId`, `GpuExpertTransferState`,
+  `GpuExpertTransferSnapshot`, `GpuExpertTransferCapabilities`,
+  `GpuExpertTransferStats`, and `GpuTransferAccounting`. Runtime:
+  `GpuRuntime::{submit_expert_transfer, expert_transfer_capabilities,
+  expert_transfer_stats, expert_transfer_history, expert_transfer_record,
+  transfer_accounting, runtime_epoch}`. Job handle:
+  `{contract_version, job_id, capabilities, state, snapshot, failure,
+  completion_fence, safety, query, wait, wait_timeout, cancel}`. Initial scope
+  is owned runtime-minted `HostPinned` → owned writable `DeviceLocal` H2D on
+  one runtime/device/owner thread; borrowed `GpuExternalHostBuffer` sources,
+  views, D2H/D2D/H2H, in-flight cancellation, scheduler/publication policy and
+  overlap are excluded. Submission returns `Pending`; completion requires the
+  native report and provider completion fence; post-submission failure retains
+  ownership and latches terminal process safety; runtime shutdown refuses
+  `Busy` while unresolved jobs exist. Completion-time job/runtime byte
+  accounting, dense/expert/paged async consumption counters, synchronous paged
+  completion I/O promotion and bounded job/native operation history are
+  included. Context CUDA event APIs validate event runtime epoch/device
+  ownership before native interop. Existing public APIs, layouts and contract
+  versions are unchanged; pinned native llama.cpp series/manifest is unchanged
+  (14 patches / 30 files). See
+  [`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime

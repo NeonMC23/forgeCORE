@@ -559,6 +559,16 @@ fn native_cuda_external_paged_kv_standalone_attention_append_and_lifecycle() {
         let op = gpu
             .store_layer(0, layer, &prefix_positions, &k_tensor, &v_tensor)
             .expect("store prefix layer");
+        if layer == 0 {
+            assert_eq!(
+                gpu.block_observation(2001, 1)
+                    .unwrap()
+                    .observation
+                    .write_count,
+                0,
+                "synchronous paged store accounting must wait for synchronize"
+            );
+        }
         assert_eq!(op.n_tokens, 3);
         assert_eq!(
             op.metadata_transfer_bytes,
@@ -568,6 +578,20 @@ fn native_cuda_external_paged_kv_standalone_attention_append_and_lifecycle() {
         assert_eq!(op.v_payload_copy_bytes, 0);
     }
     gpu.synchronize().unwrap();
+    assert_eq!(
+        gpu.block_observation(2001, 1)
+            .unwrap()
+            .observation
+            .write_count,
+        4
+    );
+    assert_eq!(
+        gpu.block_observation(2002, 1)
+            .unwrap()
+            .observation
+            .write_count,
+        2
+    );
 
     // Extend the logical table and append positions 3 and 4 across the page boundary.
     gpu.bind_sequence(0, 2, 1, &block_ids, 5)
@@ -633,10 +657,42 @@ fn native_cuda_external_paged_kv_standalone_attention_append_and_lifecycle() {
             &q_values,
         )
         .unwrap();
+        let reads_before_attn: u64 = refs
+            .iter()
+            .map(|&(id, generation)| {
+                gpu.block_observation(id, generation)
+                    .unwrap()
+                    .observation
+                    .read_count
+            })
+            .sum();
         let output = gpu
             .attn_layer(layer, &q_tensor, &q_positions, &q_seq_ids, true, scale)
             .expect("standalone paged attention");
+        let reads_before_sync: u64 = refs
+            .iter()
+            .map(|&(id, generation)| {
+                gpu.block_observation(id, generation)
+                    .unwrap()
+                    .observation
+                    .read_count
+            })
+            .sum();
+        assert_eq!(
+            reads_before_sync, reads_before_attn,
+            "synchronous paged attention accounting must wait for synchronize"
+        );
         gpu.synchronize().unwrap();
+        let reads_after_sync: u64 = refs
+            .iter()
+            .map(|&(id, generation)| {
+                gpu.block_observation(id, generation)
+                    .unwrap()
+                    .observation
+                    .read_count
+            })
+            .sum();
+        assert!(reads_after_sync > reads_before_attn);
         let got = output.to_vec_f32().unwrap();
         let expected = cpu_paged_attention_reference(
             layer,

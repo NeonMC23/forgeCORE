@@ -641,29 +641,12 @@ impl GpuDenseStreaming {
                 return Err(error);
             }
         };
-        if let Err(error) =
-            self.registry
-                .record_consumption(resource_id, resource_generation, true, false)
-        {
-            let record_error = map_streaming_error(error);
-            return match fence.wait() {
-                Ok(_) => {
-                    drop(read_lease);
-                    drop(operation_lease);
-                    Err(record_error)
-                }
-                Err(wait_error) => {
-                    std::mem::forget(fence);
-                    std::mem::forget(output);
-                    std::mem::forget(read_lease);
-                    std::mem::forget(operation_lease);
-                    Err(wait_error)
-                }
-            };
-        }
         let retained = vec![activation.clone_handle(), output.clone_handle()];
+        // Consumption is promoted only when the completion fence proves the
+        // kernel finished; failed/timeout operations never increment counters.
         let operation =
-            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], retained);
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], retained)
+                .with_completion_consumption();
         Ok(GpuAsyncTensor::new(output, operation))
     }
 

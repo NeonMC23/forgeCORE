@@ -250,3 +250,51 @@ unchanged: bounded async architecture design **Go with prerequisites**; async
 contract implementation, pipeline implementation, real SSD→RAM→VRAM overlap and
 production readiness remain **No-Go**. Manual validation **NOT TESTED**.
 Evidence: [`docs/evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md`](evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md).
+
+## FC-ASYNC-01 asynchronous expert-transfer job primitive follow-up (2026-12-23)
+
+The FC-ASYNC-01 local implementation adds the requested versioned provider
+primitive for the initial H2D scope without changing existing public Rust APIs,
+existing contract versions, C layouts or the pinned llama.cpp series/manifest
+(14 patches / 30 files at `517de4be6d22b2a9d6612a384d8d4520ba519cd5`):
+
+- **New contract:** `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`,
+  `GpuExpertTransferJob`, `GpuExpertTransferJobId`,
+  `GpuExpertTransferState`, `GpuExpertTransferSnapshot`,
+  `GpuExpertTransferCapabilities`, `GpuExpertTransferStats`,
+  `GpuRuntime::{submit_expert_transfer, expert_transfer_capabilities,
+  expert_transfer_stats, expert_transfer_history, expert_transfer_record,
+  transfer_accounting, runtime_epoch}` and `GpuTransferAccounting`. Initial scope
+  is owned runtime-minted `HostPinned` → owned writable `DeviceLocal` H2D on one
+  runtime/device/owner thread; borrowed host registrations, views,
+  D2H/D2D/H2H, in-flight cancellation and publication policy are excluded.
+- **Resolved initial-scope provider findings:** `F01` explicit source/destination
+  retention (native handle refcounts + operation read/write refs; borrowed host
+  rejected; caller drop deferred); `F02` runtime-epoch + monotonic
+  job-id/generation identity with stale/foreign rejection; `F03` pending cancel
+  unsupported/non-destructive and terminal cancel idempotent; `F04`
+  completion-time job/transfer byte accounting plus dense/expert/paged async
+  and synchronous paged completion-time consumption/I/O counters; `F05` bounded
+  Rust metadata history (64 entries with eviction counters) and native terminal
+  operation pruning/release with a hard cap; `F06` runtime shutdown refuses
+  `Busy` while jobs are pending/failed-retained, clean drain succeeds after
+  proof, failed drop retains/latches and refuses shutdown; `F07` Context CUDA
+  event APIs validate runtime epoch/device ownership before native interop.
+- **Validation and failure injection:** deterministic CPU/synthetic and
+  child-process tests cover validation-no-side-effect, submit-not-completion,
+  timeout, unsupported cancel, retention/deferred drop, idempotence, accounting,
+  bounded history, stale/foreign identity and shutdown refusal/drain; RTX 3050
+  tests cover real H2D parity, fence ordering, retention/release, validation,
+  history bound/native operation pruning, failure injection via the internal
+  forced-device-quarantine seam, process latch/shutdown refusal, and updated
+  dense/expert/paged completion-time counters. Hardware device-loss/reset,
+  recovery and independent RAMforge adapter tests remain **not executed**;
+  manual validation **NOT TESTED**.
+- **Boundaries that remain open:** RAMforge policy/adapter integration and
+  Hub/status updates are not done by this local implementation; B1/B2/B3/COW
+  exclusions (`F08`), hardware device-loss/fault-injection limits (`F09`) and
+  legacy staging exclusions (`F10`) remain. Readiness verdicts are unchanged:
+  bounded async architecture design **Go with prerequisites**; async contract
+  implementation, pipeline implementation, real SSD→RAM→VRAM overlap and
+  production readiness **No-Go**. Evidence:
+  [`docs/evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md`](evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md).

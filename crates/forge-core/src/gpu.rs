@@ -19,8 +19,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::os::raw::c_char;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use forge_staging::gpu_driver as raw;
@@ -31,12 +31,15 @@ pub mod async_exec;
 pub mod backend;
 pub mod expert;
 pub mod expert_demand;
+pub mod expert_transfer;
 pub mod paged_kv;
 pub mod safety;
 pub mod streaming;
 
 /// Version of the provider-neutral GPU runtime contract.
 pub const GPU_RUNTIME_CONTRACT_VERSION: u32 = 1;
+
+static NEXT_RUNTIME_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// Default alignment used by convenience allocation helpers.
 pub const DEFAULT_GPU_BUFFER_ALIGNMENT: u64 = 256;
@@ -223,10 +226,21 @@ pub(crate) struct RuntimeInner {
     alive: RwLock<bool>,
     external_streaming_guards: AtomicUsize,
     active_sessions: AtomicUsize,
+    runtime_epoch: u64,
+    unresolved_transfer_jobs: AtomicUsize,
+    next_transfer_job_id: AtomicU64,
+    expert_transfer_state: Mutex<expert_transfer::ExpertTransferRuntimeState>,
 }
 
 impl RuntimeInner {
-    fn with_handle_raw<T>(&self, call: impl FnOnce(u64) -> (i32, T)) -> Result<(i32, T), GpuError> {
+    pub(crate) fn runtime_epoch(&self) -> u64 {
+        self.runtime_epoch
+    }
+
+    pub(crate) fn with_handle_raw<T>(
+        &self,
+        call: impl FnOnce(u64) -> (i32, T),
+    ) -> Result<(i32, T), GpuError> {
         let guard = self
             .alive
             .read()
@@ -415,6 +429,12 @@ impl RuntimeInner {
         if self.external_streaming_guards.load(Ordering::Acquire) > 0 {
             return Err(GpuError::Busy(
                 "runtime has live external native streaming resources; release them before shutdown"
+                    .to_string(),
+            ));
+        }
+        if self.unresolved_transfer_jobs.load(Ordering::Acquire) > 0 {
+            return Err(GpuError::Busy(
+                "runtime has unresolved async expert transfer jobs; drain them before shutdown"
                     .to_string(),
             ));
         }
@@ -1084,6 +1104,39 @@ impl GpuTransferReport {
     }
 }
 
+/// Completion-time transfer accounting. Submission counters in
+/// [`GpuRuntimeStats`] remain request counters; these bytes move to completed or
+/// failed only after native completion/failure proof. A single CUDA copy
+/// reports either full completion or full failed/unknown bytes (never partial).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GpuTransferAccounting {
+    pub submitted_operations: u64,
+    pub submitted_bytes: u64,
+    pub completed_operations: u64,
+    pub completed_bytes: u64,
+    pub failed_operations: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub inflight_operations: u64,
+    pub quarantined_operations: u64,
+}
+
+impl From<raw::FgpuTransferAccounting> for GpuTransferAccounting {
+    fn from(value: raw::FgpuTransferAccounting) -> Self {
+        Self {
+            submitted_operations: value.submitted_operations,
+            submitted_bytes: value.submitted_bytes,
+            completed_operations: value.completed_operations,
+            completed_bytes: value.completed_bytes,
+            failed_operations: value.failed_operations,
+            failed_bytes: value.failed_bytes,
+            unknown_bytes: value.unknown_bytes,
+            inflight_operations: value.inflight_operations,
+            quarantined_operations: value.quarantined_operations,
+        }
+    }
+}
+
 /// Cumulative runtime statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GpuRuntimeStats {
@@ -1224,6 +1277,12 @@ impl GpuRuntime {
                 alive: RwLock::new(true),
                 external_streaming_guards: AtomicUsize::new(0),
                 active_sessions: AtomicUsize::new(0),
+                runtime_epoch: NEXT_RUNTIME_EPOCH.fetch_add(1, Ordering::Relaxed),
+                unresolved_transfer_jobs: AtomicUsize::new(0),
+                next_transfer_job_id: AtomicU64::new(1),
+                expert_transfer_state: Mutex::new(
+                    expert_transfer::ExpertTransferRuntimeState::new(),
+                ),
             }),
             owns_shutdown: true,
         })
@@ -1238,6 +1297,12 @@ impl GpuRuntime {
 
     pub(crate) fn owner_inner(&self) -> Arc<RuntimeInner> {
         Arc::clone(&self.inner)
+    }
+
+    /// Provider runtime incarnation epoch. Unique per live `GpuRuntime` in the
+    /// process and included in asynchronous expert-transfer job identities.
+    pub fn runtime_epoch(&self) -> u64 {
+        self.inner.runtime_epoch()
     }
 
     /// Native runtime contract version.
@@ -1341,6 +1406,8 @@ impl GpuRuntime {
         }
         let active_sessions = self.inner.active_sessions.load(Ordering::Acquire) as u32;
         let external_guards = self.inner.external_streaming_guards.load(Ordering::Acquire) as u32;
+        let unresolved_transfers =
+            self.inner.unresolved_transfer_jobs.load(Ordering::Acquire) as u32;
         Ok(safety::GpuRuntimeSafetyObservation {
             contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
             health,
@@ -1365,6 +1432,7 @@ impl GpuRuntime {
             can_shutdown: info.can_shutdown != 0
                 && health == safety::GpuScopeHealth::Healthy
                 && external_guards == 0
+                && unresolved_transfers == 0
                 && !process.restart_required,
             counters: safety::GpuFailureCounters {
                 failures_observed: info.failures_observed,
@@ -1507,7 +1575,9 @@ impl GpuRuntime {
         Ok(can)
     }
 
-    /// Cumulative runtime counters.
+    /// Cumulative runtime counters (legacy transfer request/bytes fields are
+    /// submission accounting; use [`Self::transfer_accounting`] for
+    /// completion-time byte facts).
     pub fn stats(&self) -> Result<GpuRuntimeStats, GpuError> {
         let stats = self.inner.with_handle(|handle| {
             let mut stats = raw::FgpuRuntimeStats::default();
@@ -1516,6 +1586,20 @@ impl GpuRuntime {
             (code, stats)
         })?;
         Ok(stats.into())
+    }
+
+    /// Completion-time transfer accounting promoted only on native proof.
+    /// Read-only and remains available after a safety latch for diagnostics.
+    pub fn transfer_accounting(&self) -> Result<GpuTransferAccounting, GpuError> {
+        let (code, accounting) = self.inner.with_observation_raw(|handle| {
+            let mut accounting = raw::FgpuTransferAccounting::default();
+            // SAFETY: accounting is valid writable memory for the call.
+            let code =
+                unsafe { raw::fgpu_runtime_get_transfer_accounting(handle, &mut accounting) };
+            (code, accounting)
+        })?;
+        check_code(code)?;
+        Ok(accounting.into())
     }
 
     /// Take a consistent observation snapshot of devices, resources, streams,
@@ -2121,7 +2205,7 @@ impl GpuBuffer {
         self.device
     }
 
-    fn ensure_active(&self) -> Result<(), GpuError> {
+    pub(crate) fn ensure_active(&self) -> Result<(), GpuError> {
         if self.active {
             Ok(())
         } else {
@@ -2129,6 +2213,25 @@ impl GpuBuffer {
                 "buffer handle has been released".to_string(),
             ))
         }
+    }
+
+    /// Create an explicitly retained handle for provider-owned async work.
+    /// Dropping the original handle only decrements the native reference count;
+    /// native release/drop stays deferred until the retained owner drops too.
+    pub(crate) fn retain_for_job(&self) -> Result<Self, GpuError> {
+        self.ensure_active()?;
+        self.inner.with_handle(|handle| {
+            // SAFETY: native validates exact id/generation and increments the
+            // handle reference count without allocating GPU work.
+            let code = unsafe { raw::fgpu_buffer_retain(handle, self.id, self.generation) };
+            (code, ())
+        })?;
+        Ok(Self::new(
+            Arc::clone(&self.inner),
+            self.id,
+            self.generation,
+            self.device,
+        ))
     }
 
     /// Runtime bookkeeping snapshot for this buffer.
@@ -2777,6 +2880,14 @@ impl GpuEvent {
         Arc::ptr_eq(&self.inner, inner)
     }
 
+    pub(crate) fn runtime_owner(&self) -> Arc<RuntimeInner> {
+        Arc::clone(&self.inner)
+    }
+
+    pub(crate) fn runtime_epoch(&self) -> u64 {
+        self.inner.runtime_epoch()
+    }
+
     /// Mark this event as recorded on an external CUDA stream (ggml backend
     /// stream or llama context stream) after the native record proc succeeded.
     pub(crate) fn mark_recorded_externally(&self) -> Result<(), GpuError> {
@@ -2802,7 +2913,7 @@ impl GpuEvent {
         self.device
     }
 
-    fn ensure_active(&self) -> Result<(), GpuError> {
+    pub(crate) fn ensure_active(&self) -> Result<(), GpuError> {
         if self.active {
             Ok(())
         } else {
@@ -3265,6 +3376,17 @@ impl GpuTransfer {
                 Err(error)
             }
         }
+    }
+}
+
+impl Drop for GpuTransfer {
+    fn drop(&mut self) {
+        let _ = self.inner.with_handle(|handle| {
+            // SAFETY: native validates the operation id; terminal operations
+            // are pruned while pending/failed records stay tracked as needed.
+            let code = unsafe { raw::fgpu_transfer_release(handle, self.operation_id) };
+            (code, ())
+        });
     }
 }
 

@@ -5,6 +5,79 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-ASYNC-01 asynchronous expert-transfer job primitive (2026-12-23, local/unpublished)
+
+### Added
+
+- **Additive versioned contract:** `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`,
+  `MAX_EXPERT_TRANSFER_HISTORY = 64`, `GpuExpertTransferJob`,
+  `GpuExpertTransferJobId`, `GpuExpertTransferState`,
+  `GpuExpertTransferSnapshot`, `GpuExpertTransferCapabilities`,
+  `GpuExpertTransferStats`, `GpuTransferAccounting`, and
+  `GpuRuntime::{submit_expert_transfer, expert_transfer_capabilities,
+  expert_transfer_stats, expert_transfer_history, expert_transfer_record,
+  transfer_accounting, runtime_epoch}`. Initial scope is owned
+  runtime-minted pinned-host → owned device-local H2D on one runtime/device/
+  owner thread. Borrowed host registrations, views, D2H/D2D/H2H, in-flight
+  cancellation and publication/scheduler policy are explicit exclusions.
+- **Job lifecycle and ownership:** pre-submission validation with no job side
+  effects; explicit native handle retention + source-read/destination-write
+  refs; provider-owned transfer stream and completion fence; submission always
+  returns `Pending`; targeted `query`/`wait`/`wait_timeout`; provider-bound
+  runtime epoch + monotonic job id/generation; pending `cancel` returns
+  `CancellationUnsupported` and stays retained; timeout returns `NotReady`;
+  post-submission failures become `FailedRetained`, arm the process safety
+  latch and leak all ownership fail-closed; completed retentions release exactly
+  once and destination is never implicitly published.
+- **Shutdown/drain and bounded history:** runtime shutdown refuses `Busy` while
+  any job is unresolved and succeeds after terminal proof/drain; pending Drop
+  waits for completion proof; failed Drop leaks/refuses. Per-runtime terminal
+  metadata history is bounded at 64 entries with eviction accounting; native
+  terminal transfer operation metadata is released/pruned on completion with a
+  4096-record hard cap while failed/quarantined records remain retained.
+- **Completion-time accounting and native boundaries:** job-scoped
+  submitted/completed/failed/unknown byte accounting and runtime
+  `transfer_accounting` promoted only on native proof; additive native GPU
+  runtime C ABI (`fgpu_buffer_retain`, `fgpu_transfer_release`,
+  `fgpu_runtime_get_transfer_accounting`, `fgpu_runtime_operation_count`,
+  `fgpu_transfer_accounting`) and binding refusal while a transfer operation is
+  active. Existing public Rust APIs, layouts, contract versions and pinned
+  llama.cpp series/manifest are unchanged (14 patches / 30 files).
+
+### Fixed
+
+- **Dense/expert/paged completion-time counters:** dense async matmul, expert
+  async `MUL_MAT_ID`, and standalone paged-KV async/sync store/attention now
+  promote consume/read/write counters only after proven completion/synchronize,
+  exactly once; failed operations record zero; weighted paged per-block I/O is
+  attached to the retained operation lease.
+- **Event ownership validation (FC-ASYNC-F07):** `Context::{cuda_record_event,
+  cuda_wait_for_event, cuda_record_completion_fence}` validate event activity,
+  runtime incarnation epoch and CUDA device ordinal against the context before
+  native interop, returning typed errors without quarantining healthy contexts.
+
+### Validation and evidence
+
+- Added deterministic CPU/synthetic and child-process tests for validation,
+  lifecycle, timeout/cancel, retention/deferred drop, idempotence,
+  accounting/history bounds, foreign/stale identity and shutdown
+  refusal/drain/failure; weighted completion-I/O unit test; CPU transfer
+  accounting contract test; RTX 3050 tests for H2D parity/ordering/validation,
+  deferred release/history/native operation pruning, forced-quarantine failure
+  injection/process latch/shutdown refusal, Context event mismatch rejection,
+  and updated dense/expert/paged completion-time assertions.
+- Workspace CPU tests **562 passed / 0 failed / 84 ignored** (top-level counts,
+  CPU build, Rust 1.100.1), MSRV 1.88 check passed, strict CPU/CUDA Clippy and
+  rustfmt passed, and **38** targeted RTX 3050 tests passed across the new job
+  contract, failure injection/history unit tests, GPU foundation, async,
+  dense/expert/demand/deferred-release/paged ownership and paged-KV suites.
+  Evidence: `docs/evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/`.
+- **Limits/non-claims:** RAMforge adapter/policy integration, Hub updates,
+  independent review, hardware device-loss/reset/fault-injection matrix,
+  live cancellation, pipeline/overlap and manual validation remain not
+  done/untested (**NOT TESTED**); readiness verdicts for async contract
+  implementation, pipeline, overlap and production remain **No-Go**.
+
 ## Unreleased — FC-N15 ExpertStreaming lifecycle integrity and async readiness (2026-12-23, local/unpublished)
 
 ### Fixed

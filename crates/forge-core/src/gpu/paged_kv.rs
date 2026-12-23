@@ -2294,6 +2294,14 @@ impl GpuPagedKv {
         self.pending_operations.clear();
     }
 
+    /// Promote completion-time I/O accounting for all synchronized paged-KV
+    /// operations exactly once, then let the caller clear the pending owners.
+    fn complete_pending_operations(&mut self) {
+        for operation in self.pending_operations.iter() {
+            operation.record_completed_consumption();
+        }
+    }
+
     fn acquire_block_operation(
         &self,
         block_ids: &[u64],
@@ -2324,6 +2332,7 @@ impl GpuPagedKv {
     /// retentions and operation leases only after completion is proven.
     pub fn synchronize(&mut self) -> Result<GpuGgmlSynchronization, GpuError> {
         let result = self.session.synchronize()?;
+        self.complete_pending_operations();
         self.clear_pending_retentions();
         Ok(result)
     }
@@ -2672,7 +2681,27 @@ impl GpuPagedKv {
             )));
         }
         let block_ids = self.validate_append_blocks(sequence, positions)?;
+        let mut io_counts: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        for &block_id in &block_ids {
+            let entry = io_counts.entry(block_id).or_insert((0, 0));
+            entry.1 = entry.1.saturating_add(1);
+        }
         let operation_lease = self.acquire_block_operation(&block_ids)?;
+        if let Some(operation_lease) = &operation_lease {
+            for (&block_id, &(reads, writes)) in &io_counts {
+                let block = self.store.block_by_id(block_id).ok_or_else(|| {
+                    GpuError::Internal("paged KV block metadata missing".to_string())
+                })?;
+                operation_lease
+                    .accumulate_completion_io(
+                        block.resource_id,
+                        block.resource_generation,
+                        reads,
+                        writes,
+                    )
+                    .map_err(map_streaming_error)?;
+            }
+        }
         let meta = self.store.build_cuda_meta(layer, false, 0.0, 0.0, 0.0)?;
         let seq_ids = vec![sequence as i32; n_tokens];
         let backend = self.session.backend();
@@ -2715,21 +2744,8 @@ impl GpuPagedKv {
         if let Some(operation_lease) = operation_lease {
             self.pending_operations.push(operation_lease);
         }
-        // Native write counters are updated per token per layer, matching the
-        // CPU paged-KV contract; completion still requires synchronize().
-        for &pos in positions {
-            let state = self.store.sequence_state(sequence)?;
-            let logical = pos as u32 / self.store.layout.block_tokens;
-            let block_id = state.block_ids[logical as usize];
-            let block = self
-                .store
-                .block_by_id(block_id)
-                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
-            self.store
-                .registry
-                .record_io(block.resource_id, block.resource_generation, 0, 1)
-                .map_err(map_streaming_error)?;
-        }
+        // Write counters are deferred onto the retained operation lease and
+        // promoted exactly once when synchronize() proves completion.
         Ok(GpuPagedKvOpObservation {
             layer,
             n_tokens: n_tokens as u32,
@@ -2809,6 +2825,7 @@ impl GpuPagedKv {
             }
         }
         let mut touched_blocks = BTreeSet::new();
+        let mut io_counts: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
         for token in 0..n_tokens {
             let seq = seq_ids[token] as u32;
             let pos = positions[token] as u32;
@@ -2822,11 +2839,29 @@ impl GpuPagedKv {
                 if logical as usize >= state.block_ids.len() {
                     continue;
                 }
-                touched_blocks.insert(state.block_ids[logical as usize]);
+                let block_id = state.block_ids[logical as usize];
+                touched_blocks.insert(block_id);
+                let entry = io_counts.entry(block_id).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(self.store.layout.n_head as u64);
             }
         }
         let block_ids: Vec<u64> = touched_blocks.into_iter().collect();
         let operation_lease = self.acquire_block_operation(&block_ids)?;
+        if let Some(operation_lease) = &operation_lease {
+            for (&block_id, &(reads, writes)) in &io_counts {
+                let block = self.store.block_by_id(block_id).ok_or_else(|| {
+                    GpuError::Internal("paged KV block metadata missing".to_string())
+                })?;
+                operation_lease
+                    .accumulate_completion_io(
+                        block.resource_id,
+                        block.resource_generation,
+                        reads,
+                        writes,
+                    )
+                    .map_err(map_streaming_error)?;
+            }
+        }
         let meta = self.store.build_cuda_meta(layer, causal, scale, 0.0, 0.0)?;
         let backend = self.session.backend();
         let positions_tensor = Tensor::from_i32(backend, &[n_tokens], positions)
@@ -2872,37 +2907,8 @@ impl GpuPagedKv {
         if let Some(operation_lease) = operation_lease {
             self.pending_operations.push(operation_lease);
         }
-        // Update per-block read/consumption counters for the submitted native
-        // attention operation (one per query head per active key, matching the
-        // CPU paged-KV native counter contract).
-        for token in 0..n_tokens {
-            let seq = seq_ids[token] as u32;
-            let pos = positions[token] as u32;
-            let state = self.store.sequence_state(seq)?;
-            let active = state.committed_tokens;
-            for pk in 0..active {
-                if causal && pk > pos {
-                    continue;
-                }
-                let logical = pk / self.store.layout.block_tokens;
-                if logical as usize >= state.block_ids.len() {
-                    continue;
-                }
-                let block_id = state.block_ids[logical as usize];
-                let block = self.store.block_by_id(block_id).ok_or_else(|| {
-                    GpuError::Internal("paged KV block metadata missing".to_string())
-                })?;
-                self.store
-                    .registry
-                    .record_io(
-                        block.resource_id,
-                        block.resource_generation,
-                        self.store.layout.n_head as u64,
-                        0,
-                    )
-                    .map_err(map_streaming_error)?;
-            }
-        }
+        // Read counters are deferred onto the retained operation lease and
+        // promoted exactly once when synchronize() proves completion.
         Ok(out)
     }
 
@@ -2975,12 +2981,15 @@ impl GpuPagedKv {
         }
         let block_ids = self.validate_append_blocks(sequence, positions)?;
         let mut touched: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut io_counts: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
         for &block_id in &block_ids {
             let meta = self
                 .store
                 .block_by_id(block_id)
                 .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
             touched.insert(block_id, (meta.resource_id, meta.resource_generation));
+            let entry = io_counts.entry(block_id).or_insert((0, 0));
+            entry.1 = entry.1.saturating_add(1);
         }
         let refs: Vec<NativeStreamingResourceRef> = touched
             .values()
@@ -2993,6 +3002,15 @@ impl GpuPagedKv {
             .registry
             .begin_operation(&refs)
             .map_err(map_streaming_error)?;
+        for (&block_id, &(reads, writes)) in &io_counts {
+            let meta = self
+                .store
+                .block_by_id(block_id)
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            operation_lease
+                .accumulate_completion_io(meta.resource_id, meta.resource_generation, reads, writes)
+                .map_err(map_streaming_error)?;
+        }
         let mut write_leases: Vec<NativeStreamingLease> = Vec::with_capacity(refs.len());
         for reference in &refs {
             match self.store.registry.acquire_lease(
@@ -3051,43 +3069,6 @@ impl GpuPagedKv {
                 .saturating_add(bytes),
         );
         self.last_metadata_transfer_bytes = bytes;
-        for &pos in positions {
-            let state = self.store.sequence_state(sequence)?;
-            let logical = pos as u32 / self.store.layout.block_tokens;
-            let block_id = state.block_ids[logical as usize];
-            let block = self
-                .store
-                .block_by_id(block_id)
-                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
-            if let Err(error) =
-                self.store
-                    .registry
-                    .record_io(block.resource_id, block.resource_generation, 0, 1)
-            {
-                let record_error = map_streaming_error(error);
-                return match fence.wait() {
-                    Ok(_) => {
-                        drop(operation_lease);
-                        drop(write_leases);
-                        drop(positions_tensor);
-                        drop(seq_tensor);
-                        drop(out);
-                        Err(record_error)
-                    }
-                    Err(wait_error) => {
-                        std::mem::forget(fence);
-                        std::mem::forget(operation_lease);
-                        std::mem::forget(write_leases);
-                        std::mem::forget(positions_tensor);
-                        std::mem::forget(seq_tensor);
-                        std::mem::forget(out);
-                        std::mem::forget(k.clone_handle());
-                        std::mem::forget(v.clone_handle());
-                        Err(wait_error)
-                    }
-                };
-            }
-        }
         let retained = vec![
             k.clone_handle(),
             v.clone_handle(),
@@ -3095,12 +3076,10 @@ impl GpuPagedKv {
             seq_tensor.clone_handle(),
             out.clone_handle(),
         ];
-        Ok(GpuAsyncOperation::new(
-            fence,
-            vec![operation_lease],
-            write_leases,
-            retained,
-        ))
+        Ok(
+            GpuAsyncOperation::new(fence, vec![operation_lease], write_leases, retained)
+                .with_completion_consumption(),
+        )
     }
 
     /// Asynchronous variant of [`Self::attn_layer`]. The returned tensor handle
@@ -3170,8 +3149,10 @@ impl GpuPagedKv {
                 )));
             }
         }
-        // Collect the unique active blocks for this attention operation.
+        // Collect the unique active blocks and completion-time read counts for
+        // this attention operation.
         let mut touched: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut io_counts: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
         for token in 0..n_tokens {
             let seq = seq_ids[token] as u32;
             let pos = positions[token] as u32;
@@ -3190,6 +3171,8 @@ impl GpuPagedKv {
                     GpuError::Internal("paged KV block metadata missing".to_string())
                 })?;
                 touched.insert(block_id, (block.resource_id, block.resource_generation));
+                let entry = io_counts.entry(block_id).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(self.store.layout.n_head as u64);
             }
         }
         let refs: Vec<NativeStreamingResourceRef> = touched
@@ -3203,6 +3186,15 @@ impl GpuPagedKv {
             .registry
             .begin_operation(&refs)
             .map_err(map_streaming_error)?;
+        for (&block_id, &(reads, writes)) in &io_counts {
+            let (resource_id, resource_generation) = touched
+                .get(&block_id)
+                .copied()
+                .ok_or_else(|| GpuError::Internal("paged KV block metadata missing".to_string()))?;
+            operation_lease
+                .accumulate_completion_io(resource_id, resource_generation, reads, writes)
+                .map_err(map_streaming_error)?;
+        }
         let mut read_leases: Vec<NativeStreamingLease> = Vec::with_capacity(refs.len());
         for reference in &refs {
             match self.store.registry.acquire_lease(
@@ -3266,60 +3258,14 @@ impl GpuPagedKv {
                 .saturating_add(bytes),
         );
         self.last_metadata_transfer_bytes = bytes;
-        for token in 0..n_tokens {
-            let seq = seq_ids[token] as u32;
-            let pos = positions[token] as u32;
-            let state = self.store.sequence_state(seq)?;
-            let active = state.committed_tokens;
-            for pk in 0..active {
-                if causal && pk > pos {
-                    continue;
-                }
-                let logical = pk / self.store.layout.block_tokens;
-                if logical as usize >= state.block_ids.len() {
-                    continue;
-                }
-                let block_id = state.block_ids[logical as usize];
-                let block = self.store.block_by_id(block_id).ok_or_else(|| {
-                    GpuError::Internal("paged KV block metadata missing".to_string())
-                })?;
-                if let Err(error) = self.store.registry.record_io(
-                    block.resource_id,
-                    block.resource_generation,
-                    self.store.layout.n_head as u64,
-                    0,
-                ) {
-                    let record_error = map_streaming_error(error);
-                    return match fence.wait() {
-                        Ok(_) => {
-                            drop(operation_lease);
-                            drop(read_leases);
-                            drop(positions_tensor);
-                            drop(seq_tensor);
-                            drop(out);
-                            Err(record_error)
-                        }
-                        Err(wait_error) => {
-                            std::mem::forget(fence);
-                            std::mem::forget(operation_lease);
-                            std::mem::forget(read_leases);
-                            std::mem::forget(positions_tensor);
-                            std::mem::forget(seq_tensor);
-                            std::mem::forget(out);
-                            std::mem::forget(q.clone_handle());
-                            Err(wait_error)
-                        }
-                    };
-                }
-            }
-        }
         let retained = vec![
             q.clone_handle(),
             positions_tensor.clone_handle(),
             seq_tensor.clone_handle(),
             out.clone_handle(),
         ];
-        let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained);
+        let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained)
+            .with_completion_consumption();
         Ok(GpuAsyncTensor::new(out, operation))
     }
 
@@ -3402,6 +3348,7 @@ impl GpuPagedKv {
         }
         self.session.ensure_session_open()?;
         self.session.synchronize()?;
+        self.complete_pending_operations();
         self.clear_pending_retentions();
         let mut total_reads = 0u64;
         let mut total_writes = 0u64;
@@ -3433,6 +3380,7 @@ impl Drop for GpuPagedKv {
             return;
         }
         if self.session.synchronize().is_ok() {
+            self.complete_pending_operations();
             self.clear_pending_retentions();
             let _ = self.store.registry.request_shutdown();
         }

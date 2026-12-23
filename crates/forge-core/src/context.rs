@@ -43,7 +43,7 @@ use crate::memory::{Memory, SeqState, State};
 use crate::model::{Model, ModelInner, TensorMappingInfo};
 use crate::residency::ContextLifetimeState;
 use crate::streaming::StreamingObserverState;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
@@ -450,6 +450,7 @@ pub struct Context {
     paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
     gpu_expert_streaming: Option<Rc<RefCell<crate::gpu::expert::ContextGpuExpertStreaming>>>,
     gpu_paged_kv: Option<Box<gpu_paged_kv::ContextGpuPagedKv>>,
+    cuda_event_runtime_epoch: Cell<Option<u64>>,
 }
 
 impl Context {
@@ -639,6 +640,77 @@ impl Context {
         self.ensure_usable().map_err(|error| {
             GpuError::DeviceUnavailable(format!("context is quarantined: {error}"))
         })
+    }
+
+    fn context_cuda_device_ordinals(
+        &self,
+    ) -> std::result::Result<std::collections::BTreeSet<u32>, GpuError> {
+        let entries = self.memory_breakdown().map_err(|error| {
+            GpuError::DeviceUnavailable(format!("context memory breakdown unavailable: {error}"))
+        })?;
+        let mut ordinals = std::collections::BTreeSet::new();
+        for entry in entries {
+            let name = entry.device_name.trim();
+            if name.len() < 5 || !name[..4].eq_ignore_ascii_case("CUDA") {
+                continue;
+            }
+            let digits: String = name[4..]
+                .chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect();
+            if digits.is_empty() {
+                continue;
+            }
+            if let Ok(ordinal) = digits.parse::<u32>() {
+                ordinals.insert(ordinal);
+            }
+        }
+        Ok(ordinals)
+    }
+
+    /// Validate R12.0 event runtime/device ownership before invoking native
+    /// ggml CUDA event interop so mismatched handles fail closed with a typed
+    /// error and never quarantine an otherwise healthy context.
+    fn validate_context_cuda_device(
+        &self,
+        runtime_epoch: u64,
+        device_info: &crate::gpu::GpuDeviceInfo,
+    ) -> std::result::Result<(), GpuError> {
+        let ordinals = self.context_cuda_device_ordinals()?;
+        if ordinals.is_empty() {
+            return Err(GpuError::Unsupported(
+                "context has no CUDA backend exposing R13 event interop (patch 0012)".to_string(),
+            ));
+        }
+        if ordinals.len() > 1 {
+            return Err(GpuError::Unsupported(format!(
+                "context spans multiple CUDA devices {ordinals:?}; only single-CUDA-device event interop is supported"
+            )));
+        }
+        let expected = *ordinals.iter().next().expect("one CUDA ordinal");
+        if device_info.backend != crate::gpu::GpuBackend::Cuda {
+            return Err(GpuError::InvalidArgument(format!(
+                "cuda event device {} is not a CUDA device",
+                device_info.id.index()
+            )));
+        }
+        if device_info.ordinal != expected {
+            return Err(GpuError::InvalidArgument(format!(
+                "cuda event device ordinal {} does not match context CUDA device ordinal {expected}",
+                device_info.ordinal
+            )));
+        }
+        if let Some(bound) = self.cuda_event_runtime_epoch.get() {
+            if bound != runtime_epoch {
+                return Err(GpuError::InvalidArgument(
+                    "cuda event belongs to a different R12.0 GPU runtime than this context"
+                        .to_string(),
+                ));
+            }
+        } else {
+            self.cuda_event_runtime_epoch.set(Some(runtime_epoch));
+        }
+        Ok(())
     }
 
     fn mark_quarantined(&self, failure: GpuFailure) {
@@ -924,6 +996,7 @@ impl Context {
                 paged_kv_state: None,
                 gpu_expert_streaming: None,
                 gpu_paged_kv: None,
+                cuda_event_runtime_epoch: Cell::new(None),
             })
         }
     }
@@ -1100,8 +1173,13 @@ impl Context {
     /// created on the same CUDA device/primary context as the model backend.
     pub fn cuda_record_event(&self, event: &GpuEvent) -> std::result::Result<(), GpuError> {
         self.ensure_gpu_usable()?;
+        event.ensure_active()?;
+        let runtime = GpuRuntime::from_inner(event.runtime_owner());
+        let device_info = runtime.device_info(event.device())?;
+        self.validate_context_cuda_device(event.runtime_epoch(), &device_info)?;
         let handle = event.native_handle()?;
-        // SAFETY: raw is a live context; handle is a valid CUevent for its device.
+        // SAFETY: raw is a live context; validated handle is a valid CUevent
+        // from this context's runtime/device incarnation.
         let code = unsafe { forge_sys::llama_context_cuda_record_event(self.raw, handle) };
         if let Err(error) = Self::map_cuda_event_status("cuda_record_event", code) {
             if self.uses_gpu() && matches!(code, -4) {
@@ -1122,8 +1200,13 @@ impl Context {
     /// native compute, without a global synchronization.
     pub fn cuda_wait_for_event(&self, event: &GpuEvent) -> std::result::Result<(), GpuError> {
         self.ensure_gpu_usable()?;
+        event.ensure_active()?;
+        let runtime = GpuRuntime::from_inner(event.runtime_owner());
+        let device_info = runtime.device_info(event.device())?;
+        self.validate_context_cuda_device(event.runtime_epoch(), &device_info)?;
         let handle = event.native_handle()?;
-        // SAFETY: raw is a live context; handle is a valid CUevent for its device.
+        // SAFETY: raw is a live context; validated handle is a valid CUevent
+        // from this context's runtime/device incarnation.
         let code = unsafe { forge_sys::llama_context_cuda_stream_wait_event(self.raw, handle) };
         if let Err(error) = Self::map_cuda_event_status("cuda_wait_for_event", code) {
             if self.uses_gpu() && matches!(code, -4) {
@@ -1148,6 +1231,9 @@ impl Context {
         runtime: &GpuRuntime,
         device: GpuDeviceId,
     ) -> std::result::Result<GpuResourceFence, GpuError> {
+        self.ensure_gpu_usable()?;
+        let device_info = runtime.device_info(device)?;
+        self.validate_context_cuda_device(runtime.runtime_epoch(), &device_info)?;
         let event = runtime.create_event(device)?;
         self.cuda_record_event(&event)?;
         Ok(GpuResourceFence::from_event(event))

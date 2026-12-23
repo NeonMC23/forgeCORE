@@ -396,6 +396,7 @@ struct Resource {
     uint32_t binding_count = 0;
     uint64_t backend_token = 0;
     uint64_t backend_generation = 1;
+    uint32_t handle_refs = 1;
     bool drop_requested = false;
     bool quarantined = false;
     uint64_t quarantine_epoch = 0;
@@ -455,6 +456,7 @@ struct Operation {
     uint64_t failure_observed_ns = 0;
     uint64_t fault_epoch = 0;
     bool quarantined = false;
+    bool handle_released = false;
 };
 
 struct Lease {
@@ -494,10 +496,15 @@ struct Runtime {
     uint64_t next_binding_generation = 1;
     uint64_t next_backend_token = 1;
     fgpu_runtime_stats stats{};
+    uint64_t completed_transfer_bytes = 0;
+    uint64_t failed_transfer_bytes = 0;
+    uint64_t unknown_transfer_bytes = 0;
     uint64_t fault_epoch = 0;
     SafetyFailure safety_failure;
     SafetyCounters safety_counters;
 };
+
+constexpr size_t FGPU_MAX_TRACKED_OPERATIONS = 4096;
 
 std::mutex g_mutex;
 std::map<uint64_t, std::unique_ptr<Runtime>> g_runtimes;
@@ -1210,6 +1217,7 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
                     : "operation device is quarantined; process restart required";
             mark_operation_quarantined_locked(runtime, op, cause, source, status, message);
             runtime.stats.transfer_failed++;
+            runtime.failed_transfer_bytes += op.byte_length;
             return true;
         }
         return false;
@@ -1223,6 +1231,7 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
                 FGPU_FAILURE_CONTEXT_UNAVAILABLE, FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
                 FGPU_DEVICE_UNAVAILABLE, "operation device context is not available");
         runtime.stats.transfer_failed++;
+        runtime.failed_transfer_bytes += op.byte_length;
         return true;
     }
     CudaApi & api = cuda_api();
@@ -1247,6 +1256,7 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
         }
         release_operation_leases_locked(runtime, op);
         runtime.stats.transfer_completed++;
+        runtime.completed_transfer_bytes += op.byte_length;
         if (runtime.stats.inflight_operations > 0) {
             runtime.stats.inflight_operations--;
         }
@@ -1260,7 +1270,22 @@ bool poll_operation_locked(Runtime & runtime, Operation & op) {
             FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
             static_cast<int32_t>(rc), message);
     runtime.stats.transfer_failed++;
+    runtime.failed_transfer_bytes += op.byte_length;
     return true;
+}
+
+void prune_released_operations_locked(Runtime & runtime) {
+    if (runtime_has_safety_quarantine_locked(runtime)) {
+        return;
+    }
+    for (auto it = runtime.operations.begin(); it != runtime.operations.end();) {
+        const Operation & op = it->second;
+        if (op.handle_released && op.state == 1 && !op.quarantined) {
+            it = runtime.operations.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void poll_all_locked(Runtime & runtime) {
@@ -1283,6 +1308,7 @@ void poll_all_locked(Runtime & runtime) {
     if (changed) {
         cleanup_deferred_locked(runtime);
     }
+    prune_released_operations_locked(runtime);
 }
 
 int32_t query_operation_locked(Runtime & runtime, Operation & op, fgpu_transfer_report * out,
@@ -1301,6 +1327,7 @@ int32_t query_operation_locked(Runtime & runtime, Operation & op, fgpu_transfer_
                         FGPU_FAILURE_SOURCE_STAGING_RUNTIME,
                         FGPU_DEVICE_UNAVAILABLE, message);
                 runtime.stats.transfer_failed++;
+                runtime.failed_transfer_bytes += op.byte_length;
                 return fail(FGPU_DEVICE_UNAVAILABLE, message);
             }
             if (!op.asynchronous) {
@@ -1321,6 +1348,7 @@ int32_t query_operation_locked(Runtime & runtime, Operation & op, fgpu_transfer_
                         FGPU_FAILURE_CUDA_DRIVER, FGPU_FAILURE_CUDA_DRIVER,
                         static_cast<int32_t>(rc), message);
                 runtime.stats.transfer_failed++;
+                runtime.failed_transfer_bytes += op.byte_length;
                 return cuda_fail(rc, "cuEventSynchronize");
             }
             if (!poll_operation_locked(runtime, op) || op.state != 1) {
@@ -1986,6 +2014,42 @@ int32_t fgpu_runtime_get_stats(uint64_t runtime_handle, fgpu_runtime_stats * out
     return FGPU_OK;
 }
 
+int32_t fgpu_runtime_get_transfer_accounting(uint64_t runtime_handle,
+        fgpu_transfer_accounting * out) {
+    if (out == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "transfer accounting output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    std::memset(out, 0, sizeof(*out));
+    out->submitted_operations = runtime->stats.transfer_requests;
+    out->submitted_bytes = runtime->stats.transfer_bytes;
+    out->completed_operations = runtime->stats.transfer_completed;
+    out->completed_bytes = runtime->completed_transfer_bytes;
+    out->failed_operations = runtime->stats.transfer_failed;
+    out->failed_bytes = runtime->failed_transfer_bytes;
+    out->unknown_bytes = runtime->unknown_transfer_bytes;
+    out->inflight_operations = runtime->stats.inflight_operations;
+    out->quarantined_operations = count_quarantined_operations_locked(*runtime);
+    return FGPU_OK;
+}
+
+int32_t fgpu_runtime_operation_count(uint64_t runtime_handle, uint32_t * out_count) {
+    if (out_count == nullptr) {
+        return fail(FGPU_INVALID_ARGUMENT, "operation count output pointer is null");
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    *out_count = static_cast<uint32_t>(runtime->operations.size());
+    return FGPU_OK;
+}
+
 int32_t fgpu_runtime_resource_count(uint64_t runtime_handle, uint32_t * out_count) {
     if (out_count == nullptr) {
         return fail(FGPU_INVALID_ARGUMENT, "resource count output pointer is null");
@@ -2499,6 +2563,9 @@ int32_t fgpu_buffer_release(uint64_t runtime_handle, uint64_t id, uint64_t gener
     if (resource->underlying_id == 0 && resource->view_count > 0) {
         return fail(FGPU_BUSY, "buffer still owns live device views");
     }
+    if (resource->handle_refs > 1) {
+        return fail(FGPU_BUSY, "buffer is retained by an active provider owner");
+    }
     if (resource_reserved(*runtime, *resource)) {
         return fail(FGPU_BUSY, "buffer has active operations, leases or bindings");
     }
@@ -2540,8 +2607,37 @@ int32_t fgpu_buffer_drop(uint64_t runtime_handle, uint64_t id, uint64_t generati
     if (resource->drop_requested) {
         return FGPU_OK;
     }
+    if (resource->handle_refs > 1) {
+        resource->handle_refs--;
+        return FGPU_OK;
+    }
+    resource->handle_refs = 0;
     resource->drop_requested = true;
     cleanup_deferred_locked(*runtime);
+    return FGPU_OK;
+}
+
+int32_t fgpu_buffer_retain(uint64_t runtime_handle, uint64_t id, uint64_t generation) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    Resource * resource = find_resource_locked(*runtime, id, generation, error);
+    if (resource == nullptr) {
+        return error;
+    }
+    if (resource->drop_requested) {
+        return fail(FGPU_ALREADY_RELEASED, "resource is dropping");
+    }
+    if (resource->quarantined || device_is_quarantined(*runtime, resource->device_index)) {
+        return fail(FGPU_BUSY, "resource is quarantined; process restart required");
+    }
+    if (resource->handle_refs == std::numeric_limits<uint32_t>::max()) {
+        return fail(FGPU_BUSY, "buffer handle retention limit reached");
+    }
+    resource->handle_refs++;
     return FGPU_OK;
 }
 
@@ -3427,6 +3523,10 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         return fail(FGPU_DEVICE_UNAVAILABLE,
                 "runtime is quarantined; transfer submission refused");
     }
+    if (runtime->operations.size() >= FGPU_MAX_TRACKED_OPERATIONS) {
+        return fail(FGPU_BUSY,
+                "runtime operation history capacity exceeded; drain or release completed operations");
+    }
 
     auto stream_it = runtime->streams.find(stream_id);
     if (stream_it == runtime->streams.end()) {
@@ -3682,10 +3782,12 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
                 runtime->safety_counters.operations_retained++;
                 runtime->devices[stream_device_index].safety_counters.operations_retained++;
                 runtime->stats.transfer_failed++;
+                runtime->failed_transfer_bytes += bytes;
                 return status;
             }
             release_operation_leases_locked(*runtime, op);
             runtime->stats.transfer_failed++;
+            runtime->failed_transfer_bytes += bytes;
             cleanup_deferred_locked(*runtime);
             return status;
         }
@@ -3694,6 +3796,7 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         op.wait_ns = 0;
         release_operation_leases_locked(*runtime, op);
         runtime->stats.transfer_completed++;
+        runtime->completed_transfer_bytes += bytes;
         uint64_t operation_id = op.id;
         runtime->operations[operation_id] = op;
         cleanup_deferred_locked(*runtime);
@@ -3725,12 +3828,14 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         runtime->safety_counters.operations_retained++;
         runtime->devices[stream_device_index].safety_counters.operations_retained++;
         runtime->stats.transfer_failed++;
+        runtime->failed_transfer_bytes += bytes;
         return fail(FGPU_DEVICE_UNAVAILABLE, message);
     }
     auto stream_native_it = runtime->streams.find(stream_id);
     if (stream_native_it == runtime->streams.end()) {
         release_operation_leases_locked(*runtime, op);
         runtime->stats.transfer_failed++;
+        runtime->failed_transfer_bytes += bytes;
         cleanup_deferred_locked(*runtime);
         return fail(FGPU_INTERNAL, "stream disappeared during async submission");
     }
@@ -3781,6 +3886,7 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
         runtime->safety_counters.operations_retained++;
         runtime->devices[stream_device_index].safety_counters.operations_retained++;
         runtime->stats.transfer_failed++;
+        runtime->failed_transfer_bytes += bytes;
         return cuda_fail(rc, "async transfer submission");
     }
     op.state = 0;
@@ -3858,6 +3964,25 @@ int32_t fgpu_transfer_cancel(uint64_t runtime_handle, uint64_t operation_id,
                 ? op.failure_code : 0;
         return op.failure_code != 0 ? FGPU_CUDA_ERROR : FGPU_INTERNAL;
     }
+    return FGPU_OK;
+}
+
+int32_t fgpu_transfer_release(uint64_t runtime_handle, uint64_t operation_id) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    auto it = runtime->operations.find(operation_id);
+    if (it == runtime->operations.end()) {
+        return fail(FGPU_NOT_FOUND, "operation id is not live");
+    }
+    Operation & op = it->second;
+    if (op.handle_released) {
+        return FGPU_OK;
+    }
+    op.handle_released = true;
+    prune_released_operations_locked(*runtime);
     return FGPU_OK;
 }
 
@@ -3941,6 +4066,9 @@ int32_t fgpu_binding_create(uint64_t runtime_handle, uint64_t resource_id, uint6
     }
     if (resource->device_index != device_index) {
         return fail(FGPU_INVALID_ARGUMENT, "binding device does not match resource device");
+    }
+    if (resource->pending_operations > 0 || !resource->accesses.empty()) {
+        return fail(FGPU_BUSY, "resource has active transfer operations; publication refused");
     }
     Binding binding;
     binding.id = runtime->next_id++;
