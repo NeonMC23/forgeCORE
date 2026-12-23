@@ -86,7 +86,7 @@
     {
       "order": 7,
       "path": "patches/0007-streaming-execution-resources.patch",
-      "sha256": "e5503a53df7ed4ab0c37544d71df17bfd8a02719368f31463951132e49a8deaf",
+      "sha256": "085cb66e54c577713f90a4d05aeeef05b12995b653a2125cf6d297ebb334abc5",
       "files": [
         "ggml/src/ggml-cpu/ggml-cpu.c",
         "include/llama.h",
@@ -98,7 +98,7 @@
         "src/llama-model.cpp",
         "src/llama-model.h"
       ],
-      "summary": "R11.8 unified native streaming execution: model-scoped external expert/dense host resources and direct CPU MUL_MAT/MUL_MAT_ID consumption; adapted to target model/context/KV and CPU paths."
+      "summary": "R11.8 unified native streaming execution: model-scoped external expert/dense host resources and direct CPU MUL_MAT/MUL_MAT_ID consumption; adapted to target model/context/KV and CPU paths. The stream FFI guard is templated so callable construction cannot allocate before its try block, keeping allocation failure inside the exception boundary (FC-N14)."
     },
     {
       "order": 8,
@@ -157,7 +157,7 @@
     {
       "order": 12,
       "path": "patches/0012-cuda-async-event-interop.patch",
-      "sha256": "c28e89401c36d4664bfdb6fdfb51c8a3aa6974c2198b7eb75bc04954d2eab4a1",
+      "sha256": "827a28a77ed8384b87e5b7f01bdb9a9450ec0d83467700103ae88d7f5aaf0b73",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/src/ggml-cuda/ggml-cuda.cu",
@@ -169,7 +169,7 @@
     {
       "order": 13,
       "path": "patches/0013-expert-fallback-coverage-counters.patch",
-      "sha256": "bfd1c8f8d2d10534ac75d1a3ef1226513935d97f07805c744d160d9b615148ae",
+      "sha256": "6addd59e4af3b5f1af91c7b0ccf2c3d4136103e4a3593361607bfb0309744fac",
       "files": [
         "ggml/src/ggml-cpu/ggml-cpu.c",
         "ggml/src/ggml-cpu/repack.cpp",
@@ -243,7 +243,7 @@
       "ggml/src/ggml-impl.h": "da5cea03c979df3268d46baa57462f2f5f1f93518125021eddb50f4ac02cc6dd",
       "ggml/src/ggml.c": "c73d5b4632be456a22a7d6a1fc8431b073c837dcf1995674f510ec75f8fb2fd4",
       "include/llama.h": "5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714",
-      "src/llama-context.cpp": "b9f05e8e54aca35984914226d1db4cbc2ecb18dba40d31013bd0774c5626ec5c",
+      "src/llama-context.cpp": "210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79",
       "src/llama-context.h": "fe80522b5b7b70d4811cdcc7d3809b13413500f74ec599f2159f328132ec8c24",
       "src/llama-cparams.h": "b3181f0f210948e65577e7b9d63880b2d34b5b354eadeeb246469795ac757fd8",
       "src/llama-graph.cpp": "ef22d534bb752aad240f4f540a86ebd5464bd14def51e1fa75e3d8802f53f9ab",

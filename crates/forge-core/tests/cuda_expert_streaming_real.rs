@@ -1439,3 +1439,167 @@ fn native_cuda_context_drop_without_sync_cleans_model_bindings() {
     assert_eq!(stats.inflight_operations, 0);
     runtime.shutdown().expect("runtime shutdown");
 }
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_expert_registration_preflight_native_failure_and_retry() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    let (runtime, device) = mapped_cuda();
+    let mut context = Context::open(&gpu_model, &context_options()).expect("GPU model context");
+    context
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("open model GPU expert streaming");
+
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == ExpertTensorKind::Routed
+                && tensor.layer == Some(0)
+                && tensor.n_expert > 1
+        })
+        .expect("routed expert tensor");
+    let layer = tensor.layer.expect("routed layer");
+    let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let n_expert = tensor.n_expert;
+    let slice_bytes = tensor.slice_bytes;
+    let owner_bytes = slice_bytes + 1024;
+    let owner = runtime
+        .allocate_device(device, owner_bytes)
+        .expect("external expert owner");
+    let view = || {
+        owner
+            .device_view(0, owner_bytes, GpuMemoryAccess::ReadOnly)
+            .expect("external expert view")
+    };
+    let counts = |context: &Context| {
+        (
+            context.gpu_expert_state().unwrap().live_resources,
+            context
+                .streaming_state()
+                .unwrap()
+                .registered_expert_resources,
+        )
+    };
+    let make_descriptor = |id, generation, tensor_name: &str, n: u32, shape: [usize; 2]| {
+        GpuExpertBufferDescriptor::new(id, generation, tensor_name, layer, 0, n, dtype, shape)
+    };
+    assert_eq!(counts(&context), (0, 0));
+
+    // Baseline successful registration.
+    let baseline = make_descriptor(900, 1, &tensor.name, n_expert, shape);
+    context
+        .gpu_expert_register_buffer(view(), baseline.clone())
+        .expect("register baseline model expert");
+    assert_eq!(counts(&context), (1, 1));
+    assert_eq!(owner.info().unwrap().view_count, 1);
+
+    // Rust-side validation failures happen before native registration.
+    let duplicate_live = make_descriptor(900, 2, &tensor.name, n_expert, shape);
+    let error = context
+        .gpu_expert_register_buffer(view(), duplicate_live)
+        .expect_err("duplicate live resource id");
+    assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+    assert_eq!(counts(&context), (1, 1));
+    assert_eq!(owner.info().unwrap().view_count, 1);
+
+    let mismatch = make_descriptor(901, 1, &tensor.name, n_expert + 1, shape);
+    let error = context
+        .gpu_expert_register_buffer(view(), mismatch)
+        .expect_err("tensor metadata mismatch");
+    assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+    assert_eq!(counts(&context), (1, 1));
+    assert_eq!(owner.info().unwrap().view_count, 1);
+
+    let released = context
+        .gpu_expert_release_buffer(900, 1)
+        .expect("release baseline model expert");
+    assert!(!released.was_bound);
+    assert_eq!(counts(&context), (0, 0));
+    assert_eq!(owner.info().unwrap().view_count, 0);
+
+    // Released exact generation is rejected in Rust before native; a fresh
+    // generation reusing the resource id succeeds.
+    let error = context
+        .gpu_expert_register_buffer(view(), baseline)
+        .expect_err("released exact generation");
+    assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+    assert_eq!(counts(&context), (0, 0));
+    assert_eq!(owner.info().unwrap().view_count, 0);
+
+    let fresh = make_descriptor(900, 2, &tensor.name, n_expert, shape);
+    let observation = context
+        .gpu_expert_register_buffer(view(), fresh)
+        .expect("fresh generation registration");
+    assert_eq!(observation.resource_generation, 2);
+    assert_eq!(counts(&context), (1, 1));
+    context
+        .gpu_expert_release_buffer(900, 2)
+        .expect("release fresh generation");
+    assert_eq!(counts(&context), (0, 0));
+    assert_eq!(owner.info().unwrap().view_count, 0);
+
+    // Native registration failure must leave Rust specs/slices/history and
+    // native stream state untouched, allowing the same id/generation to retry.
+    let missing_name = format!("blk.{layer}.ffn_missing_exps.weight");
+    let missing = make_descriptor(950, 1, &missing_name, n_expert, shape);
+    let error = context
+        .gpu_expert_register_buffer(view(), missing)
+        .expect_err("native missing tensor must fail");
+    assert!(matches!(error, GpuError::NotFound(_)), "{error:?}");
+    assert_eq!(counts(&context), (0, 0));
+    assert_eq!(owner.info().unwrap().view_count, 0);
+    assert!(context
+        .streaming_resources(Some(StreamingResourceKind::Expert))
+        .unwrap()
+        .is_empty());
+
+    // If the failed attempt had left a stale spec for this tensor name, this
+    // mismatched-shape retry would fail Rust validation; it must still reach
+    // native validation and fail NotFound instead.
+    let missing_mismatch =
+        make_descriptor(950, 1, &missing_name, n_expert, [shape[0] + 1, shape[1]]);
+    let error = context
+        .gpu_expert_register_buffer(view(), missing_mismatch)
+        .expect_err("missing tensor retry should still reach native validation");
+    assert!(matches!(error, GpuError::NotFound(_)), "{error:?}");
+    assert_eq!(counts(&context), (0, 0));
+    assert_eq!(owner.info().unwrap().view_count, 0);
+
+    let retry = make_descriptor(950, 1, &tensor.name, n_expert, shape);
+    context
+        .gpu_expert_register_buffer(view(), retry)
+        .expect("same id/generation retry after native failure");
+    assert_eq!(counts(&context), (1, 1));
+
+    // Deterministic cleanup-path error: wrong generation must be rejected
+    // without removing Rust/native state, then correct release succeeds.
+    let error = context
+        .gpu_expert_release_buffer(950, 2)
+        .expect_err("stale generation release must fail");
+    assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+    assert_eq!(counts(&context), (1, 1));
+    let released = context
+        .gpu_expert_release_buffer(950, 1)
+        .expect("retry release after cleanup-path failure");
+    assert!(!released.was_bound);
+    assert_eq!(counts(&context), (0, 0));
+    assert_eq!(owner.info().unwrap().view_count, 0);
+
+    drop(context);
+    let mut owner = owner;
+    owner.release().expect("release external expert owner");
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}

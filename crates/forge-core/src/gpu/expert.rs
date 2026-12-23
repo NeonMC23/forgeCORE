@@ -364,6 +364,224 @@ impl ExpertStore {
         self.specs.get(tensor_name)
     }
 
+    fn build_resource_descriptor(
+        descriptor: &GpuExpertBufferDescriptor,
+        prepared: &PreparedExpertSlice,
+    ) -> NativeStreamingResourceDescriptor {
+        let ownership = match prepared.info.ownership {
+            GpuMemoryOwnership::Owned => NativeStreamingOwnership::RuntimeOwned,
+            GpuMemoryOwnership::ExternalRegistered => NativeStreamingOwnership::Registered,
+        };
+        NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::Expert,
+            resource_id: descriptor.resource_id,
+            resource_generation: descriptor.resource_generation,
+            tensor_name: Some(descriptor.tensor_name.clone()),
+            expert: Some(descriptor.expert),
+            layer: Some(descriptor.layer),
+            byte_size: prepared.slice_bytes,
+            alignment: prepared
+                .info
+                .alignment
+                .max(GGML_CUDA_BUFFER_ALIGNMENT as u64),
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership,
+            immutable: true,
+            device: Some(prepared.info.device),
+        }
+    }
+
+    fn validate_spec_consistency(&self, tensor_spec: &ExpertTensorSpec) -> Result<(), GpuError> {
+        if let Some(existing) = self.specs.get(&tensor_spec.tensor_name) {
+            if existing != tensor_spec {
+                return Err(GpuError::InvalidArgument(format!(
+                    "expert tensor {:?} metadata mismatch: existing {:?}, got {:?}",
+                    tensor_spec.tensor_name, existing, tensor_spec
+                )));
+            }
+        } else if self
+            .slices
+            .values()
+            .any(|meta| meta.tensor_name == tensor_spec.tensor_name)
+        {
+            return Err(GpuError::Internal(format!(
+                "expert tensor {:?} has registered slices but no tensor spec",
+                tensor_spec.tensor_name
+            )));
+        }
+        Ok(())
+    }
+
+    fn bound_slice_meta<'a>(
+        &'a self,
+        spec: &ExpertTensorSpec,
+        n_expert: usize,
+        observation: &NativeStreamingObservation,
+    ) -> Result<(u32, &'a ExpertSliceMeta), GpuError> {
+        let Some(expert) = observation.expert else {
+            return Err(GpuError::Internal(
+                "bound expert resource is missing expert index".to_string(),
+            ));
+        };
+        if expert as usize >= n_expert {
+            return Err(GpuError::InvalidState(format!(
+                "bound expert {expert} is outside tensor n_expert {n_expert}"
+            )));
+        }
+        let meta = self
+            .slices
+            .get(&(observation.resource_id, observation.resource_generation))
+            .ok_or_else(|| {
+                GpuError::Internal(format!(
+                    "registered expert metadata missing for resource {}",
+                    observation.resource_id
+                ))
+            })?;
+        if meta.tensor_name != spec.tensor_name
+            || meta.layer != spec.layer
+            || meta.n_expert != spec.n_expert
+            || meta.dtype != spec.dtype
+            || meta.shape != spec.shape
+            || meta.slice_bytes != spec.slice_bytes
+        {
+            return Err(GpuError::InvalidState(format!(
+                "bound expert resource {} metadata does not match tensor spec",
+                observation.resource_id
+            )));
+        }
+        Ok((expert, meta))
+    }
+
+    fn validate_bound_table_inputs(&self, spec: &ExpertTensorSpec) -> Result<(), GpuError> {
+        let n_expert = usize::try_from(spec.n_expert)
+            .map_err(|_| GpuError::InvalidArgument("expert count exceeds usize".to_string()))?;
+        for observation in self.registry.observations() {
+            if observation.kind != StreamingResourceKind::Expert
+                || !observation.bound
+                || observation.tensor_name.as_deref() != Some(spec.tensor_name.as_str())
+            {
+                continue;
+            }
+            let _ = self.bound_slice_meta(spec, n_expert, &observation)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_registration(
+        &self,
+        descriptor: &GpuExpertBufferDescriptor,
+        prepared: &PreparedExpertSlice,
+    ) -> Result<NativeStreamingResourceDescriptor, GpuError> {
+        self.validate_spec_consistency(&prepared.tensor_spec)?;
+        let key = (descriptor.resource_id, descriptor.resource_generation);
+        if self.slices.contains_key(&key) {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert resource {} generation {} already has slice metadata",
+                descriptor.resource_id, descriptor.resource_generation
+            )));
+        }
+        let resource_descriptor = Self::build_resource_descriptor(descriptor, prepared);
+        self.registry
+            .validate_registration(&resource_descriptor)
+            .map_err(map_streaming_error)?;
+        self.validate_bound_table_inputs(&prepared.tensor_spec)?;
+        Ok(resource_descriptor)
+    }
+
+    pub(crate) fn commit_registration(
+        &mut self,
+        buffer: GpuBuffer,
+        descriptor: &GpuExpertBufferDescriptor,
+        prepared: PreparedExpertSlice,
+        resource_descriptor: NativeStreamingResourceDescriptor,
+        evidence: NativeBindingEvidence,
+    ) -> NativeStreamingObservation {
+        assert!(
+            self.validate_spec_consistency(&prepared.tensor_spec)
+                .is_ok(),
+            "prevalidated expert registration has inconsistent tensor metadata"
+        );
+        let key = (descriptor.resource_id, descriptor.resource_generation);
+        assert!(
+            !self.slices.contains_key(&key),
+            "prevalidated expert registration already has slice metadata"
+        );
+        let spec_was_present = self.specs.contains_key(&prepared.tensor_spec.tensor_name);
+        let tensor_name = prepared.tensor_spec.tensor_name.clone();
+        let spec_to_insert = if spec_was_present {
+            None
+        } else {
+            Some(prepared.tensor_spec.clone())
+        };
+        let meta = ExpertSliceMeta {
+            tensor_name: tensor_name.clone(),
+            layer: descriptor.layer,
+            n_expert: descriptor.n_expert,
+            dtype: descriptor.dtype,
+            shape: descriptor.shape,
+            slice_bytes: prepared.slice_bytes,
+            device_pointer: prepared.device_pointer,
+        };
+        let observation = self.registry.register_prevalidated(
+            resource_descriptor,
+            Box::new(ExpertResourcePayload {
+                _buffer: buffer,
+                _keepalive: prepared.keepalive,
+            }),
+            evidence,
+        );
+        if let Some(spec) = spec_to_insert {
+            self.specs.insert(tensor_name, spec);
+        }
+        self.slices.insert(key, meta);
+        observation
+    }
+
+    fn rollback_registration(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+        tensor_name: &str,
+        spec_was_inserted: bool,
+    ) -> Result<(), GpuError> {
+        self.registry
+            .release(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        self.slices.remove(&(resource_id, resource_generation));
+        if spec_was_inserted {
+            self.specs.remove(tensor_name);
+        }
+        Ok(())
+    }
+
+    fn commit_registration_checked(
+        &mut self,
+        buffer: GpuBuffer,
+        descriptor: &GpuExpertBufferDescriptor,
+        prepared: PreparedExpertSlice,
+        resource_descriptor: NativeStreamingResourceDescriptor,
+        evidence: NativeBindingEvidence,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        let tensor_name = prepared.tensor_spec.tensor_name.clone();
+        let spec_was_present = self.specs.contains_key(&tensor_name);
+        let observation =
+            self.commit_registration(buffer, descriptor, prepared, resource_descriptor, evidence);
+        if let Err(error) = self.bound_table_inputs(&tensor_name) {
+            return match self.rollback_registration(
+                descriptor.resource_id,
+                descriptor.resource_generation,
+                &tensor_name,
+                !spec_was_present,
+            ) {
+                Ok(()) => Err(error),
+                Err(cleanup_error) => Err(GpuError::Internal(format!(
+                    "expert registration post-check failed ({error}); defensive cleanup failed ({cleanup_error})"
+                ))),
+            };
+        }
+        Ok(observation)
+    }
+
     pub(crate) fn validate_and_register(
         &mut self,
         buffer: GpuBuffer,
@@ -371,78 +589,14 @@ impl ExpertStore {
         prepared: PreparedExpertSlice,
         evidence: NativeBindingEvidence,
     ) -> Result<NativeStreamingObservation, GpuError> {
-        let PreparedExpertSlice {
-            info,
-            device_pointer,
-            slice_bytes,
-            tensor_spec,
-            keepalive,
-        } = prepared;
-        if let Some(existing) = self.specs.get(&tensor_spec.tensor_name) {
-            if existing != &tensor_spec {
-                return Err(GpuError::InvalidArgument(format!(
-                    "expert tensor {:?} metadata mismatch: existing {:?}, got {:?}",
-                    tensor_spec.tensor_name, existing, tensor_spec
-                )));
-            }
-        }
-        let ownership = match info.ownership {
-            GpuMemoryOwnership::Owned => NativeStreamingOwnership::RuntimeOwned,
-            GpuMemoryOwnership::ExternalRegistered => NativeStreamingOwnership::Registered,
-        };
-        let resource_descriptor = NativeStreamingResourceDescriptor {
-            kind: StreamingResourceKind::Expert,
-            resource_id: descriptor.resource_id,
-            resource_generation: descriptor.resource_generation,
-            tensor_name: Some(descriptor.tensor_name.clone()),
-            expert: Some(descriptor.expert),
-            layer: Some(descriptor.layer),
-            byte_size: slice_bytes,
-            alignment: info.alignment.max(GGML_CUDA_BUFFER_ALIGNMENT as u64),
-            placement: NativeStreamingPlacement::ExternalDevice,
-            ownership,
-            immutable: true,
-            device: Some(info.device),
-        };
-        let core = self
-            .registry
-            .register(
-                resource_descriptor,
-                Box::new(ExpertResourcePayload {
-                    _buffer: buffer,
-                    _keepalive: keepalive,
-                }),
-                evidence,
-            )
-            .map_err(map_streaming_error)?;
-        self.specs
-            .insert(tensor_spec.tensor_name.clone(), tensor_spec.clone());
-        self.slices.insert(
-            (descriptor.resource_id, descriptor.resource_generation),
-            ExpertSliceMeta {
-                tensor_name: descriptor.tensor_name.clone(),
-                layer: descriptor.layer,
-                n_expert: descriptor.n_expert,
-                dtype: descriptor.dtype,
-                shape: descriptor.shape,
-                slice_bytes,
-                device_pointer,
-            },
-        );
-        // Validate the tensor spec before returning; the registry core already exists.
-        if let Err(error) = self.bound_table_inputs(&tensor_spec.tensor_name) {
-            // Defensive: already validated, should never fail here.
-            let _ = self
-                .registry
-                .release(descriptor.resource_id, descriptor.resource_generation);
-            self.slices
-                .remove(&(descriptor.resource_id, descriptor.resource_generation));
-            return Err(error);
-        }
-        let _ = core;
-        self.registry
-            .observation(descriptor.resource_id, descriptor.resource_generation)
-            .map_err(map_streaming_error)
+        let resource_descriptor = self.validate_registration(descriptor, &prepared)?;
+        self.commit_registration_checked(
+            buffer,
+            descriptor,
+            prepared,
+            resource_descriptor,
+            evidence,
+        )
     }
 
     fn bound_table_inputs(
@@ -464,37 +618,7 @@ impl ExpertStore {
             {
                 continue;
             }
-            let Some(expert) = observation.expert else {
-                return Err(GpuError::Internal(
-                    "bound expert resource is missing expert index".to_string(),
-                ));
-            };
-            if expert as usize >= n_expert {
-                return Err(GpuError::InvalidState(format!(
-                    "bound expert {expert} is outside tensor n_expert {n_expert}"
-                )));
-            }
-            let meta = self
-                .slices
-                .get(&(observation.resource_id, observation.resource_generation))
-                .ok_or_else(|| {
-                    GpuError::Internal(format!(
-                        "registered expert metadata missing for resource {}",
-                        observation.resource_id
-                    ))
-                })?;
-            if meta.tensor_name != tensor_name
-                || meta.layer != spec.layer
-                || meta.n_expert != spec.n_expert
-                || meta.dtype != spec.dtype
-                || meta.shape != spec.shape
-                || meta.slice_bytes != spec.slice_bytes
-            {
-                return Err(GpuError::InvalidState(format!(
-                    "bound expert resource {} metadata does not match tensor spec",
-                    observation.resource_id
-                )));
-            }
+            let (expert, meta) = self.bound_slice_meta(&spec, n_expert, &observation)?;
             let retention = self
                 .registry
                 .retention(observation.resource_id, observation.resource_generation)
@@ -1730,6 +1854,9 @@ impl ContextGpuExpertStreaming {
                 )));
             }
         }
+        // Complete every fallible Rust-side check before any native registration
+        // so native and Rust ownership can never diverge on a validation error.
+        let resource_descriptor = self.store.validate_registration(&descriptor, &prepared)?;
         if !verify_expert_pointer(self.procs, prepared.device_pointer, prepared.slice_bytes)? {
             return Err(GpuError::Internal(
                 "native CUDA expert buffer did not retain the exact R12.0 device pointer"
@@ -1754,6 +1881,11 @@ impl ContextGpuExpertStreaming {
             access: forge_sys::stream::ACCESS_READ,
             reserved: forge_sys::stream::RESOURCE_FLAG_EXTERNAL_DEVICE,
         };
+        let owner = buffer.runtime_owner();
+        let evidence = NativeBindingEvidence {
+            direct_pointer_binding_verified: true,
+            bound_backend_name: Some(self.backend_name.clone()),
+        };
         let status =
             unsafe { forge_sys::llama_context_stream_register_resource(raw_ctx, &native_desc) };
         if status != forge_sys::stream::OK {
@@ -1763,37 +1895,17 @@ impl ContextGpuExpertStreaming {
                 descriptor.resource_id,
             ));
         }
-        let owner = buffer.runtime_owner();
-        let evidence = NativeBindingEvidence {
-            direct_pointer_binding_verified: true,
-            bound_backend_name: Some(self.backend_name.clone()),
-        };
-        match self
-            .store
-            .validate_and_register(buffer, &descriptor, prepared, evidence)
-        {
-            Ok(observation) => {
-                if self.runtime_owner.is_none() {
-                    self.runtime_owner = Some(owner);
-                }
-                Ok(observation)
-            }
-            Err(error) => {
-                let reference = forge_sys::llama_stream_resource_ref {
-                    resource_id: descriptor.resource_id,
-                    generation: descriptor.resource_generation,
-                    kind: forge_sys::stream::RESOURCE_EXPERT,
-                    reserved: 0,
-                };
-                let mut out = forge_sys::llama_stream_bind_result::default();
-                let _ = unsafe {
-                    forge_sys::llama_context_stream_unregister_resource(
-                        raw_ctx, &reference, 0, &mut out,
-                    )
-                };
-                Err(error)
-            }
+        let observation = self.store.commit_registration(
+            buffer,
+            &descriptor,
+            prepared,
+            resource_descriptor,
+            evidence,
+        );
+        if self.runtime_owner.is_none() {
+            self.runtime_owner = Some(owner);
         }
+        Ok(observation)
     }
 
     fn native_bind(
@@ -2187,5 +2299,344 @@ impl ContextGpuExpertStreaming {
 
     pub(crate) fn bound_expert_ids(&self, tensor_name: &str) -> Result<Vec<u32>, GpuError> {
         self.store.bound_expert_ids(tensor_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::{GpuBackend, GpuMemoryPlacement};
+
+    const TEST_TENSOR: &str = "blk.0.ffn_gate_exps.weight";
+
+    fn test_runtime() -> (GpuRuntime, GpuDeviceId) {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let device = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("CPU device")
+            .id;
+        (runtime, device)
+    }
+
+    fn test_descriptor(
+        resource_id: u64,
+        resource_generation: u64,
+        tensor_name: &str,
+        layer: u32,
+        expert: u32,
+        n_expert: u32,
+        shape: [usize; 2],
+    ) -> GpuExpertBufferDescriptor {
+        GpuExpertBufferDescriptor::new(
+            resource_id,
+            resource_generation,
+            tensor_name,
+            layer,
+            expert,
+            n_expert,
+            DType::F32,
+            shape,
+        )
+    }
+
+    fn test_buffer(runtime: &GpuRuntime, device: GpuDeviceId) -> GpuBuffer {
+        runtime
+            .allocate(
+                device,
+                GpuMemoryPlacement::HostPageable,
+                4096,
+                64,
+                GpuMemoryAccess::ReadWrite,
+            )
+            .expect("test buffer")
+    }
+
+    fn test_prepared(
+        buffer: &GpuBuffer,
+        descriptor: &GpuExpertBufferDescriptor,
+    ) -> PreparedExpertSlice {
+        let (slice_bytes, tensor_spec) =
+            validate_expert_descriptor(descriptor).expect("valid test descriptor");
+        PreparedExpertSlice {
+            info: buffer.info().expect("buffer info"),
+            device_pointer: 0x1000usize as *mut c_void,
+            slice_bytes,
+            tensor_spec,
+            keepalive: buffer
+                .runtime_streaming_keepalive()
+                .expect("streaming keepalive"),
+        }
+    }
+
+    fn test_evidence() -> NativeBindingEvidence {
+        NativeBindingEvidence {
+            direct_pointer_binding_verified: true,
+            bound_backend_name: Some("test".to_string()),
+        }
+    }
+
+    fn register_valid(
+        store: &mut ExpertStore,
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+        descriptor: &GpuExpertBufferDescriptor,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        let buffer = test_buffer(runtime, device);
+        let prepared = test_prepared(&buffer, descriptor);
+        store.validate_and_register(buffer, descriptor, prepared, test_evidence())
+    }
+
+    fn seed_bound_registry_resource(
+        store: &mut ExpertStore,
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+        descriptor: &GpuExpertBufferDescriptor,
+    ) {
+        let buffer = test_buffer(runtime, device);
+        let prepared = test_prepared(&buffer, descriptor);
+        let resource_descriptor = ExpertStore::build_resource_descriptor(descriptor, &prepared);
+        store
+            .registry
+            .register(
+                resource_descriptor,
+                Box::new(ExpertResourcePayload {
+                    _buffer: buffer,
+                    _keepalive: prepared.keepalive,
+                }),
+                test_evidence(),
+            )
+            .expect("seed registry resource");
+        store
+            .registry
+            .bind(descriptor.resource_id, descriptor.resource_generation, 0)
+            .expect("seed binding");
+    }
+
+    #[test]
+    fn expert_store_registration_preserves_generation_and_release_history() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let first = test_descriptor(1, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let observation = register_valid(&mut store, &runtime, device, &first)
+            .expect("register first expert slice");
+        assert_eq!(observation.kind, StreamingResourceKind::Expert);
+        assert_eq!(observation.resource_id, 1);
+        assert_eq!(observation.resource_generation, 1);
+        assert_eq!(store.specs.len(), 1);
+        assert_eq!(store.slices.len(), 1);
+        assert_eq!(store.registry.state().live_resources, 1);
+
+        // Duplicate live resource_id is rejected before any state mutation.
+        let duplicate_live = test_descriptor(1, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let error = register_valid(&mut store, &runtime, device, &duplicate_live)
+            .expect_err("duplicate live resource must be rejected");
+        assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+        assert_eq!(store.specs.len(), 1);
+        assert_eq!(store.slices.len(), 1);
+        assert_eq!(store.registry.state().live_resources, 1);
+
+        // The same resource_id with a different generation is also rejected
+        // while the live allocation exists.
+        let duplicate_generation = test_descriptor(1, 2, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let error = register_valid(&mut store, &runtime, device, &duplicate_generation)
+            .expect_err("duplicate live resource_id must reject a new generation too");
+        assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+        assert_eq!(store.registry.state().live_resources, 1);
+
+        // A second slice may share the same tensor spec.
+        let second = test_descriptor(2, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        register_valid(&mut store, &runtime, device, &second)
+            .expect("register second expert slice");
+        assert_eq!(store.specs.len(), 1);
+        assert_eq!(store.slices.len(), 2);
+        assert_eq!(store.registry.state().live_resources, 2);
+
+        // Mismatched tensor metadata is rejected before mutation.
+        let mismatch = test_descriptor(3, 1, TEST_TENSOR, 0, 2, 8, [8, 4]);
+        let error = register_valid(&mut store, &runtime, device, &mismatch)
+            .expect_err("tensor metadata mismatch must be rejected");
+        assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+        assert_eq!(store.specs.len(), 1);
+        assert_eq!(store.slices.len(), 2);
+        assert_eq!(store.registry.state().live_resources, 2);
+
+        store.release(1, 1).expect("release first slice");
+        assert_eq!(store.specs.len(), 1);
+        assert_eq!(store.slices.len(), 1);
+        assert_eq!(store.registry.state().live_resources, 1);
+
+        // Released exact generation cannot be reused; a fresh generation can.
+        let error = register_valid(&mut store, &runtime, device, &first)
+            .expect_err("released exact generation must be rejected");
+        assert!(matches!(error, GpuError::InvalidArgument(_)), "{error:?}");
+        assert_eq!(store.specs.len(), 1);
+        assert_eq!(store.slices.len(), 1);
+        assert_eq!(store.registry.state().live_resources, 1);
+
+        let fresh = test_descriptor(1, 2, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let observation = register_valid(&mut store, &runtime, device, &fresh)
+            .expect("fresh generation should retry successfully");
+        assert_eq!(observation.resource_generation, 2);
+        assert_eq!(store.slices.len(), 2);
+        assert_eq!(store.registry.state().live_resources, 2);
+
+        store.release(1, 2).expect("release fresh generation");
+        store.release(2, 1).expect("release second slice");
+        assert!(store.specs.is_empty());
+        assert!(store.slices.is_empty());
+        assert_eq!(store.registry.state().live_resources, 0);
+    }
+
+    #[test]
+    fn expert_store_shutdown_rejects_registration_without_mutation() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let released = store.request_shutdown();
+        assert_eq!(released, 0);
+        assert!(store.registry.state().shutdown);
+        let descriptor = test_descriptor(10, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let error = register_valid(&mut store, &runtime, device, &descriptor)
+            .expect_err("shutdown registry must reject registration");
+        assert!(
+            matches!(error, GpuError::Internal(ref message) if message.contains("register_resource")),
+            "{error:?}"
+        );
+        assert_eq!(store.registry.state().live_resources, 0);
+        assert!(store.slices.is_empty());
+        assert!(store.specs.is_empty());
+    }
+
+    #[test]
+    fn expert_store_preflight_rejects_corrupt_bound_metadata_without_mutation() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let seed = test_descriptor(20, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        seed_bound_registry_resource(&mut store, &runtime, device, &seed);
+        let candidate = test_descriptor(21, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        let buffer = test_buffer(&runtime, device);
+        let prepared = test_prepared(&buffer, &candidate);
+        let error = store
+            .validate_registration(&candidate, &prepared)
+            .expect_err("preflight must detect missing bound slice metadata");
+        assert!(
+            matches!(error, GpuError::Internal(ref message) if message.contains("metadata missing")),
+            "{error:?}"
+        );
+        assert_eq!(store.registry.state().live_resources, 1);
+        assert!(store.slices.is_empty());
+        assert!(store.specs.is_empty());
+        assert!(store.registry.observation(21, 1).is_err());
+        store
+            .registry
+            .release(20, 1)
+            .expect("release seed resource");
+    }
+
+    #[test]
+    fn expert_store_defensive_cleanup_removes_new_spec_slice_and_registry_entry() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let seed = test_descriptor(30, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        seed_bound_registry_resource(&mut store, &runtime, device, &seed);
+        assert!(store.specs.is_empty());
+        assert!(store.slices.is_empty());
+
+        // Bypass preflight to exercise the defensive post-commit validation
+        // path that previously left `specs` behind on cleanup.
+        let candidate = test_descriptor(31, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        let buffer = test_buffer(&runtime, device);
+        let prepared = test_prepared(&buffer, &candidate);
+        let resource_descriptor = ExpertStore::build_resource_descriptor(&candidate, &prepared);
+        let error = store
+            .commit_registration_checked(
+                buffer,
+                &candidate,
+                prepared,
+                resource_descriptor,
+                test_evidence(),
+            )
+            .expect_err("defensive post-check must detect corrupt bound metadata");
+        assert!(
+            matches!(error, GpuError::Internal(ref message) if message.contains("metadata missing")),
+            "{error:?}"
+        );
+        assert!(
+            store.specs.is_empty(),
+            "newly inserted spec must be rolled back"
+        );
+        assert!(
+            store.slices.is_empty(),
+            "newly inserted slice must be rolled back"
+        );
+        assert!(store.registry.observation(31, 1).is_err());
+        assert_eq!(store.registry.state().live_resources, 1);
+        assert!(store.registry.observation(30, 1).unwrap().bound);
+        store
+            .registry
+            .release(30, 1)
+            .expect("release seed resource");
+    }
+
+    #[test]
+    fn expert_store_defensive_cleanup_preserves_preexisting_spec() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let existing = test_descriptor(40, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        register_valid(&mut store, &runtime, device, &existing).expect("register existing slice");
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[NativeStreamingResourceRef::new(40, 1)], 0)
+            .expect("bind existing slice");
+
+        let candidate = test_descriptor(41, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        let buffer = test_buffer(&runtime, device);
+        let prepared = test_prepared(&buffer, &candidate);
+        // A consistent bound table is accepted by preflight before corruption.
+        let resource_descriptor = store
+            .validate_registration(&candidate, &prepared)
+            .expect("valid bound metadata passes preflight");
+        store.slices.get_mut(&(40, 1)).unwrap().shape = [7, 4];
+        let error = store
+            .commit_registration_checked(
+                buffer,
+                &candidate,
+                prepared,
+                resource_descriptor,
+                test_evidence(),
+            )
+            .expect_err("defensive post-check must detect bound metadata mismatch");
+        assert!(matches!(error, GpuError::InvalidState(_)), "{error:?}");
+        assert!(
+            store.specs.contains_key(TEST_TENSOR),
+            "preexisting spec must remain"
+        );
+        assert!(store.slices.contains_key(&(40, 1)));
+        assert!(!store.slices.contains_key(&(41, 1)));
+        assert!(store.registry.observation(41, 1).is_err());
+        assert_eq!(store.registry.state().live_resources, 1);
+    }
+
+    #[test]
+    fn expert_store_cleanup_failure_is_explicit_and_retains_metadata() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let descriptor = test_descriptor(50, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        register_valid(&mut store, &runtime, device, &descriptor).expect("register resource");
+        // Force a deterministic registry-release failure while rollback metadata
+        // still exists: cleanup must surface the error, not ignore it, and must
+        // not drop metadata for a registry entry it could not prove removed.
+        store
+            .registry
+            .release(50, 1)
+            .expect("remove registry entry directly");
+        let error = store
+            .rollback_registration(50, 1, TEST_TENSOR, true)
+            .expect_err("rollback release failure must be explicit");
+        assert!(matches!(error, GpuError::NotFound(_)), "{error:?}");
+        assert!(store.slices.contains_key(&(50, 1)));
+        assert!(store.specs.contains_key(TEST_TENSOR));
+        assert_eq!(store.registry.state().live_resources, 0);
     }
 }

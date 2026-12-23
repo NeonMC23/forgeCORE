@@ -154,10 +154,10 @@ index ec4d84ca8..5560a038e 100644
      // blk.N weight tensors in a dedicated CUDA buffer (via the context's CUDA
      // backend) and registers name substitutions applied after each new graph
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 3ec82a5dd..8b0f2d8d0 100644
+index c9f0f3dae..18b85afa4 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -7385,6 +7385,39 @@ int32_t llama_context_streaming_state(
+@@ -7386,6 +7386,39 @@ int32_t llama_context_streaming_state(
      });
  }
  

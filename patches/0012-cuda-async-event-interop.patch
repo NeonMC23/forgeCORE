@@ -87,7 +87,7 @@ index 57b65ff4d..ec4d84ca8 100644
      // The logits for which llama_batch.logits[i] != 0 are stored contiguously
      // in the order they have appeared in the batch.
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index cbb715852..3ec82a5dd 100644
+index 45dfe2858..c9f0f3dae 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -6471,6 +6471,61 @@ bool llama_get_causal_attn(const llama_context * ctx) {
