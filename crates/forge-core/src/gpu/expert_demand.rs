@@ -96,7 +96,9 @@ impl GpuExpertPendingUpload {
         self.job.as_ref().map(|job| job.snapshot())
     }
 
-    pub fn query(&mut self) -> Result<crate::gpu::expert_transfer::GpuExpertTransferState, GpuError> {
+    pub fn query(
+        &mut self,
+    ) -> Result<crate::gpu::expert_transfer::GpuExpertTransferState, GpuError> {
         self.job
             .as_mut()
             .ok_or_else(|| GpuError::InvalidState("pending expert upload has no job".to_string()))?
@@ -113,10 +115,9 @@ impl GpuExpertPendingUpload {
             .ok_or_else(|| GpuError::InvalidState("pending expert upload has no job".to_string()))?
             .snapshot()
             .clone();
-        let mut job = self
-            .job
-            .take()
-            .ok_or_else(|| GpuError::InvalidState("pending expert upload has no job".to_string()))?;
+        let mut job = self.job.take().ok_or_else(|| {
+            GpuError::InvalidState("pending expert upload has no job".to_string())
+        })?;
         let state = job.wait()?;
         let snapshot = job.snapshot().clone();
         if state != crate::gpu::expert_transfer::GpuExpertTransferState::Completed
@@ -313,7 +314,8 @@ impl<'a> GpuExpertDemandExecution<'a> {
         offset: u64,
         bytes: &[u8],
     ) -> Result<GpuExpertPendingUpload, GpuError> {
-        self.store.begin_provider_expert_upload(self.device(), target, offset, bytes)
+        self.store
+            .begin_provider_expert_upload(self.device(), target, offset, bytes)
     }
 
     /// Synchronous convenience wrapper around the asynchronous provider job:
