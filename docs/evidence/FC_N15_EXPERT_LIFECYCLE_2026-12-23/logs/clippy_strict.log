@@ -1,0 +1,4 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Checking forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.92s

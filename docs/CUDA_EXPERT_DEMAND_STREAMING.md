@@ -306,3 +306,15 @@ and `docs/evidence/REAL_MOE_CUDA_VALIDATION_2026-12-19/`.
   pinned `52dd15a` was unchanged by this campaign (later public forgeCORE
   `55166f9` remains the current RAMforge pin; see
   `CROSS_REPOSITORY_CONTRACT_MATRIX.md`).
+
+## FC-N15 lifecycle addendum (2026-12-23)
+
+Model-level GPU expert streaming now enforces one owner context per model and
+fails closed on incomplete binding compensation or binding inconsistency
+(terminal registry/process quarantine); demand snapshots are recorded only
+after successful mutations, release-window tracking is removed only after the
+store borrow succeeds, cleanup reports all failed steps, registration/release
+ordering follows FC-N14/FC-N15 preflight-before-native guarantees, and the R11.8
+CPU host-weight mutation API rejects GPU-offloaded models. Contract version and
+API surface are unchanged; see
+[`docs/evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md`](evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md).

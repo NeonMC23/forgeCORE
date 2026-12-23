@@ -470,3 +470,18 @@ patch replay, clean CPU/CUDA builds, environment inspection/check, runtime
 smoke, artifact verification, backend load, standalone proof/benchmark, real
 expert tests, workspace/CPU verification, regressions, MSRV, capability matrix
 and toolchain summary.
+
+## FC-N15 lifecycle addendum (2026-12-23)
+
+The ExpertStreaming lifecycle was hardened without changing the R12.3 public
+API, ABI, layout or contract version: model-level streaming has one owner
+context per model; registration and release complete all fallible Rust checks
+before native mutation and commit Rust state infallibly after native success;
+bind/unbind compensation is complete or fails closed with terminal quarantine;
+demand cleanup preserves/report cleanup status; CPU R11.8 weight-streaming
+mutations reject GPU-offloaded models; the direct CUDA expert pointer-table FFI
+proc isolates C++ allocations and returns `nullptr` on failure (patch 0010
+regenerated; pin/manifest verified); and async ExpertStreaming consumption is
+recorded only after proven completion. Overall R12.3 capability boundaries and
+non-claims remain; see
+[`docs/evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md`](evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md).

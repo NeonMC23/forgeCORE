@@ -5,6 +5,59 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-N15 ExpertStreaming lifecycle integrity and async readiness (2026-12-23, local/unpublished)
+
+### Fixed
+
+- **Model-level GPU expert lifecycle ownership and release ordering:**
+  `ContextGpuExpertStreaming` now uses a single-owner lease per model (second
+  context receives `Busy`; clean teardown releases it, leak/quarantine retains
+  it). Model-level `release_expert_buffer[_with_completion]` preflights live
+  exact-generation, unbound and slice/spec metadata state before
+  `sync_from_native`, then performs native unregister followed by an infallible
+  prevalidated Rust commit (`NativeStreamingRegistry` / `ExpertStore`).
+  `sync_from_native` now surfaces same-id/different-generation divergence.
+- **Binding rollback and demand-callback cleanup:** model bind/unbind now
+  collects every native/Rust compensation result; incomplete compensation
+  returns a combined `Internal` error and latches terminal registry/process
+  quarantine instead of leaving divergent native/Rust bindings usable. Demand
+  snapshots are recorded only after successful mutations, release window
+  metadata is removed only after the store borrow succeeds, and cleanup
+  attempts/report every failed step.
+- **Registry admission, generation and metadata cleanup:** quarantined
+  registries reject register/bind/unbind with `Busy`; releasing a bound resource
+  advances `binding_generation`; `ExpertStore::request_shutdown` clears
+  slices/specs only when shutdown is recorded; model cleanup verifies all
+  observed resources were released; `Context::drop` rechecks quarantine after
+  teardown synchronization.
+- **Cross-API guard:** R11.8 CPU host weight-streaming mutations now reject
+  GPU-offloaded models with `Unsupported`, preventing them from bypassing the
+  GPU expert store; read-only native resource/state queries remain allowed.
+- **Native CUDA expert-buffer FFI guard (patch 0010):** every C++ allocation in
+  `ggml_backend_cuda_buffer_from_expert_ptrs` is inside `try/catch`; failures
+  return `nullptr`, delete any partially built context and never throw across
+  the Rust C ABI. Regenerated patches `0011`–`0014` for line/index offsets;
+  upstream pin unchanged `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (`b13531`),
+  **14 patches / 30 files**, manifest SHA-256
+  `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`.
+- **Async ExpertStreaming completion accounting:** `GpuAsyncOperation`
+  optionally records consumption through its operation lease only after the
+  completion fence proves completion; failed/quarantined operations count zero
+  and deferred release/registry shutdown while pending preserve payload and
+  accounting. No public Rust API, C ABI, layout or contract version changed.
+
+### Validation and evidence
+
+- Added 10 deterministic unit/child-process regressions plus the RTX 3050
+  lifecycle owner/cross-API test and CUDA expert-buffer allocation harness.
+- Workspace CPU tests **555 passed / 0 failed / 80 ignored** (top-level
+  summaries) under CPU build, MSRV Rust 1.88.0 and CUDA build; native CPU/CUDA
+  builds, 14-patch/30-file clean replay, stream/paged-KV/CUDA-expert allocation
+  harnesses, strict fmt/Clippy/rustdoc, docs/fixtures and **19/19** RTX 3050
+  targeted tests passed. Evidence:
+  `docs/evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/`. Manual validation NOT
+  TESTED; local/unpublished pending independent review.
+
 ## Unreleased — FC-N14 ExpertStreaming registration hardening (2026-12-23, local/unpublished)
 
 ### Fixed

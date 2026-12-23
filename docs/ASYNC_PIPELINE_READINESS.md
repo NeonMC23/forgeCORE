@@ -198,3 +198,55 @@ capability verdicts are unchanged: bounded asynchronous architecture design
 real SSD→RAM→VRAM overlap and production readiness remain **No-Go**. Baseline
 adoption does not authorize implementation.
 
+## FC-N15 ExpertStreaming lifecycle hardening follow-up (2026-12-23)
+
+FC-N15 reviewed the complete ExpertStreaming lifecycle and hardened the
+foundations listed below without implementing an async transfer job or
+scheduler and without changing public Rust APIs, C ABI, layouts or contract
+versions:
+
+- model-level GPU expert streaming now has a single owner context per model
+  (clean teardown releases it; leak/quarantine retains it);
+- model-level release and registration complete all fallible Rust checks before
+  native mutation and commit Rust state infallibly after native success;
+- binding/unbinding compensates both native and Rust state and latches terminal
+  quarantine on incomplete compensation; demand-callback window cleanup
+  preserves tracking and reports all cleanup failures;
+- registry admission rejects mutations after quarantine, bound-resource release
+  advances binding generation, and teardown verifies release counts/fails closed;
+- R11.8 CPU weight-streaming mutations reject GPU-offloaded models so they cannot
+  bypass GPU expert identity/binding/release state;
+- the direct CUDA `ggml_backend_cuda_buffer_from_expert_ptrs` C ABI proc contains
+  all C++ allocations in a guard and returns `nullptr` on failure;
+- async ExpertStreaming consumption is recorded only after a proven completion
+  fence, including deferred release and shutdown-while-pending, and failed
+  operations record zero consumption.
+
+**What this establishes:** ExpertStreaming is a coherent, fail-closed lifecycle
+milestone for synchronous model-level and callback-scoped execution and for the
+standalone async expert operation primitive. It resolves the ExpertStreaming
+specific gaps in `FC-ASYNC-F04` (consumption timing) and provides safer
+ownership/cleanup foundations for async integration.
+
+**What remains an explicit prerequisite:** a new versioned async expert
+transfer-job contract with owned/leased pinned host staging, device destination,
+explicit stream/event ordering and completion ownership; completion-time
+accounting for dense/paged online operations and transfer bytes
+(`FC-ASYNC-F04` still open there); pending transfer ownership (`F01`), job
+identity/epoch (`F02`), cancellation (`F03`), bounded history (`F05`),
+job-aware runtime shutdown (`F06`), event ownership validation (`F07`),
+device-loss/fault injection (`F09`), native single-call group atomicity
+(`B3`/`D03`) and paged-KV blockers (`B1`/`B2`/COW); a post-completion
+owner-thread publication step; and RAMforge policy/admission/scheduler
+integration plus a real-model hardware validation matrix. Raw C ABI
+model-scoped mutations remain caller-serialized; the adjacent dense
+`ggml_backend_cuda_buffer_from_device_ptr` allocation boundary and device-loss
+recovery remain untested/out of scope.
+
+**Concrete next milestone:** define/version the additive **Async Expert Transfer
+Job** provider primitive and completion-time accounting/history bounds before
+any scheduler or overlap implementation. The original overall verdicts remain
+unchanged: bounded async architecture design **Go with prerequisites**; async
+contract implementation, pipeline implementation, real SSD→RAM→VRAM overlap and
+production readiness remain **No-Go**. Manual validation **NOT TESTED**.
+Evidence: [`docs/evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md`](evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md).

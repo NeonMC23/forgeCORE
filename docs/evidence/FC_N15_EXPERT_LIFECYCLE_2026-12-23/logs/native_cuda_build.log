@@ -1,0 +1,5 @@
+[  3%] Built target ggml-base
+[ 11%] Built target ggml-cpu
+[ 80%] Built target ggml-cuda
+[ 81%] Built target ggml
+[100%] Built target llama
