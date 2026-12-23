@@ -85,41 +85,62 @@ impl<'a> GpuExpertDemandExecution<'a> {
         std::mem::take(&mut self.binding_snapshots)
     }
 
-    fn snapshot_binding(&mut self, tensor_name: &str) -> Result<(), GpuError> {
-        if !self.binding_snapshots.contains_key(tensor_name) {
-            let previous = self.store.bound_refs_for_tensor(tensor_name)?;
+    fn capture_binding(
+        &self,
+        tensor_name: &str,
+    ) -> Result<Option<Vec<NativeStreamingResourceRef>>, GpuError> {
+        if self.binding_snapshots.contains_key(tensor_name) {
+            Ok(None)
+        } else {
+            self.store.bound_refs_for_tensor(tensor_name).map(Some)
+        }
+    }
+
+    fn commit_binding_snapshot(
+        &mut self,
+        tensor_name: &str,
+        previous: Option<Vec<NativeStreamingResourceRef>>,
+    ) {
+        if let Some(previous) = previous {
             self.binding_snapshots
                 .insert(tensor_name.to_string(), previous);
         }
-        Ok(())
     }
 
     fn cleanup_created(&mut self) -> Result<(), GpuError> {
-        let mut first_error = None;
+        let mut errors = Vec::new();
         let snapshots = std::mem::take(&mut self.binding_snapshots);
         for (tensor_name, previous) in snapshots.into_iter().rev() {
             if let Err(error) =
                 self.store
                     .restore_bound_expert_group(self.raw_ctx, &tensor_name, &previous)
             {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
+                errors.push(format!(
+                    "restore tensor {tensor_name:?} binding group: {error}"
+                ));
             }
         }
         let created = self.take_created();
         for (resource_id, generation) in created.into_iter().rev() {
             let observation = match self.store.observation(resource_id, generation) {
-                Ok(observation) => observation,
-                Err(_) => continue,
+                Ok(observation) => Some(observation),
+                Err(GpuError::NotFound(_) | GpuError::StaleGeneration(_)) => None,
+                Err(error) => {
+                    errors.push(format!(
+                        "observe created resource {resource_id} generation {generation}: {error}"
+                    ));
+                    None
+                }
             };
-            if observation.bound {
-                if let Err(error) =
-                    self.store
-                        .unbind_expert_buffer(self.raw_ctx, resource_id, generation, 0)
-                {
-                    if first_error.is_none() {
-                        first_error = Some(error);
+            if let Some(observation) = observation {
+                if observation.bound {
+                    if let Err(error) =
+                        self.store
+                            .unbind_expert_buffer(self.raw_ctx, resource_id, generation, 0)
+                    {
+                        errors.push(format!(
+                            "unbind created resource {resource_id} generation {generation}: {error}"
+                        ));
                     }
                 }
             }
@@ -127,14 +148,19 @@ impl<'a> GpuExpertDemandExecution<'a> {
                 self.store
                     .release_expert_buffer(self.raw_ctx, resource_id, generation)
             {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
+                errors.push(format!(
+                    "release created resource {resource_id} generation {generation}: {error}"
+                ));
             }
         }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(GpuError::Internal(format!(
+                "expert cleanup failed ({} issue(s)): {}",
+                errors.len(),
+                errors.join("; ")
+            )))
         }
     }
 
@@ -190,13 +216,15 @@ impl<'a> GpuExpertDemandExecution<'a> {
         resources: &[NativeStreamingResourceRef],
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
-        self.snapshot_binding(tensor_name)?;
-        self.store.bind_expert_group(
+        let previous = self.capture_binding(tensor_name)?;
+        let outcome = self.store.bind_expert_group(
             self.raw_ctx,
             tensor_name,
             resources,
             expected_binding_generation,
-        )
+        )?;
+        self.commit_binding_snapshot(tensor_name, previous);
+        Ok(outcome)
     }
 
     /// Atomically unbind a group of expert resources for a tensor.
@@ -206,13 +234,15 @@ impl<'a> GpuExpertDemandExecution<'a> {
         resources: &[NativeStreamingResourceRef],
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
-        self.snapshot_binding(tensor_name)?;
-        self.store.unbind_expert_group(
+        let previous = self.capture_binding(tensor_name)?;
+        let outcome = self.store.unbind_expert_group(
             self.raw_ctx,
             tensor_name,
             resources,
             expected_binding_generation,
-        )
+        )?;
+        self.commit_binding_snapshot(tensor_name, previous);
+        Ok(outcome)
     }
 
     /// Unbind one expert resource (looks up its tensor identity).
@@ -222,17 +252,25 @@ impl<'a> GpuExpertDemandExecution<'a> {
         resource_generation: u64,
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, GpuError> {
-        if let Ok(observation) = self.store.observation(resource_id, resource_generation) {
-            if let Some(tensor_name) = observation.tensor_name.as_deref() {
-                self.snapshot_binding(tensor_name)?;
-            }
-        }
-        self.store.unbind_expert_buffer(
+        let tensor_name = self
+            .store
+            .observation(resource_id, resource_generation)
+            .ok()
+            .and_then(|observation| observation.tensor_name);
+        let previous = match tensor_name.as_deref() {
+            Some(tensor_name) => self.capture_binding(tensor_name)?,
+            None => None,
+        };
+        let outcome = self.store.unbind_expert_buffer(
             self.raw_ctx,
             resource_id,
             resource_generation,
             expected_binding_generation,
-        )
+        )?;
+        if let Some(tensor_name) = tensor_name.as_deref() {
+            self.commit_binding_snapshot(tensor_name, previous);
+        }
+        Ok(outcome)
     }
 
     /// Release one unbound expert resource. Removes it from automatic window
@@ -521,6 +559,15 @@ pub(crate) unsafe extern "C" fn gpu_expert_release_trampoline(
         outcome,
     };
     let state = unsafe { &*(user_data as *const GpuExpertObserverState) };
+    let mut store = match state.store.try_borrow_mut() {
+        Ok(store) => store,
+        Err(_) => {
+            // Keep window ownership metadata intact so a later cleanup can
+            // still retire it rather than silently dropping the tracking.
+            state.record_error("GPU expert demand store is already borrowed".to_string());
+            return native::ERR_CALLBACK;
+        }
+    };
     let window_resources = state
         .window_resources
         .borrow_mut()
@@ -531,13 +578,6 @@ pub(crate) unsafe extern "C" fn gpu_expert_release_trampoline(
         .borrow_mut()
         .remove(&window_id)
         .unwrap_or_default();
-    let mut store = match state.store.try_borrow_mut() {
-        Ok(store) => store,
-        Err(_) => {
-            state.record_error("GPU expert demand store is already borrowed".to_string());
-            return native::ERR_CALLBACK;
-        }
-    };
     let mut session = GpuExpertDemandExecution::new(state.ctx, &mut store);
     session.created.extend(window_resources);
     session.binding_snapshots.extend(window_bindings);

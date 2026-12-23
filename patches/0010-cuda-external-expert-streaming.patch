@@ -44,7 +44,7 @@ index 24d8518ec..0284ba743 100644
          if (int n = ggml_cuda_try_fuse_ssm_conv_hist(cuda_ctx, cgraph, i)) {
              return n;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d84e577a9..c38acf533 100644
+index d84e577a9..3555c07ad 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -1049,6 +1049,7 @@ struct ggml_backend_cuda_buffer_context {
@@ -74,7 +74,7 @@ index d84e577a9..c38acf533 100644
      if (tensor->view_src != NULL) {
          assert(tensor->view_src->buffer->buft == buffer->buft);
          return GGML_STATUS_SUCCESS;
-@@ -1436,6 +1449,77 @@ ggml_backend_buffer_t ggml_backend_cuda_buffer_from_device_ptr(int device, void
+@@ -1436,6 +1449,95 @@ ggml_backend_buffer_t ggml_backend_cuda_buffer_from_device_ptr(int device, void
      return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
  }
  
@@ -84,29 +84,47 @@ index d84e577a9..c38acf533 100644
 +            dev_ptrs == nullptr || n_experts == 0 || n_experts > (1u << 20) || virtual_size == 0) {
 +        return nullptr;
 +    }
-+    void * base = nullptr;
-+    for (size_t index = 0; index < n_experts; ++index) {
-+        void * ptr = dev_ptrs[index];
-+        if (ptr == nullptr) {
-+            continue;
-+        }
-+        if ((reinterpret_cast<uintptr_t>(ptr) % 128u) != 0) {
-+            return nullptr;
++    // This proc is called directly across the Rust C ABI. Every C++ allocation
++    // (buffer type init, context/vector, buffer wrapper) must be contained here
++    // and translated to a null return without leaking a partially-built context.
++    ggml_backend_cuda_buffer_context * ctx = nullptr;
++    try {
++        void * base = nullptr;
++        for (size_t index = 0; index < n_experts; ++index) {
++            void * ptr = dev_ptrs[index];
++            if (ptr == nullptr) {
++                continue;
++            }
++            if ((reinterpret_cast<uintptr_t>(ptr) % 128u) != 0) {
++                return nullptr;
++            }
++            if (base == nullptr) {
++                base = ptr;
++            }
 +        }
 +        if (base == nullptr) {
-+            base = ptr;
++            return nullptr;
 +        }
-+    }
-+    if (base == nullptr) {
++        ggml_backend_buffer_type_t buft = ggml_backend_cuda_buffer_type(device);
++        if (buft == nullptr) {
++            return nullptr;
++        }
++        ctx = new ggml_backend_cuda_buffer_context(device, base, false);
++        ctx->external_expert_ptrs.assign(dev_ptrs, dev_ptrs + n_experts);
++        ggml_backend_buffer_t buffer =
++                ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, virtual_size);
++        ctx = nullptr; // ownership transferred to the returned buffer
++        return buffer;
++    } catch (const std::bad_alloc &) {
++        delete ctx;
++        return nullptr;
++    } catch (const std::length_error &) {
++        delete ctx;
++        return nullptr;
++    } catch (...) {
++        delete ctx;
 +        return nullptr;
 +    }
-+    ggml_backend_buffer_type_t buft = ggml_backend_cuda_buffer_type(device);
-+    if (buft == nullptr) {
-+        return nullptr;
-+    }
-+    ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(device, base, false);
-+    ctx->external_expert_ptrs.assign(dev_ptrs, dev_ptrs + n_experts);
-+    return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, virtual_size);
 +}
 +
 +void * ggml_backend_cuda_buffer_get_expert_ptr(ggml_backend_buffer_t buffer, size_t index) {
@@ -152,7 +170,7 @@ index d84e577a9..c38acf533 100644
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
      return 128;
  
-@@ -4312,6 +4396,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4312,6 +4414,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_buffer_from_device_ptr") == 0) {
          return (void *)ggml_backend_cuda_buffer_from_device_ptr;
      }

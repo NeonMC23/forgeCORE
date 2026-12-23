@@ -68,6 +68,7 @@ pub struct GpuAsyncOperation {
     state: GpuAsyncState,
     failure: Option<GpuFailure>,
     submitted_ns: u64,
+    completion_consumption: bool,
 }
 
 impl fmt::Debug for GpuAsyncOperation {
@@ -90,6 +91,7 @@ impl fmt::Debug for GpuAsyncOperation {
                 "retained_tensors",
                 &self.retained.as_ref().map_or(0, Vec::len),
             )
+            .field("completion_consumption", &self.completion_consumption)
             .finish()
     }
 }
@@ -109,7 +111,16 @@ impl GpuAsyncOperation {
             state: GpuAsyncState::Pending,
             failure: None,
             submitted_ns: now_unix_ns(),
+            completion_consumption: false,
         }
+    }
+
+    /// Defer consumption accounting for the operation's resource leases until
+    /// the completion fence is proven complete. Failed operations never
+    /// increment consumption counters.
+    pub(crate) fn with_completion_consumption(mut self) -> Self {
+        self.completion_consumption = true;
+        self
     }
 
     /// Completion fence recorded on the native backend stream. It can be used
@@ -204,6 +215,7 @@ impl GpuAsyncOperation {
             return;
         }
         self.state = GpuAsyncState::Failed;
+        self.completion_consumption = false;
         self.failure = Some(failure.clone());
         if let Some(operation_leases) = &self.operation_leases {
             for lease in operation_leases {
@@ -225,6 +237,14 @@ impl GpuAsyncOperation {
     }
 
     fn mark_completed(&mut self) {
+        if self.completion_consumption {
+            if let Some(leases) = &self.operation_leases {
+                for lease in leases {
+                    lease.record_completed_consumption();
+                }
+            }
+            self.completion_consumption = false;
+        }
         self.state = GpuAsyncState::Completed;
         self.release_retentions();
     }
@@ -584,10 +604,17 @@ mod tests {
             .acquire_lease(11, 1, NativeStreamingLeaseMode::SharedRead)
             .expect("read lease");
         let mut operation =
-            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], Vec::new());
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], Vec::new())
+                .with_completion_consumption();
         assert_eq!(operation.state(), GpuAsyncState::Pending);
         assert!(operation.query().is_err());
         assert_eq!(operation.state(), GpuAsyncState::Failed);
+        assert_eq!(
+            registry.observation(11, 1).unwrap().consume_count,
+            0,
+            "failed completion must not record consumption"
+        );
+        assert_eq!(registry.state().total_consumptions, 0);
         let safety = operation.safety();
         assert_eq!(safety.state, GpuOperationSafetyState::FailedRetained);
         assert_eq!(safety.retained_operation_leases, 1);
@@ -665,5 +692,138 @@ mod tests {
         assert!(process.restart_required);
         assert_eq!(process.counters.failures_observed, 1);
         assert_eq!(process.counters.operations_retained, 1);
+    }
+
+    #[test]
+    fn completion_consumption_is_recorded_once_after_proven_completion() {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let stream = runtime.default_stream(cpu).expect("default stream");
+        let registry = NativeStreamingRegistry::new();
+        let descriptor = |resource_id| NativeStreamingResourceDescriptor {
+            kind: StreamingResourceKind::Dense,
+            resource_id,
+            resource_generation: 1,
+            tensor_name: Some("blk.0.w".to_string()),
+            expert: None,
+            layer: Some(0),
+            byte_size: 64,
+            alignment: 64,
+            placement: NativeStreamingPlacement::ExternalDevice,
+            ownership: NativeStreamingOwnership::RuntimeOwned,
+            immutable: false,
+            device: Some(cpu),
+        };
+        registry
+            .register(
+                descriptor(12),
+                Box::new(()),
+                NativeBindingEvidence::default(),
+            )
+            .expect("register");
+        let operation_lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(12, 1)])
+            .expect("operation lease");
+        let read_lease = registry
+            .acquire_lease(12, 1, NativeStreamingLeaseMode::SharedRead)
+            .expect("read lease");
+        let fence = stream.record_fence().expect("CPU completion fence");
+        let mut operation =
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], Vec::new())
+                .with_completion_consumption();
+        assert_eq!(operation.state(), GpuAsyncState::Pending);
+        assert_eq!(
+            registry.observation(12, 1).unwrap().consume_count,
+            0,
+            "enqueue must not record consumption before completion"
+        );
+        assert_eq!(registry.state().total_consumptions, 0);
+        assert_eq!(operation.wait().expect("wait"), GpuAsyncState::Completed);
+        let observation = registry.observation(12, 1).unwrap();
+        assert_eq!(observation.consume_count, 1);
+        assert_eq!(observation.read_count, 1);
+        assert_eq!(registry.state().total_consumptions, 1);
+        assert_eq!(
+            operation.wait().expect("repeated wait"),
+            GpuAsyncState::Completed
+        );
+        assert_eq!(registry.observation(12, 1).unwrap().consume_count, 1);
+        let release_first = registry.release(12, 1).expect("release completed resource");
+        assert!(!release_first.deferred);
+
+        // Completion accounting also works when release is requested while the
+        // operation is in flight and the resource leaves the active registry.
+        registry
+            .register(
+                descriptor(13),
+                Box::new(()),
+                NativeBindingEvidence::default(),
+            )
+            .expect("register second");
+        let operation_lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(13, 1)])
+            .expect("second operation lease");
+        let read_lease = registry
+            .acquire_lease(13, 1, NativeStreamingLeaseMode::SharedRead)
+            .expect("second read lease");
+        let (outcome, completion) = registry
+            .release_with_completion(13, 1)
+            .expect("in-flight release");
+        assert!(outcome.deferred);
+        assert_eq!(
+            completion.query().state,
+            NativeStreamingReleaseState::ReleaseRequested
+        );
+        let fence = stream.record_fence().expect("second completion fence");
+        let mut operation =
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], Vec::new())
+                .with_completion_consumption();
+        assert_eq!(registry.state().total_consumptions, 1);
+        assert_eq!(
+            operation.wait().expect("second wait"),
+            GpuAsyncState::Completed
+        );
+        assert!(completion.is_destroyed());
+        assert_eq!(registry.state().total_consumptions, 2);
+
+        // Registry shutdown while an asynchronous operation is pending must
+        // not destroy the retained payload or lose completion accounting.
+        registry
+            .register(
+                descriptor(14),
+                Box::new(()),
+                NativeBindingEvidence::default(),
+            )
+            .expect("register shutdown probe");
+        let operation_lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(14, 1)])
+            .expect("shutdown probe operation lease");
+        let read_lease = registry
+            .acquire_lease(14, 1, NativeStreamingLeaseMode::SharedRead)
+            .expect("shutdown probe read lease");
+        let (outcome, completion) = registry
+            .release_with_completion(14, 1)
+            .expect("shutdown probe release");
+        assert!(outcome.deferred);
+        assert_eq!(registry.request_shutdown(), 0);
+        assert!(registry.state().shutdown);
+        assert!(!completion.is_destroyed());
+        let fence = stream.record_fence().expect("third completion fence");
+        let mut operation =
+            GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], Vec::new())
+                .with_completion_consumption();
+        assert_eq!(
+            operation.wait().expect("wait after registry shutdown"),
+            GpuAsyncState::Completed
+        );
+        assert_eq!(registry.state().total_consumptions, 3);
+        assert!(completion.is_destroyed());
+        assert_eq!(registry.state().live_resources, 0);
     }
 }

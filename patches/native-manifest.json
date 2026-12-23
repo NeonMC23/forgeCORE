@@ -123,7 +123,7 @@
     {
       "order": 10,
       "path": "patches/0010-cuda-external-expert-streaming.patch",
-      "sha256": "17e599774b1460d80161f612ad6a431667676060d5318f108a04dd29e28887d0",
+      "sha256": "8da8041fb8377934b87772a8e2f162210885edab55f3a10deb7d5778007df828",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/src/ggml-cuda/fusion.cu",
@@ -138,7 +138,7 @@
     {
       "order": 11,
       "path": "patches/0011-cuda-native-paged-kv-attention.patch",
-      "sha256": "d7ddbdb3a4ba9c5adb1208c0fd18fbf4b973d08c66c586e242dda9f68d21c65c",
+      "sha256": "b4e80123675c9527d1ac75eef0ec420616c3eb9fc1940dea1549377f961e8f01",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/include/ggml.h",
@@ -157,7 +157,7 @@
     {
       "order": 12,
       "path": "patches/0012-cuda-async-event-interop.patch",
-      "sha256": "827a28a77ed8384b87e5b7f01bdb9a9450ec0d83467700103ae88d7f5aaf0b73",
+      "sha256": "fc64f9765b7678ef7209351c2abd2ab3e575db91f3ba6493b576cdb5e7217d7d",
       "files": [
         "ggml/include/ggml-cuda.h",
         "ggml/src/ggml-cuda/ggml-cuda.cu",
@@ -169,7 +169,7 @@
     {
       "order": 13,
       "path": "patches/0013-expert-fallback-coverage-counters.patch",
-      "sha256": "6addd59e4af3b5f1af91c7b0ccf2c3d4136103e4a3593361607bfb0309744fac",
+      "sha256": "80d2fabc2619b984b75797ebf2da55ac25d145ad5af6b8f9cea875a0d07e2dca",
       "files": [
         "ggml/src/ggml-cpu/ggml-cpu.c",
         "ggml/src/ggml-cpu/repack.cpp",
@@ -186,7 +186,7 @@
     {
       "order": 14,
       "path": "patches/0014-paged-kv-metadata-stream-ordering.patch",
-      "sha256": "7e4f4480c9465281f1cf645373ca163df771eb4d7dc0af2c5a935dd24f8ef86f",
+      "sha256": "66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d",
       "files": [
         "ggml/src/ggml-cuda/ggml-cuda.cu"
       ],
@@ -237,7 +237,7 @@
       "ggml/src/ggml-cpu/repack.cpp": "42d27253a4f04e116435b7c7556907389e0cf77ad73e99020ea93ddb568b16b6",
       "ggml/src/ggml-cuda/common-context.cuh": "c03e7b6a793a6edf2033fa7c843e76b6dbcc23774cc6cad26c1ef9e0b898b343",
       "ggml/src/ggml-cuda/fusion.cu": "a844ec9fd895ca9a692b8001bf86fe006c1eccd5c6d819ce67b593b12169085d",
-      "ggml/src/ggml-cuda/ggml-cuda.cu": "88fe865678fecc3aa5e7707b4d4e862c33c62cd8917a289cb8c02b6f49c40af2",
+      "ggml/src/ggml-cuda/ggml-cuda.cu": "364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82",
       "ggml/src/ggml-cuda/mm.cu": "bf9238878c8d4b96cd0e1b08a67686112c86ef19cef8c5171f7fd09d482e2895",
       "ggml/src/ggml-cuda/mm.cuh": "29fa82126c9cbb232604b20a4e24d697d94fbd5489b3253cdad4d9fab304d87a",
       "ggml/src/ggml-impl.h": "da5cea03c979df3268d46baa57462f2f5f1f93518125021eddb50f4ac02cc6dd",

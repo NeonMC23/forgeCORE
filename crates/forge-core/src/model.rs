@@ -58,14 +58,58 @@ pub(crate) struct ModelSafety {
     pub(crate) resources_quarantined: u64,
 }
 
+/// Single-owner lease for model-level GPU expert streaming.
+///
+/// Native expert resources and bindings are model-scoped while the safe
+/// [`crate::Context`] store is context-scoped. Exactly one context may own the
+/// model-level GPU expert lifecycle at a time; other live contexts may still
+/// decode against the bound model slots but cannot open a second store.
+#[derive(Default)]
+pub(crate) struct GpuExpertStreamingOwner {
+    owner_context_id: std::cell::Cell<Option<u64>>,
+}
+
+impl GpuExpertStreamingOwner {
+    fn acquire(&self, context_id: u64) -> std::result::Result<(), crate::gpu::GpuError> {
+        match self.owner_context_id.get() {
+            None => {
+                self.owner_context_id.set(Some(context_id));
+                Ok(())
+            }
+            Some(owner) if owner == context_id => Ok(()),
+            Some(owner) => Err(crate::gpu::GpuError::Busy(format!(
+                "model-level GPU expert streaming is already owned by context {owner}; only one owner context is supported per model"
+            ))),
+        }
+    }
+
+    fn release(&self, context_id: u64) {
+        if self.owner_context_id.get() == Some(context_id) {
+            self.owner_context_id.set(None);
+        }
+    }
+}
+
 pub(crate) struct ModelInner {
     raw: *mut forge_sys::llama_model,
     pub(crate) streaming: std::cell::RefCell<crate::streaming::ModelStreamingStore>,
     pub(crate) gpu_capable: bool,
+    pub(crate) gpu_expert_streaming_owner: GpuExpertStreamingOwner,
     pub(crate) safety: std::cell::RefCell<ModelSafety>,
 }
 
 impl ModelInner {
+    pub(crate) fn acquire_gpu_expert_streaming_owner(
+        &self,
+        context_id: u64,
+    ) -> std::result::Result<(), crate::gpu::GpuError> {
+        self.gpu_expert_streaming_owner.acquire(context_id)
+    }
+
+    pub(crate) fn release_gpu_expert_streaming_owner(&self, context_id: u64) {
+        self.gpu_expert_streaming_owner.release(context_id);
+    }
+
     pub(crate) fn mark_context_quarantined(&self, failure: &GpuFailure) {
         let mut safety = self.safety.borrow_mut();
         if safety.failure.is_none() {
@@ -559,6 +603,7 @@ impl Model {
                         crate::streaming::ModelStreamingStore::default(),
                     ),
                     gpu_capable: n_gpu_layers != 0,
+                    gpu_expert_streaming_owner: GpuExpertStreamingOwner::default(),
                     safety: std::cell::RefCell::new(ModelSafety {
                         failure: None,
                         failures: 0,
@@ -1320,5 +1365,24 @@ mod tests {
         assert!(validate_tensor_split_values(&[-1.0]).is_err());
         assert!(validate_tensor_split_values(&[f32::NAN]).is_err());
         assert!(validate_tensor_split_values(&[f32::INFINITY]).is_err());
+    }
+
+    #[test]
+    fn gpu_expert_streaming_owner_is_single_owner_and_releasable() {
+        let owner = GpuExpertStreamingOwner::default();
+        assert!(owner.acquire(11).is_ok());
+        assert!(owner.acquire(11).is_ok());
+        let error = owner
+            .acquire(22)
+            .expect_err("second context must not own model-level GPU expert streaming");
+        assert!(matches!(error, crate::gpu::GpuError::Busy(_)), "{error:?}");
+        assert!(error.to_string().contains("context 11"));
+        owner.release(22);
+        assert!(matches!(
+            owner.acquire(22),
+            Err(crate::gpu::GpuError::Busy(_))
+        ));
+        owner.release(11);
+        assert!(owner.acquire(22).is_ok());
     }
 }

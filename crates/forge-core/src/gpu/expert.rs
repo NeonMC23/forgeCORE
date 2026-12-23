@@ -659,28 +659,90 @@ impl ExpertStore {
             .map_err(map_streaming_error)
     }
 
+    /// Validate a release request without mutating registry or metadata.
+    /// Model-level releases require the resource to be unbound; standalone
+    /// sessions may release a still-bound resource.
+    pub(crate) fn validate_release(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+        require_unbound: bool,
+    ) -> Result<NativeStreamingObservation, GpuError> {
+        let observation = self
+            .registry
+            .observation(resource_id, resource_generation)
+            .map_err(map_streaming_error)?;
+        if observation.kind != StreamingResourceKind::Expert {
+            return Err(GpuError::Internal(format!(
+                "resource {resource_id} is not an expert resource"
+            )));
+        }
+        if require_unbound && observation.bound {
+            return Err(GpuError::Busy(
+                "expert resource must be unbound before release".to_string(),
+            ));
+        }
+        let Some(meta) = self.slices.get(&(resource_id, resource_generation)) else {
+            return Err(GpuError::Internal(format!(
+                "registered expert slice metadata missing for resource {resource_id}"
+            )));
+        };
+        let Some(spec) = self.specs.get(&meta.tensor_name) else {
+            return Err(GpuError::Internal(format!(
+                "registered expert tensor spec missing for {:?}",
+                meta.tensor_name
+            )));
+        };
+        if meta.tensor_name != spec.tensor_name {
+            return Err(GpuError::Internal(format!(
+                "registered expert metadata tensor mismatch for resource {resource_id}"
+            )));
+        }
+        Ok(observation)
+    }
+
+    fn remove_release_metadata(&mut self, resource_id: u64, resource_generation: u64) {
+        let meta = self
+            .slices
+            .remove(&(resource_id, resource_generation))
+            .expect("prevalidated expert release has slice metadata");
+        if !self
+            .slices
+            .values()
+            .any(|candidate| candidate.tensor_name == meta.tensor_name)
+        {
+            self.specs.remove(&meta.tensor_name);
+        }
+    }
+
     pub(crate) fn release(
         &mut self,
         resource_id: u64,
         resource_generation: u64,
     ) -> Result<NativeStreamingReleaseOutcome, GpuError> {
-        self.registry
-            .check_live(resource_id, resource_generation)
-            .map_err(map_streaming_error)?;
+        self.validate_release(resource_id, resource_generation, false)?;
         let outcome = self
             .registry
             .release(resource_id, resource_generation)
             .map_err(map_streaming_error)?;
-        if let Some(meta) = self.slices.remove(&(resource_id, resource_generation)) {
-            if !self
-                .slices
-                .values()
-                .any(|candidate| candidate.tensor_name == meta.tensor_name)
-            {
-                self.specs.remove(&meta.tensor_name);
-            }
-        }
+        self.remove_release_metadata(resource_id, resource_generation);
         Ok(outcome)
+    }
+
+    /// Commit a release already validated before an accompanying native
+    /// unregister. Panics on a broken preflight invariant rather than returning
+    /// a recoverable failure after native state changed.
+    pub(crate) fn release_prevalidated(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> NativeStreamingReleaseOutcome {
+        self.assert_release_metadata(resource_id, resource_generation);
+        let outcome = self
+            .registry
+            .release_prevalidated(resource_id, resource_generation);
+        self.remove_release_metadata(resource_id, resource_generation);
+        outcome
     }
 
     pub(crate) fn release_with_completion(
@@ -694,23 +756,45 @@ impl ExpertStore {
         ),
         GpuError,
     > {
-        self.registry
-            .check_live(resource_id, resource_generation)
-            .map_err(map_streaming_error)?;
+        self.validate_release(resource_id, resource_generation, false)?;
         let (outcome, completion) = self
             .registry
             .release_with_completion(resource_id, resource_generation)
             .map_err(map_streaming_error)?;
-        if let Some(meta) = self.slices.remove(&(resource_id, resource_generation)) {
-            if !self
-                .slices
-                .values()
-                .any(|candidate| candidate.tensor_name == meta.tensor_name)
-            {
-                self.specs.remove(&meta.tensor_name);
-            }
-        }
+        self.remove_release_metadata(resource_id, resource_generation);
         Ok((outcome, completion))
+    }
+
+    fn assert_release_metadata(&self, resource_id: u64, resource_generation: u64) {
+        let key = (resource_id, resource_generation);
+        let meta = self
+            .slices
+            .get(&key)
+            .expect("prevalidated expert release has slice metadata");
+        let spec = self
+            .specs
+            .get(&meta.tensor_name)
+            .expect("prevalidated expert release has tensor spec");
+        assert_eq!(
+            meta.tensor_name, spec.tensor_name,
+            "prevalidated expert release metadata tensor mismatch"
+        );
+    }
+
+    pub(crate) fn release_with_completion_prevalidated(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> (
+        NativeStreamingReleaseOutcome,
+        NativeStreamingReleaseCompletion,
+    ) {
+        self.assert_release_metadata(resource_id, resource_generation);
+        let (outcome, completion) = self
+            .registry
+            .release_with_completion_prevalidated(resource_id, resource_generation);
+        self.remove_release_metadata(resource_id, resource_generation);
+        (outcome, completion)
     }
 
     pub(crate) fn release_completion(
@@ -794,8 +878,13 @@ impl ExpertStore {
             .map_err(map_streaming_error)
     }
 
-    pub(crate) fn request_shutdown(&self) -> u32 {
-        self.registry.request_shutdown()
+    pub(crate) fn request_shutdown(&mut self) -> u32 {
+        let released = self.registry.request_shutdown();
+        if self.registry.state().shutdown {
+            self.slices.clear();
+            self.specs.clear();
+        }
+        released
     }
 
     pub(crate) fn bound_refs_for_tensor(
@@ -1312,15 +1401,17 @@ impl GpuExpertStreaming {
         let operation = self.store.acquire_operation_lease(&selected_refs)?;
         let mut read_leases = Vec::with_capacity(selected_refs.len());
         for reference in &selected_refs {
-            if let Ok(lease) = self
+            match self
                 .store
                 .acquire_read_lease(reference.resource_id, reference.resource_generation)
             {
-                read_leases.push(lease);
-            } else {
-                return Err(GpuError::Internal(
-                    "failed to acquire read lease for selected expert".to_string(),
-                ));
+                Ok(lease) => read_leases.push(lease),
+                Err(error) => {
+                    return Err(GpuError::Internal(format!(
+                        "failed to acquire read lease for selected expert {}: {error}",
+                        reference.resource_id
+                    )));
+                }
             }
         }
         let binding_generation = self.store.state().binding_generation;
@@ -1442,15 +1533,17 @@ impl GpuExpertStreaming {
         let operation_lease = self.store.acquire_operation_lease(&selected_refs)?;
         let mut read_leases = Vec::with_capacity(selected_refs.len());
         for reference in &selected_refs {
-            if let Ok(lease) = self
+            match self
                 .store
                 .acquire_read_lease(reference.resource_id, reference.resource_generation)
             {
-                read_leases.push(lease);
-            } else {
-                return Err(GpuError::Internal(
-                    "failed to acquire read lease for selected expert".to_string(),
-                ));
+                Ok(lease) => read_leases.push(lease),
+                Err(error) => {
+                    return Err(GpuError::Internal(format!(
+                        "failed to acquire read lease for selected expert {}: {error}",
+                        reference.resource_id
+                    )));
+                }
             }
         }
         let binding_generation = self.store.state().binding_generation;
@@ -1494,37 +1587,17 @@ impl GpuExpertStreaming {
                 return Err(error);
             }
         };
-        for reference in &selected_refs {
-            if let Err(error) = self
-                .store
-                .record_consumption(reference.resource_id, reference.resource_generation)
-            {
-                return match fence.wait() {
-                    Ok(_) => {
-                        drop(operation_lease);
-                        drop(read_leases);
-                        drop(ids_tensor);
-                        drop(output);
-                        Err(error)
-                    }
-                    Err(wait_error) => {
-                        std::mem::forget(fence);
-                        std::mem::forget(operation_lease);
-                        std::mem::forget(read_leases);
-                        std::mem::forget(ids_tensor);
-                        std::mem::forget(output);
-                        Err(wait_error)
-                    }
-                };
-            }
-        }
         let retained = vec![
             activation.clone_handle(),
             ids_tensor.clone_handle(),
             weights.clone_handle(),
             output.clone_handle(),
         ];
-        let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained);
+        // Consumption is recorded by the operation lease only when the
+        // completion fence proves the kernel finished; there is no fallible
+        // accounting step after the fence is established.
+        let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained)
+            .with_completion_consumption();
         Ok(GpuAsyncTensor::new(output, operation))
     }
 
@@ -1652,6 +1725,115 @@ impl Drop for GpuExpertStreaming {
         let _ = self.session.synchronize();
         let _ = self.store.request_shutdown();
         self.cached_tensors.clear();
+    }
+}
+
+trait ExpertBindingBackend {
+    fn bind(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError>;
+    fn unbind(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError>;
+}
+
+struct NativeModelBindingBackend;
+
+fn native_stream_bind(
+    raw_ctx: *mut forge_sys::llama_context,
+    reference: NativeStreamingResourceRef,
+) -> Result<(), GpuError> {
+    let native_ref = forge_sys::llama_stream_resource_ref {
+        resource_id: reference.resource_id,
+        generation: reference.resource_generation,
+        kind: forge_sys::stream::RESOURCE_EXPERT,
+        reserved: 0,
+    };
+    let mut out = forge_sys::llama_stream_bind_result::default();
+    let status =
+        unsafe { forge_sys::llama_context_stream_bind_resource(raw_ctx, &native_ref, 0, &mut out) };
+    if status == forge_sys::stream::OK {
+        Ok(())
+    } else {
+        Err(map_native_stream_status(
+            "bind_expert_group",
+            status,
+            reference.resource_id,
+        ))
+    }
+}
+
+fn native_stream_unbind(
+    raw_ctx: *mut forge_sys::llama_context,
+    reference: NativeStreamingResourceRef,
+) -> Result<(), GpuError> {
+    let native_ref = forge_sys::llama_stream_resource_ref {
+        resource_id: reference.resource_id,
+        generation: reference.resource_generation,
+        kind: forge_sys::stream::RESOURCE_EXPERT,
+        reserved: 0,
+    };
+    let mut out = forge_sys::llama_stream_bind_result::default();
+    let status = unsafe {
+        forge_sys::llama_context_stream_unbind_resource(raw_ctx, &native_ref, 0, &mut out)
+    };
+    if status == forge_sys::stream::OK {
+        Ok(())
+    } else {
+        Err(map_native_stream_status(
+            "unbind_expert_group",
+            status,
+            reference.resource_id,
+        ))
+    }
+}
+
+impl ExpertBindingBackend for NativeModelBindingBackend {
+    fn bind(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError> {
+        native_stream_bind(raw_ctx, reference)
+    }
+
+    fn unbind(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        reference: NativeStreamingResourceRef,
+    ) -> Result<(), GpuError> {
+        native_stream_unbind(raw_ctx, reference)
+    }
+}
+
+#[derive(Default)]
+struct RollbackFailures {
+    failures: Vec<String>,
+}
+
+impl RollbackFailures {
+    fn native(
+        &mut self,
+        operation: &str,
+        reference: NativeStreamingResourceRef,
+        result: Result<(), GpuError>,
+    ) {
+        if let Err(error) = result {
+            self.failures.push(format!(
+                "{operation} for resource {} generation {}: {error}",
+                reference.resource_id, reference.resource_generation
+            ));
+        }
+    }
+
+    fn rust(&mut self, operation: &str, result: Result<(), GpuError>) {
+        if let Err(error) = result {
+            self.failures.push(format!("{operation}: {error}"));
+        }
     }
 }
 
@@ -1908,58 +2090,6 @@ impl ContextGpuExpertStreaming {
         Ok(observation)
     }
 
-    fn native_bind(
-        &self,
-        raw_ctx: *mut forge_sys::llama_context,
-        reference: NativeStreamingResourceRef,
-    ) -> Result<(), GpuError> {
-        let native_ref = forge_sys::llama_stream_resource_ref {
-            resource_id: reference.resource_id,
-            generation: reference.resource_generation,
-            kind: forge_sys::stream::RESOURCE_EXPERT,
-            reserved: 0,
-        };
-        let mut out = forge_sys::llama_stream_bind_result::default();
-        let status = unsafe {
-            forge_sys::llama_context_stream_bind_resource(raw_ctx, &native_ref, 0, &mut out)
-        };
-        if status == forge_sys::stream::OK {
-            Ok(())
-        } else {
-            Err(map_native_stream_status(
-                "bind_expert_group",
-                status,
-                reference.resource_id,
-            ))
-        }
-    }
-
-    fn native_unbind(
-        &self,
-        raw_ctx: *mut forge_sys::llama_context,
-        reference: NativeStreamingResourceRef,
-    ) -> Result<(), GpuError> {
-        let native_ref = forge_sys::llama_stream_resource_ref {
-            resource_id: reference.resource_id,
-            generation: reference.resource_generation,
-            kind: forge_sys::stream::RESOURCE_EXPERT,
-            reserved: 0,
-        };
-        let mut out = forge_sys::llama_stream_bind_result::default();
-        let status = unsafe {
-            forge_sys::llama_context_stream_unbind_resource(raw_ctx, &native_ref, 0, &mut out)
-        };
-        if status == forge_sys::stream::OK {
-            Ok(())
-        } else {
-            Err(map_native_stream_status(
-                "unbind_expert_group",
-                status,
-                reference.resource_id,
-            ))
-        }
-    }
-
     fn native_unregister(
         &self,
         raw_ctx: *mut forge_sys::llama_context,
@@ -1986,8 +2116,9 @@ impl ContextGpuExpertStreaming {
         }
     }
 
-    pub(crate) fn bind_expert_group(
+    fn bind_expert_group_with_backend<B: ExpertBindingBackend>(
         &mut self,
+        backend: &B,
         raw_ctx: *mut forge_sys::llama_context,
         tensor_name: &str,
         resources: &[NativeStreamingResourceRef],
@@ -2004,9 +2135,11 @@ impl ContextGpuExpertStreaming {
         )?;
         let restore_store = |store: &mut ExpertStore| {
             if previous.is_empty() {
-                let _ = store.unbind_group(resources, 0);
+                store.unbind_group(resources, 0).map(|_| ())
             } else {
-                let _ = store.bind_expert_group_replacing(tensor_name, &previous, 0);
+                store
+                    .bind_expert_group_replacing(tensor_name, &previous, 0)
+                    .map(|_| ())
             }
         };
         // Clear the complete previous native slot group first so experts
@@ -2014,38 +2147,69 @@ impl ContextGpuExpertStreaming {
         // tensor->expert_data while Rust considers them unbound.
         let mut unbound_previous = Vec::new();
         for reference in &previous {
-            match self.native_unbind(raw_ctx, *reference) {
+            match backend.unbind(raw_ctx, *reference) {
                 Ok(()) => unbound_previous.push(*reference),
                 Err(error) => {
+                    let mut rollback = RollbackFailures::default();
                     for done in unbound_previous.iter().rev() {
-                        let _ = self.native_bind(raw_ctx, *done);
+                        rollback.native(
+                            "restore previously unbound native slot",
+                            *done,
+                            backend.bind(raw_ctx, *done),
+                        );
                     }
-                    restore_store(&mut self.store);
-                    return Err(error);
+                    rollback.rust("restore Rust binding", restore_store(&mut self.store));
+                    return self.finish_binding_rollback(rollback, error);
                 }
             }
         }
         let mut native_done = Vec::new();
         for reference in resources {
-            match self.native_bind(raw_ctx, *reference) {
+            match backend.bind(raw_ctx, *reference) {
                 Ok(()) => native_done.push(*reference),
                 Err(error) => {
+                    let mut rollback = RollbackFailures::default();
                     for done in native_done.iter().rev() {
-                        let _ = self.native_unbind(raw_ctx, *done);
+                        rollback.native(
+                            "rollback new native slot",
+                            *done,
+                            backend.unbind(raw_ctx, *done),
+                        );
                     }
                     for old in previous.iter().rev() {
-                        let _ = self.native_bind(raw_ctx, *old);
+                        rollback.native(
+                            "restore previous native slot",
+                            *old,
+                            backend.bind(raw_ctx, *old),
+                        );
                     }
-                    restore_store(&mut self.store);
-                    return Err(error);
+                    rollback.rust("restore Rust binding", restore_store(&mut self.store));
+                    return self.finish_binding_rollback(rollback, error);
                 }
             }
         }
         Ok(outcome)
     }
 
-    pub(crate) fn unbind_expert_group(
+    pub(crate) fn bind_expert_group(
         &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.bind_expert_group_with_backend(
+            &NativeModelBindingBackend,
+            raw_ctx,
+            tensor_name,
+            resources,
+            expected_binding_generation,
+        )
+    }
+
+    fn unbind_expert_group_with_backend<B: ExpertBindingBackend>(
+        &mut self,
+        backend: &B,
         raw_ctx: *mut forge_sys::llama_context,
         tensor_name: &str,
         resources: &[NativeStreamingResourceRef],
@@ -2062,20 +2226,60 @@ impl ContextGpuExpertStreaming {
             .unbind_group(resources, expected_binding_generation)?;
         let mut native_done = Vec::new();
         for reference in resources {
-            match self.native_unbind(raw_ctx, *reference) {
+            match backend.unbind(raw_ctx, *reference) {
                 Ok(()) => native_done.push(*reference),
                 Err(error) => {
+                    let mut rollback = RollbackFailures::default();
                     for done in native_done.iter().rev() {
-                        let _ = self.native_bind(raw_ctx, *done);
+                        rollback.native(
+                            "restore unbound native slot",
+                            *done,
+                            backend.bind(raw_ctx, *done),
+                        );
                     }
-                    let _ = self
-                        .store
-                        .bind_expert_group_replacing(tensor_name, &previous, 0);
-                    return Err(error);
+                    rollback.rust(
+                        "restore Rust binding",
+                        self.store
+                            .bind_expert_group_replacing(tensor_name, &previous, 0)
+                            .map(|_| ()),
+                    );
+                    return self.finish_binding_rollback(rollback, error);
                 }
             }
         }
         Ok(outcome)
+    }
+
+    pub(crate) fn unbind_expert_group(
+        &mut self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.unbind_expert_group_with_backend(
+            &NativeModelBindingBackend,
+            raw_ctx,
+            tensor_name,
+            resources,
+            expected_binding_generation,
+        )
+    }
+
+    fn finish_binding_rollback(
+        &self,
+        rollback: RollbackFailures,
+        original: GpuError,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        if rollback.failures.is_empty() {
+            return Err(original);
+        }
+        let details = rollback.failures.join("; ");
+        let message = format!(
+            "expert binding mutation failed ({original}); rollback could not restore consistent native/Rust state: {details}"
+        );
+        self.store.registry.mark_binding_inconsistency(&message);
+        Err(GpuError::Internal(message))
     }
 
     pub(crate) fn restore_bound_expert_group(
@@ -2105,12 +2309,10 @@ impl ContextGpuExpertStreaming {
         if raw_ctx.is_null() {
             return Err(GpuError::InvalidArgument("null llama context".to_string()));
         }
-        let observation = self.store.observation(resource_id, resource_generation)?;
-        if observation.bound {
-            return Err(GpuError::Busy(
-                "expert resource must be unbound before release".to_string(),
-            ));
-        }
+        // Complete every fallible Rust-side check before native unregister so
+        // a native mutation is never followed by a recoverable Rust error.
+        self.store
+            .validate_release(resource_id, resource_generation, true)?;
         // Native model-level consumption counters live on the native stream
         // resource and are removed by native unregister. Synchronize them into
         // the shared registry before unregistering so consumption evidence is
@@ -2119,7 +2321,9 @@ impl ContextGpuExpertStreaming {
         self.sync_from_native(raw_ctx)?;
         let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
         self.native_unregister(raw_ctx, reference)?;
-        self.store.release(resource_id, resource_generation)
+        Ok(self
+            .store
+            .release_prevalidated(resource_id, resource_generation))
     }
 
     pub(crate) fn release_expert_buffer_with_completion(
@@ -2151,19 +2355,16 @@ impl ContextGpuExpertStreaming {
                 .release_completion(resource_id, resource_generation)?;
             return Ok((outcome, completion));
         }
-        let observation = self.store.observation(resource_id, resource_generation)?;
-        if observation.bound {
-            return Err(GpuError::Busy(
-                "expert resource must be unbound before release".to_string(),
-            ));
-        }
+        self.store
+            .validate_release(resource_id, resource_generation, true)?;
         // See release_expert_buffer: capture native consumption counts before
         // native unregister removes the per-resource native record.
         self.sync_from_native(raw_ctx)?;
         let reference = NativeStreamingResourceRef::new(resource_id, resource_generation);
         self.native_unregister(raw_ctx, reference)?;
-        self.store
-            .release_with_completion(resource_id, resource_generation)
+        Ok(self
+            .store
+            .release_with_completion_prevalidated(resource_id, resource_generation))
     }
 
     pub(crate) fn release_completion(
@@ -2209,10 +2410,14 @@ impl ContextGpuExpertStreaming {
                 raw.resource_generation,
                 raw.consume_count,
             ) {
-                // A native entry may belong to another context/state if the
-                // same model is shared; ignore only not-found entries.
-                if !matches!(error, GpuError::NotFound(_) | GpuError::StaleGeneration(_)) {
-                    return Err(error);
+                // A native entry belonging to another context/state is absent
+                // from this store. A same-id different-generation entry is not
+                // benign: surface that native/Rust identity divergence.
+                if !matches!(error, GpuError::NotFound(_)) {
+                    return Err(GpuError::Internal(format!(
+                        "native expert resource {} generation {} conflicts with Rust store: {error}",
+                        raw.resource_id, raw.resource_generation
+                    )));
                 }
             }
         }
@@ -2234,7 +2439,7 @@ impl ContextGpuExpertStreaming {
                     observation.resource_id,
                     observation.resource_generation,
                 );
-                if let Err(error) = self.native_unbind(raw_ctx, reference) {
+                if let Err(error) = native_stream_unbind(raw_ctx, reference) {
                     if first_error.is_none() {
                         first_error = Some(error);
                     }
@@ -2255,7 +2460,13 @@ impl ContextGpuExpertStreaming {
         if let Some(error) = first_error {
             return Err(error);
         }
-        let _ = self.store.request_shutdown();
+        let released = self.store.request_shutdown();
+        if released as usize != observations.len() {
+            return Err(GpuError::Internal(format!(
+                "expert cleanup released {released} of {} live resources",
+                observations.len()
+            )));
+        }
         Ok(())
     }
 
@@ -2413,6 +2624,90 @@ mod tests {
             .registry
             .bind(descriptor.resource_id, descriptor.resource_generation, 0)
             .expect("seed binding");
+    }
+
+    fn test_context_streaming(store: ExpertStore) -> ContextGpuExpertStreaming {
+        unsafe extern "C" fn dummy_create(
+            _device: c_int,
+            _dev_ptrs: *const *mut c_void,
+            _n_experts: usize,
+            _virtual_size: usize,
+        ) -> *mut forge_sys::ggml_backend_buffer {
+            std::ptr::null_mut()
+        }
+        unsafe extern "C" fn dummy_get(
+            _buffer: *mut forge_sys::ggml_backend_buffer,
+            _index: usize,
+        ) -> *mut c_void {
+            std::ptr::null_mut()
+        }
+        ContextGpuExpertStreaming {
+            store,
+            runtime_owner: None,
+            device: GpuDeviceId::new(1),
+            procs: CudaExpertProcs {
+                create_expert_buffer: dummy_create,
+                get_expert_ptr: dummy_get,
+                cuda_ordinal: 0,
+            },
+            backend_name: "CUDA0".to_string(),
+        }
+    }
+
+    struct FakeBindingBackend {
+        fail_bind_call: Option<usize>,
+        fail_unbind_call: Option<usize>,
+        bind_calls: std::cell::RefCell<Vec<NativeStreamingResourceRef>>,
+        unbind_calls: std::cell::RefCell<Vec<NativeStreamingResourceRef>>,
+    }
+
+    impl FakeBindingBackend {
+        fn new(fail_bind_call: Option<usize>, fail_unbind_call: Option<usize>) -> Self {
+            Self {
+                fail_bind_call,
+                fail_unbind_call,
+                bind_calls: std::cell::RefCell::new(Vec::new()),
+                unbind_calls: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ExpertBindingBackend for FakeBindingBackend {
+        fn bind(
+            &self,
+            _raw_ctx: *mut forge_sys::llama_context,
+            reference: NativeStreamingResourceRef,
+        ) -> Result<(), GpuError> {
+            let mut calls = self.bind_calls.borrow_mut();
+            calls.push(reference);
+            let call = calls.len();
+            drop(calls);
+            if self.fail_bind_call == Some(call) {
+                Err(GpuError::Internal(format!(
+                    "injected bind failure at call {call}"
+                )))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn unbind(
+            &self,
+            _raw_ctx: *mut forge_sys::llama_context,
+            reference: NativeStreamingResourceRef,
+        ) -> Result<(), GpuError> {
+            let mut calls = self.unbind_calls.borrow_mut();
+            calls.push(reference);
+            let call = calls.len();
+            drop(calls);
+            if self.fail_unbind_call == Some(call) {
+                Err(GpuError::Internal(format!(
+                    "injected unbind failure at call {call}"
+                )))
+            } else {
+                Ok(())
+            }
+        }
     }
 
     #[test]
@@ -2638,5 +2933,245 @@ mod tests {
         assert!(store.slices.contains_key(&(50, 1)));
         assert!(store.specs.contains_key(TEST_TENSOR));
         assert_eq!(store.registry.state().live_resources, 0);
+    }
+
+    #[test]
+    fn expert_store_release_preflight_and_prevalidated_commit_clean_metadata() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let first = test_descriptor(51, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let second = test_descriptor(52, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        register_valid(&mut store, &runtime, device, &first).expect("register first");
+        register_valid(&mut store, &runtime, device, &second).expect("register second");
+
+        store
+            .validate_release(51, 1, true)
+            .expect("unbound release preflight");
+        let error = store
+            .validate_release(51, 2, true)
+            .expect_err("wrong generation preflight must fail");
+        assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+        assert_eq!(store.slices.len(), 2);
+        assert_eq!(store.specs.len(), 1);
+
+        store
+            .bind_expert_group_replacing(
+                TEST_TENSOR,
+                &[
+                    NativeStreamingResourceRef::new(51, 1),
+                    NativeStreamingResourceRef::new(52, 1),
+                ],
+                0,
+            )
+            .expect("bind group");
+        let error = store
+            .validate_release(51, 1, true)
+            .expect_err("bound model resource must be rejected before native unregister");
+        assert!(matches!(error, GpuError::Busy(_)), "{error:?}");
+        assert_eq!(store.registry.state().live_resources, 2);
+        assert_eq!(store.slices.len(), 2);
+
+        store
+            .unbind_group(
+                &[
+                    NativeStreamingResourceRef::new(51, 1),
+                    NativeStreamingResourceRef::new(52, 1),
+                ],
+                0,
+            )
+            .expect("unbind group");
+        let outcome = store.release_prevalidated(51, 1);
+        assert!(!outcome.was_bound);
+        assert!(!outcome.deferred);
+        assert!(store.specs.contains_key(TEST_TENSOR));
+        assert_eq!(store.slices.len(), 1);
+        assert_eq!(store.registry.state().live_resources, 1);
+
+        let (outcome, completion) = store.release_with_completion_prevalidated(52, 1);
+        assert!(!outcome.was_bound);
+        assert!(completion.is_destroyed());
+        assert!(store.specs.is_empty());
+        assert!(store.slices.is_empty());
+        assert_eq!(store.registry.state().live_resources, 0);
+    }
+
+    #[test]
+    fn expert_store_shutdown_clears_metadata_and_blocks_new_registration() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let first = test_descriptor(53, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let second = test_descriptor(54, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        register_valid(&mut store, &runtime, device, &first).expect("register first");
+        register_valid(&mut store, &runtime, device, &second).expect("register second");
+        assert_eq!(store.slices.len(), 2);
+        assert_eq!(store.specs.len(), 1);
+
+        assert_eq!(store.request_shutdown(), 2);
+        assert!(store.slices.is_empty());
+        assert!(store.specs.is_empty());
+        assert!(store.registry.state().shutdown);
+        assert_eq!(store.registry.state().live_resources, 0);
+        let candidate = test_descriptor(55, 1, TEST_TENSOR, 0, 2, 4, [8, 4]);
+        let error = register_valid(&mut store, &runtime, device, &candidate)
+            .expect_err("shutdown store must reject registration");
+        assert!(
+            matches!(error, GpuError::Internal(ref message) if message.contains("register_resource")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn context_bind_rollback_restores_native_and_rust_binding() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let a = test_descriptor(101, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let b = test_descriptor(102, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        let c = test_descriptor(103, 1, TEST_TENSOR, 0, 2, 4, [8, 4]);
+        for descriptor in [&a, &b, &c] {
+            register_valid(&mut store, &runtime, device, descriptor).expect("register resource");
+        }
+        let ref_a = NativeStreamingResourceRef::new(101, 1);
+        let ref_b = NativeStreamingResourceRef::new(102, 1);
+        let ref_c = NativeStreamingResourceRef::new(103, 1);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a], 0)
+            .expect("bind initial group");
+        let mut streaming = test_context_streaming(store);
+        let backend = FakeBindingBackend::new(Some(2), None);
+        let error = streaming
+            .bind_expert_group_with_backend(
+                &backend,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b, ref_c],
+                0,
+            )
+            .expect_err("second native bind must fail");
+        assert!(
+            matches!(error, GpuError::Internal(ref message) if message.contains("injected bind failure at call 2")),
+            "{error:?}"
+        );
+        assert_eq!(
+            streaming
+                .store
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a]
+        );
+        assert!(streaming.store.observation(101, 1).unwrap().bound);
+        assert!(!streaming.store.observation(102, 1).unwrap().bound);
+        assert!(!streaming.store.observation(103, 1).unwrap().bound);
+        assert_eq!(*backend.unbind_calls.borrow(), vec![ref_a, ref_b]);
+        assert_eq!(*backend.bind_calls.borrow(), vec![ref_b, ref_c, ref_a]);
+        assert_eq!(
+            streaming.safety_observation().health,
+            GpuScopeHealth::Healthy
+        );
+    }
+
+    #[test]
+    fn context_unbind_rollback_restores_native_and_rust_binding() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let a = test_descriptor(111, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let b = test_descriptor(112, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        for descriptor in [&a, &b] {
+            register_valid(&mut store, &runtime, device, descriptor).expect("register resource");
+        }
+        let ref_a = NativeStreamingResourceRef::new(111, 1);
+        let ref_b = NativeStreamingResourceRef::new(112, 1);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a, ref_b], 0)
+            .expect("bind initial group");
+        let mut streaming = test_context_streaming(store);
+        let backend = FakeBindingBackend::new(None, Some(2));
+        let error = streaming
+            .unbind_expert_group_with_backend(
+                &backend,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_a, ref_b],
+                0,
+            )
+            .expect_err("second native unbind must fail");
+        assert!(
+            matches!(error, GpuError::Internal(ref message) if message.contains("injected unbind failure at call 2")),
+            "{error:?}"
+        );
+        assert_eq!(
+            streaming
+                .store
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a, ref_b]
+        );
+        assert_eq!(*backend.bind_calls.borrow(), vec![ref_a]);
+        assert_eq!(*backend.unbind_calls.borrow(), vec![ref_a, ref_b]);
+        assert_eq!(
+            streaming.safety_observation().health,
+            GpuScopeHealth::Healthy
+        );
+    }
+
+    #[test]
+    fn context_bind_rollback_failure_quarantines_registry_in_child() {
+        if std::env::var_os("FORGE_FC_N15_ROLLBACK_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::expert::tests::context_bind_rollback_failure_quarantines_registry_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_FC_N15_ROLLBACK_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child rollback quarantine test failed: {status}"
+            );
+            return;
+        }
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let a = test_descriptor(121, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let b = test_descriptor(122, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        let c = test_descriptor(123, 1, TEST_TENSOR, 0, 2, 4, [8, 4]);
+        for descriptor in [&a, &b, &c] {
+            register_valid(&mut store, &runtime, device, descriptor).expect("register resource");
+        }
+        let ref_a = NativeStreamingResourceRef::new(121, 1);
+        let ref_b = NativeStreamingResourceRef::new(122, 1);
+        let ref_c = NativeStreamingResourceRef::new(123, 1);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a], 0)
+            .expect("bind initial group");
+        let mut streaming = test_context_streaming(store);
+        // Fail the second native bind (C), then fail the rollback unbind of B.
+        let backend = FakeBindingBackend::new(Some(2), Some(2));
+        let error = streaming
+            .bind_expert_group_with_backend(
+                &backend,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b, ref_c],
+                0,
+            )
+            .expect_err("rollback failure must surface");
+        assert!(
+            matches!(error, GpuError::Internal(ref message)
+                if message.contains("rollback could not restore")
+                    && message.contains("injected unbind failure at call 2")),
+            "{error:?}"
+        );
+        assert_eq!(
+            streaming.safety_observation().health,
+            GpuScopeHealth::Quarantined
+        );
+        assert!(crate::gpu::safety::process_restart_required());
+        assert!(
+            streaming.safety_observation().failure.is_some(),
+            "quarantine must retain the binding inconsistency failure record"
+        );
     }
 }

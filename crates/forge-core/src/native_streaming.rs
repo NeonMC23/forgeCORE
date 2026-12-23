@@ -14,8 +14,9 @@
 //! until the last reference drops. This is the deferred-destruction rule.
 
 use crate::gpu::safety::{
-    self, GpuFailure, GpuFailureCounters, GpuRecoveryRequirement, GpuResourceSafetyObservation,
-    GpuScopeHealth, GpuStreamingSafetyObservation,
+    self, GpuFailure, GpuFailureCause, GpuFailureCounters, GpuFailureSource,
+    GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
+    GpuStreamingSafetyObservation,
 };
 use crate::gpu::{GpuDeviceId, GpuError};
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
@@ -573,11 +574,32 @@ impl NativeStreamingRegistry {
     }
 
     fn ensure_not_quarantined(&self) -> Result<(), StreamingError> {
-        if self.is_quarantined() {
+        if self.is_quarantined() || safety::process_restart_required() {
             Err(StreamingError::Busy)
         } else {
             Ok(())
         }
+    }
+
+    /// Latch a terminal binding-consistency failure. Used when a native/Rust
+    /// rollback could not prove both sides returned to the same binding state:
+    /// no later work or payload release may proceed against that state.
+    pub(crate) fn mark_binding_inconsistency(&self, message: &str) {
+        let failure =
+            safety::new_failure(GpuFailureCause::Unknown, GpuFailureSource::Unknown, message);
+        let resources = {
+            let mut metrics = self.metrics.borrow_mut();
+            if metrics.quarantine_failure.is_none() {
+                metrics.quarantine_failure = Some(failure.clone());
+                metrics.quarantine_failures = metrics.quarantine_failures.saturating_add(1);
+                metrics.quarantine_resources = metrics
+                    .quarantine_resources
+                    .max(metrics.live_resources as u64);
+            }
+            metrics.live_resources as u64
+        };
+        self.sync_quarantine();
+        let _ = safety::latch_process(&failure, 0, resources);
     }
 
     pub(crate) fn safety_observation(&self) -> GpuStreamingSafetyObservation {
@@ -750,6 +772,7 @@ impl NativeStreamingRegistry {
         descriptor: &NativeStreamingResourceDescriptor,
     ) -> Result<(), StreamingError> {
         Self::validate_descriptor(descriptor)?;
+        self.ensure_not_quarantined()?;
         let inner = self.inner.borrow();
         if inner.shutdown {
             return Err(StreamingError::Native {
@@ -974,6 +997,7 @@ impl NativeStreamingRegistry {
                 "binding group must not be empty".to_string(),
             ));
         }
+        self.ensure_not_quarantined()?;
         let mut inner = self.inner.borrow_mut();
         if inner.shutdown {
             return Err(StreamingError::Busy);
@@ -1110,6 +1134,7 @@ impl NativeStreamingRegistry {
                 "expert binding group must not be empty".to_string(),
             ));
         }
+        self.ensure_not_quarantined()?;
         let mut inner = self.inner.borrow_mut();
         if inner.shutdown {
             return Err(StreamingError::Busy);
@@ -1270,6 +1295,7 @@ impl NativeStreamingRegistry {
                 "unbind group must not be empty".to_string(),
             ));
         }
+        self.ensure_not_quarantined()?;
         let mut inner = self.inner.borrow_mut();
         if inner.shutdown {
             return Err(StreamingError::Busy);
@@ -1536,32 +1562,55 @@ impl NativeStreamingRegistry {
         Ok(())
     }
 
-    fn release_core(
+    fn assert_release_preconditions(&self, resource_id: u64, generation: u64) {
+        let inner = self.inner.borrow();
+        let core = match Self::find_locked(&inner, resource_id, generation) {
+            Ok(core) => core,
+            Err(error) => panic!("prevalidated release is not live: {error:?}"),
+        };
+        let state = core.state.borrow();
+        assert_eq!(
+            state.descriptor.resource_generation, generation,
+            "prevalidated release generation mismatch for resource {resource_id}"
+        );
+        assert!(
+            !state.release_requested,
+            "prevalidated release resource {resource_id} was already released"
+        );
+    }
+
+    /// Infallible release commit for a live resource whose fallible
+    /// preconditions were already validated. The caller executes this only
+    /// after any native unregister step succeeded.
+    fn release_core_commit(
         &self,
         resource_id: u64,
         generation: u64,
-    ) -> Result<(NativeStreamingReleaseOutcome, Rc<ResourceCore>), StreamingError> {
+    ) -> (NativeStreamingReleaseOutcome, Rc<ResourceCore>) {
         self.sync_quarantine();
         let mut inner = self.inner.borrow_mut();
-        {
-            let core = Self::find_locked(&inner, resource_id, generation)?;
-            let async_ready = core.state.borrow().inflight_operations == 0;
-            let _ = async_ready;
-        }
         let Some(core) = inner.resources.remove(&resource_id) else {
-            return Err(StreamingError::NotFound(format!(
-                "resource_id {resource_id}"
-            )));
+            panic!("prevalidated release resource {resource_id} disappeared");
         };
-        if core.state.borrow().descriptor.resource_generation != generation {
-            // Restore is impossible if generation mismatched; validate before
-            // removal to keep lookup failures side-effect free.
-            inner.resources.insert(resource_id, Rc::clone(&core));
-            return Err(StreamingError::StaleGeneration);
+        {
+            let state = core.state.borrow();
+            assert_eq!(
+                state.descriptor.resource_generation, generation,
+                "prevalidated release generation mismatch for resource {resource_id}"
+            );
+            assert!(
+                !state.release_requested,
+                "prevalidated release resource {resource_id} was already released"
+            );
         }
-        let kind = core.state.borrow().descriptor.kind;
-        let tensor_name = core.state.borrow().descriptor.tensor_name.clone();
-        let expert = core.state.borrow().descriptor.expert;
+        let (kind, tensor_name, expert) = {
+            let state = core.state.borrow();
+            (
+                state.descriptor.kind,
+                state.descriptor.tensor_name.clone(),
+                state.descriptor.expert,
+            )
+        };
         let mut was_bound = false;
         if let Some(name) = tensor_name {
             let key = Self::binding_key(kind, name, expert);
@@ -1582,11 +1631,18 @@ impl NativeStreamingRegistry {
                 was_bound = true;
             }
         }
+        let binding_generation = if was_bound {
+            let next = inner.binding_generation.saturating_add(1);
+            inner.binding_generation = next;
+            next
+        } else {
+            inner.binding_generation
+        };
         if was_bound {
             let mut metrics = self.metrics.borrow_mut();
             metrics.bound_resources = metrics.bound_resources.saturating_sub(1);
+            metrics.binding_generation = binding_generation;
         }
-        let binding_generation = inner.binding_generation;
         let deferred = Rc::strong_count(&core) > 1;
         {
             let mut tracker = core.tracker.borrow_mut();
@@ -1607,7 +1663,7 @@ impl NativeStreamingRegistry {
                 metrics.immediate_releases += 1;
             }
         }
-        Ok((
+        (
             NativeStreamingReleaseOutcome {
                 resource_id,
                 resource_generation: generation,
@@ -1616,7 +1672,20 @@ impl NativeStreamingRegistry {
                 deferred,
             },
             core,
-        ))
+        )
+    }
+
+    fn release_core(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<(NativeStreamingReleaseOutcome, Rc<ResourceCore>), StreamingError> {
+        self.sync_quarantine();
+        {
+            let inner = self.inner.borrow();
+            let _ = Self::find_locked(&inner, resource_id, generation)?;
+        }
+        Ok(self.release_core_commit(resource_id, generation))
     }
 
     /// Strict release used by existing R12/R13 APIs: releases an active
@@ -1626,13 +1695,23 @@ impl NativeStreamingRegistry {
         resource_id: u64,
         generation: u64,
     ) -> Result<NativeStreamingReleaseOutcome, StreamingError> {
-        {
-            let inner = self.inner.borrow();
-            let _ = Self::find_locked(&inner, resource_id, generation)?;
-        }
         let (outcome, core) = self.release_core(resource_id, generation)?;
         drop(core);
         Ok(outcome)
+    }
+
+    /// Commit a release whose fallible preconditions were validated before a
+    /// native unregister. Panics only if the preflight invariant was violated;
+    /// no recoverable error can remain after native state changed.
+    pub(crate) fn release_prevalidated(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> NativeStreamingReleaseOutcome {
+        self.assert_release_preconditions(resource_id, generation);
+        let (outcome, core) = self.release_core_commit(resource_id, generation);
+        drop(core);
+        outcome
     }
 
     /// Release with an exact-generation completion handle. Repeated requests
@@ -1655,7 +1734,7 @@ impl NativeStreamingRegistry {
                 "resource id and generation must be nonzero".to_string(),
             ));
         }
-        let tracker = {
+        {
             let inner = self.inner.borrow();
             if let Some(tracker) = inner.released.get(&(resource_id, generation)) {
                 let state = tracker.borrow();
@@ -1677,12 +1756,27 @@ impl NativeStreamingRegistry {
                 return Err(StreamingError::StaleGeneration);
             }
             let _ = Self::find_locked(&inner, resource_id, generation)?;
-            Rc::clone(&inner.resources[&resource_id].tracker)
-        };
+        }
         let (outcome, core) = self.release_core(resource_id, generation)?;
-        let completion = NativeStreamingReleaseCompletion::from_tracker(tracker);
+        let completion = NativeStreamingReleaseCompletion::from_tracker(Rc::clone(&core.tracker));
         drop(core);
         Ok((outcome, completion))
+    }
+
+    /// Infallible completion-returning release for a prevalidated live resource.
+    pub(crate) fn release_with_completion_prevalidated(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> (
+        NativeStreamingReleaseOutcome,
+        NativeStreamingReleaseCompletion,
+    ) {
+        self.assert_release_preconditions(resource_id, generation);
+        let (outcome, core) = self.release_core_commit(resource_id, generation);
+        let completion = NativeStreamingReleaseCompletion::from_tracker(Rc::clone(&core.tracker));
+        drop(core);
+        (outcome, completion)
     }
 
     /// Obtain a completion handle for an active or already released exact
@@ -1866,6 +1960,24 @@ impl NativeStreamingOperationLease {
         &self.resources
     }
 
+    /// Account one read consumption for every resource covered by this
+    /// operation after its completion fence proved the work finished. This is
+    /// infallible and still safe after a resource was released while the
+    /// operation was in flight because the lease keeps the cores alive.
+    pub(crate) fn record_completed_consumption(&self) {
+        let mut accounted = 0u64;
+        for core in &self.cores {
+            let mut state = core.state.borrow_mut();
+            state.consume_count = state.consume_count.saturating_add(1);
+            state.read_count = state.read_count.saturating_add(1);
+            accounted = accounted.saturating_add(1);
+        }
+        if accounted > 0 {
+            let mut metrics = self.metrics.borrow_mut();
+            metrics.total_consumptions = metrics.total_consumptions.saturating_add(accounted);
+        }
+    }
+
     pub(crate) fn quarantine(&self, failure: GpuFailure) {
         if self.quarantined.replace(true) {
             return;
@@ -2036,6 +2148,11 @@ mod tests {
         let release_old = registry.release(7, 1).unwrap();
         assert!(release_old.was_bound);
         assert!(release_old.deferred);
+        assert_eq!(
+            release_old.binding_generation,
+            bind_old.binding_generation + 1,
+            "releasing a bound resource removes a binding and must advance the generation"
+        );
         drop(old);
         // Re-register with a new generation after release; stale generation
         // remains rejected.
@@ -2051,13 +2168,20 @@ mod tests {
             Err(StreamingError::StaleGeneration | StreamingError::NotFound(_))
         ));
         assert!(matches!(
-            registry.bind(7, 1, bind_old.binding_generation),
+            registry.bind(7, 1, release_old.binding_generation),
             Err(StreamingError::StaleGeneration | StreamingError::NotFound(_))
         ));
-        let bind_new = registry.bind(7, 2, bind_old.binding_generation).unwrap();
-        assert_eq!(bind_new.binding_generation, bind_old.binding_generation + 1);
+        let bind_new = registry.bind(7, 2, release_old.binding_generation).unwrap();
+        assert_eq!(
+            bind_new.binding_generation,
+            release_old.binding_generation + 1
+        );
         assert!(matches!(
             registry.bind(7, 2, bind_old.binding_generation),
+            Err(StreamingError::StaleGeneration)
+        ));
+        assert!(matches!(
+            registry.bind(7, 2, release_old.binding_generation),
             Err(StreamingError::StaleGeneration)
         ));
 
@@ -2554,5 +2678,95 @@ mod tests {
         assert!(safety.quarantined_resources >= 1);
         assert!(!safety.can_accept_work);
         assert!(!safety.can_shutdown);
+    }
+
+    #[test]
+    fn quarantined_registry_rejects_registration_and_binding_mutations() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 601, 1, true),
+                Box::new("bound"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let bind = registry.bind(601, 1, 0).unwrap();
+        let lease = registry
+            .begin_operation(&[NativeStreamingResourceRef::new(601, 1)])
+            .unwrap();
+        let failure = safety::new_failure(
+            safety::GpuFailureCause::Unknown,
+            safety::GpuFailureSource::Unknown,
+            "registry quarantine admission probe",
+        );
+        lease.quarantine(failure);
+        assert_eq!(
+            registry.safety_observation().health,
+            GpuScopeHealth::Quarantined
+        );
+
+        let error = registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 602, 1, true),
+                Box::new("rejected"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, StreamingError::Busy), "{error:?}");
+        let error = registry.bind(601, 1, bind.binding_generation).unwrap_err();
+        assert!(matches!(error, StreamingError::Busy), "{error:?}");
+        let error = registry
+            .unbind_group(
+                &[NativeStreamingResourceRef::new(601, 1)],
+                bind.binding_generation,
+            )
+            .unwrap_err();
+        assert!(matches!(error, StreamingError::Busy), "{error:?}");
+        assert_eq!(registry.state().live_resources, 1);
+        assert_eq!(registry.state().bound_resources, 1);
+
+        // Release remains permitted for retiring already-owned resources.
+        let released = registry.release(601, 1).unwrap();
+        assert!(released.was_bound);
+        assert!(released.deferred);
+        drop(lease);
+    }
+
+    #[test]
+    fn prevalidated_release_commits_fallible_preconditions_without_post_mutation_failure() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 611, 1, true),
+                Box::new("bound release"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let bind = registry.bind(611, 1, 0).unwrap();
+        let outcome = registry.release_prevalidated(611, 1);
+        assert!(outcome.was_bound);
+        assert_eq!(outcome.binding_generation, bind.binding_generation + 1);
+        assert_eq!(registry.state().live_resources, 0);
+        assert_eq!(
+            registry.state().binding_generation,
+            bind.binding_generation + 1
+        );
+        assert!(matches!(
+            registry.observation(611, 1),
+            Err(StreamingError::NotFound(_))
+        ));
+
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 612, 1, true),
+                Box::new("immediate release"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let (outcome, completion) = registry.release_with_completion_prevalidated(612, 1);
+        assert!(!outcome.was_bound);
+        assert!(!outcome.deferred);
+        assert!(completion.is_destroyed());
+        assert_eq!(registry.state().live_resources, 0);
     }
 }

@@ -12,6 +12,22 @@ use std::cell::RefCell;
 use std::os::raw::c_void;
 use std::rc::Rc;
 
+/// The R11.8 unified weight-streaming mutation API owns CPU host buffers in
+/// the model store. GPU-offloaded model resources are model-scoped native
+/// streaming resources owned by `ContextGpuExpertStreaming`; allowing these
+/// CPU mutations would bypass that store's bindings/generations and release
+/// history.
+fn ensure_cpu_weight_streaming_mutation(gpu_capable: bool) -> Result<(), StreamingError> {
+    if gpu_capable {
+        Err(StreamingError::Unsupported(
+            "CPU host weight streaming mutations are unavailable for GPU-offloaded models; use the gpu_expert_* streaming lifecycle APIs"
+                .to_string(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 impl Context {
     /// Register an externally managed read-only weight buffer and return its
     /// native observation. The buffer is moved into the shared model store,
@@ -26,6 +42,7 @@ impl Context {
         expert: Option<u32>,
         buffer: StreamingHostBuffer,
     ) -> Result<StreamingResourceObservation, StreamingError> {
+        ensure_cpu_weight_streaming_mutation(self.model.gpu_capable)?;
         register_resource_impl(
             self.raw,
             &self.model,
@@ -89,6 +106,7 @@ impl Context {
         resource_generation: u64,
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, StreamingError> {
+        ensure_cpu_weight_streaming_mutation(self.model.gpu_capable)?;
         bind_resource_impl(
             self.raw,
             kind,
@@ -136,6 +154,7 @@ impl Context {
         resource_generation: u64,
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, StreamingError> {
+        ensure_cpu_weight_streaming_mutation(self.model.gpu_capable)?;
         unbind_resource_impl(
             self.raw,
             kind,
@@ -154,6 +173,7 @@ impl Context {
         resource_generation: u64,
         expected_binding_generation: u64,
     ) -> Result<StreamingBindOutcome, StreamingError> {
+        ensure_cpu_weight_streaming_mutation(self.model.gpu_capable)?;
         unregister_resource_impl(
             self.raw,
             &self.model,
@@ -286,5 +306,19 @@ impl Context {
         }
         self.streaming_observer = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_weight_streaming_mutations_are_rejected_for_gpu_models() {
+        assert!(ensure_cpu_weight_streaming_mutation(false).is_ok());
+        let error = ensure_cpu_weight_streaming_mutation(true)
+            .expect_err("GPU-offloaded model must reject CPU weight-streaming mutations");
+        assert!(matches!(error, StreamingError::Unsupported(_)), "{error:?}");
+        assert!(error.to_string().contains("gpu_expert_"));
     }
 }

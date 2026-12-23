@@ -112,7 +112,16 @@ impl Context {
                     .to_string(),
             ));
         }
-        let state = ContextGpuExpertStreaming::new(runtime, device)?;
+        self.model
+            .acquire_gpu_expert_streaming_owner(self.context_id)?;
+        let state = match ContextGpuExpertStreaming::new(runtime, device) {
+            Ok(state) => state,
+            Err(error) => {
+                self.model
+                    .release_gpu_expert_streaming_owner(self.context_id);
+                return Err(error);
+            }
+        };
         self.gpu_expert_streaming = Some(Rc::new(std::cell::RefCell::new(state)));
         Ok(())
     }

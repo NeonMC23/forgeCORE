@@ -18,7 +18,7 @@ use forge_core::{
     GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuLayers, GpuMemoryAccess,
     GpuMemoryPlacement, GpuRuntime, GpuStream, GpuStreamKind, GpuTransferRequest, Model,
     ModelLoadMode, ModelOptions, NativeStreamingPlacement, NativeStreamingResourceRef, SplitMode,
-    StreamingPlacement, StreamingResourceKind, Tensor,
+    StreamingError, StreamingPlacement, StreamingResourceKind, Tensor,
 };
 use std::path::Path;
 
@@ -1602,4 +1602,160 @@ fn native_cuda_model_expert_registration_preflight_native_failure_and_retry() {
     assert_eq!(stats.current_registered_bytes, 0);
     assert_eq!(stats.inflight_operations, 0);
     runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_expert_lifecycle_owner_release_and_cross_api_guard() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    let (runtime, device) = mapped_cuda();
+
+    let mut owner = Context::open(&gpu_model, &context_options()).expect("owner context");
+    owner
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("open owner model GPU expert streaming");
+
+    // Model-level native expert resources/bindings are model-scoped while the
+    // safe store is context-scoped: only one owner context may open it.
+    let mut second = Context::open(&gpu_model, &context_options()).expect("second context");
+    let error = second
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect_err("second context must not acquire model-level GPU expert streaming");
+    assert!(matches!(error, GpuError::Busy(_)), "{error:?}");
+    assert!(
+        error.to_string().contains("already owned"),
+        "unexpected owner rejection: {error}"
+    );
+    drop(second);
+
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == ExpertTensorKind::Routed
+                && tensor.layer == Some(0)
+                && tensor.n_expert > 0
+        })
+        .expect("routed expert tensor");
+    let layer = tensor.layer.expect("routed layer");
+    let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes = tensor.slice_bytes;
+    let owner_buffer = runtime
+        .allocate_device(device, slice_bytes)
+        .expect("external expert owner");
+    let view = owner_buffer
+        .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
+        .expect("external expert view");
+    owner
+        .gpu_expert_register_buffer(
+            view,
+            GpuExpertBufferDescriptor::new(
+                2000,
+                1,
+                &tensor.name,
+                layer,
+                0,
+                tensor.n_expert,
+                dtype,
+                shape,
+            ),
+        )
+        .expect("register model expert");
+    let refs = [NativeStreamingResourceRef::new(2000, 1)];
+    owner
+        .gpu_expert_bind_group(&tensor.name, &refs, 0)
+        .expect("bind model expert");
+
+    // Bound release must fail in Rust preflight before any native unregister.
+    let error = owner
+        .gpu_expert_release_buffer(2000, 1)
+        .expect_err("bound release must be rejected");
+    assert!(matches!(error, GpuError::Busy(_)), "{error:?}");
+    let state = owner.gpu_expert_state().expect("Rust expert state");
+    assert_eq!(state.live_resources, 1);
+    assert_eq!(state.bound_resources, 1);
+    let native_state = owner.streaming_state().expect("native streaming state");
+    assert_eq!(native_state.registered_expert_resources, 1);
+    assert_eq!(native_state.bound_expert_resources, 1);
+    assert_eq!(owner_buffer.info().unwrap().view_count, 1);
+
+    // CPU host-weight streaming mutations must not bypass the GPU expert
+    // store's identity, binding and release-history invariants.
+    assert!(matches!(
+        owner.streaming_bind_expert_resource(2000, 1, 0),
+        Err(StreamingError::Unsupported(_))
+    ));
+    assert!(matches!(
+        owner.streaming_unbind_resource(StreamingResourceKind::Expert, 2000, 1, 0),
+        Err(StreamingError::Unsupported(_))
+    ));
+    assert!(matches!(
+        owner.streaming_unregister_resource(StreamingResourceKind::Expert, 2000, 1, 0),
+        Err(StreamingError::Unsupported(_))
+    ));
+    let state = owner
+        .gpu_expert_state()
+        .expect("state after cross-API rejection");
+    assert_eq!(state.live_resources, 1);
+    assert_eq!(state.bound_resources, 1);
+    let native_state = owner
+        .streaming_state()
+        .expect("native state after cross-API rejection");
+    assert_eq!(native_state.registered_expert_resources, 1);
+    assert_eq!(native_state.bound_expert_resources, 1);
+
+    // Stale generation release fails without changing either mirror.
+    let error = owner
+        .gpu_expert_release_buffer(2000, 2)
+        .expect_err("wrong generation release must fail");
+    assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+    assert_eq!(owner.gpu_expert_state().unwrap().live_resources, 1);
+    assert_eq!(
+        owner.streaming_state().unwrap().registered_expert_resources,
+        1
+    );
+
+    owner
+        .gpu_expert_unbind_group(&tensor.name, &refs, 0)
+        .expect("unbind model expert");
+    let outcome = owner
+        .gpu_expert_release_buffer(2000, 1)
+        .expect("release model expert");
+    assert!(!outcome.was_bound);
+    assert_eq!(owner_buffer.info().unwrap().view_count, 0);
+    assert_eq!(owner.gpu_expert_state().unwrap().live_resources, 0);
+    assert_eq!(
+        owner.streaming_state().unwrap().registered_expert_resources,
+        0
+    );
+
+    // Clean owner teardown releases the model-level streaming ownership so a
+    // later context can open the lifecycle on the same model.
+    drop(owner);
+    let mut successor = Context::open(&gpu_model, &context_options()).expect("successor context");
+    successor
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("successor must open after clean owner teardown");
+    drop(successor);
+
+    let mut owner_buffer = owner_buffer;
+    owner_buffer
+        .release()
+        .expect("release external expert owner");
+    drop(gpu_model);
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime
+        .shutdown()
+        .expect("runtime shutdown after lifecycle ownership proof");
 }

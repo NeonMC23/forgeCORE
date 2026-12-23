@@ -321,9 +321,18 @@ fn native_cuda_external_dense_direct_consumption_and_parity() {
     );
 
     // Release resource 1 after outputs are gone; cannot unbind it since it was
-    // replaced (already unbound) and cannot use stale generation.
+    // replaced (already unbound). Releasing the bound resource 2 above also
+    // advanced the binding generation, so the old generation is stale first.
+    assert_eq!(
+        release.binding_generation,
+        rebind_gen.binding_generation + 1
+    );
     assert!(matches!(
         streaming.unbind_dense_resource(1, 1, rebind_gen.binding_generation),
+        Err(GpuError::StaleGeneration(_))
+    ));
+    assert!(matches!(
+        streaming.unbind_dense_resource(1, 1, release.binding_generation),
         Err(GpuError::InvalidState(_))
     ));
     drop(out1);

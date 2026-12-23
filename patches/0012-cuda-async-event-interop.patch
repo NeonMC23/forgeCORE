@@ -21,10 +21,10 @@ index 41b65118d..92d6ce6f5 100644
  GGML_BACKEND_API bool ggml_backend_cuda_allreduce_tensor(ggml_backend_t * backends, struct ggml_tensor ** tensors, size_t n_backends);
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9f65d9b54..8bcae70a7 100644
+index 2de3ad5c2..cd874f5ea 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -4799,6 +4799,28 @@ uint64_t ggml_backend_cuda_paged_kv_attn(
+@@ -4817,6 +4817,28 @@ uint64_t ggml_backend_cuda_paged_kv_attn(
      return ggml_cuda_paged_kv_attn_impl(ctx, q, positions, seq_ids, out, desc);
  }
  
@@ -53,7 +53,7 @@ index 9f65d9b54..8bcae70a7 100644
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
-@@ -4842,6 +4864,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4860,6 +4882,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_paged_kv_attn") == 0) {
          return (void *)ggml_backend_cuda_paged_kv_attn;
      }

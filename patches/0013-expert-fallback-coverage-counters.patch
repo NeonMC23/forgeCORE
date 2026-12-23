@@ -53,10 +53,10 @@ index 0284ba743..b38abf6d0 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 8bcae70a7..540832e28 100644
+index cd874f5ea..ff8e11ec0 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -1526,6 +1526,13 @@ bool ggml_cuda_tensor_has_external_experts(const ggml_tensor * tensor) {
+@@ -1544,6 +1544,13 @@ bool ggml_cuda_tensor_has_external_experts(const ggml_tensor * tensor) {
      return false;
  }
  

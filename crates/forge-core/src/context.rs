@@ -511,6 +511,14 @@ impl Drop for Context {
         // SAFETY: raw is a live context, not quarantined, and exclusively
         // borrowed by Drop.
         unsafe { forge_sys::llama_synchronize(self.raw) };
+        if self.is_destroy_quarantined() {
+            // Teardown synchronization can invoke expert release callbacks;
+            // if that latched a quarantine (for example an incomplete binding
+            // rollback), retain every native/Rust owner instead of mutating or
+            // freeing resources referenced by the uncertain native state.
+            self.leak_unsafe_teardown_state();
+            return;
+        }
         let mut native_clear_failed = false;
         if self.expert_observer.is_some()
             || self.streaming_observer.is_some()
@@ -558,6 +566,8 @@ impl Drop for Context {
             }
         }
         self.gpu_expert_streaming = None;
+        self.model
+            .release_gpu_expert_streaming_owner(self.context_id);
         if self.gpu_paged_kv.is_some() {
             // SAFETY: raw is live until llama_free below and already
             // synchronized above; native paged-KV work is quiescent.
