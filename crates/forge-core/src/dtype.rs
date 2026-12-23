@@ -31,6 +31,7 @@ pub enum DType {
     I32 = 26,
     F64 = 28,
     BF16 = 30,
+    MXFP4 = 39,
 }
 
 impl DType {
@@ -61,6 +62,7 @@ impl DType {
             26 => Self::I32,
             28 => Self::F64,
             30 => Self::BF16,
+            39 => Self::MXFP4,
             other => return Err(Error::unsupported(format!("ggml type id {other}"))),
         };
         Ok(dtype)
@@ -113,6 +115,7 @@ impl DType {
             Self::I32 => "I32",
             Self::F64 => "F64",
             Self::BF16 => "BF16",
+            Self::MXFP4 => "MXFP4",
         }
     }
 }
@@ -142,6 +145,7 @@ mod tests {
         assert_eq!(DType::I32.ggml_type(), forge_sys::ggml_type::I32);
         assert_eq!(DType::F64.ggml_type(), forge_sys::ggml_type::F64);
         assert_eq!(DType::BF16.ggml_type(), forge_sys::ggml_type::BF16);
+        assert_eq!(DType::MXFP4.ggml_type(), forge_sys::ggml_type::MXFP4);
     }
 
     #[test]
@@ -166,6 +170,7 @@ mod tests {
             DType::I32,
             DType::F64,
             DType::BF16,
+            DType::MXFP4,
         ] {
             assert_eq!(DType::from_ggml(dtype.ggml_type()), Ok(dtype));
         }

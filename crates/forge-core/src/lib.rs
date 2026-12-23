@@ -94,7 +94,10 @@ pub use gpu::expert::{
     GpuExpertBufferDescriptor, GpuExpertStreaming, GpuExpertUploadReport,
     CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
 };
-pub use gpu::expert_demand::{GpuExpertDemandExecution, GpuExpertDemandHandler};
+pub use gpu::expert_demand::{
+    GpuExpertDemandExecution, GpuExpertDemandHandler, GpuExpertDemandTransferReport,
+    GpuExpertPendingUpload,
+};
 pub use gpu::expert_transfer::{
     GpuExpertTransferCapabilities, GpuExpertTransferJob, GpuExpertTransferJobId,
     GpuExpertTransferSnapshot, GpuExpertTransferState, GpuExpertTransferStats,

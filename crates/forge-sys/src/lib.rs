@@ -93,6 +93,7 @@ pub mod ggml_type {
     pub const I32: i32 = 26;
     pub const F64: i32 = 28;
     pub const BF16: i32 = 30;
+    pub const MXFP4: i32 = 39;
 }
 
 /// `enum ggml_backend_dev_type` values (`ggml-backend.h`).

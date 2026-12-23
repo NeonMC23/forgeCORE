@@ -49,6 +49,115 @@ pub trait GpuExpertDemandHandler {
     ) -> Result<(), String>;
 }
 
+/// Completion report for one provider-owned asynchronous demand upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuExpertDemandTransferReport {
+    pub contract_version: u32,
+    pub job_id: crate::gpu::expert_transfer::GpuExpertTransferJobId,
+    pub device: GpuDeviceId,
+    pub offset: u64,
+    pub byte_length: u64,
+    pub host_staging_bytes: u64,
+    pub wait_ns: u64,
+    pub duration_ns: u64,
+    pub source_retained: bool,
+    pub destination_retained: bool,
+    pub retentions_released: bool,
+}
+
+/// Pending provider-owned H2D upload for one expert slice.
+///
+/// The pinned source buffer and provider job are retained until completion is
+/// proven. Dropping the handle while pending waits (provider job drop waits);
+/// a failed-retained provider job keeps ownership fail-closed.
+pub struct GpuExpertPendingUpload {
+    pub(crate) source: Option<GpuBuffer>,
+    pub(crate) job: Option<crate::gpu::expert_transfer::GpuExpertTransferJob>,
+    pub(crate) device: GpuDeviceId,
+    pub(crate) offset: u64,
+    pub(crate) byte_length: u64,
+    pub(crate) host_staging_bytes: u64,
+}
+
+impl GpuExpertPendingUpload {
+    pub fn device(&self) -> GpuDeviceId {
+        self.device
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn byte_length(&self) -> u64 {
+        self.byte_length
+    }
+
+    pub fn snapshot(&self) -> Option<&crate::gpu::expert_transfer::GpuExpertTransferSnapshot> {
+        self.job.as_ref().map(|job| job.snapshot())
+    }
+
+    pub fn query(&mut self) -> Result<crate::gpu::expert_transfer::GpuExpertTransferState, GpuError> {
+        self.job
+            .as_mut()
+            .ok_or_else(|| GpuError::InvalidState("pending expert upload has no job".to_string()))?
+            .query()
+    }
+
+    /// Wait for exact provider completion proof, then release the temporary
+    /// pinned source. A failed-retained job returns its terminal error and
+    /// remains fail-closed in the provider runtime.
+    pub fn wait(mut self) -> Result<GpuExpertDemandTransferReport, GpuError> {
+        let snapshot_before = self
+            .job
+            .as_ref()
+            .ok_or_else(|| GpuError::InvalidState("pending expert upload has no job".to_string()))?
+            .snapshot()
+            .clone();
+        let mut job = self
+            .job
+            .take()
+            .ok_or_else(|| GpuError::InvalidState("pending expert upload has no job".to_string()))?;
+        let state = job.wait()?;
+        let snapshot = job.snapshot().clone();
+        if state != crate::gpu::expert_transfer::GpuExpertTransferState::Completed
+            || snapshot.state != crate::gpu::expert_transfer::GpuExpertTransferState::Completed
+            || snapshot.contract_version != snapshot_before.contract_version
+            || snapshot.job_id != snapshot_before.job_id
+            || snapshot.device != self.device
+            || snapshot.byte_length != self.byte_length
+            || snapshot.destination_offset != self.offset
+            || snapshot.completed_bytes != self.byte_length
+            || snapshot.failed_bytes != 0
+            || snapshot.unknown_bytes != 0
+            || snapshot.inflight_bytes != 0
+            || snapshot.source_retained
+            || snapshot.destination_retained
+            || !snapshot.retentions_released
+        {
+            return Err(GpuError::Internal(format!(
+                "provider expert upload completion invariants failed for job {}",
+                snapshot.job_id.job_id
+            )));
+        }
+        if let Some(mut source) = self.source.take() {
+            source.release()?;
+        }
+        Ok(GpuExpertDemandTransferReport {
+            contract_version: snapshot.contract_version,
+            job_id: snapshot.job_id,
+            device: self.device,
+            offset: self.offset,
+            byte_length: self.byte_length,
+            host_staging_bytes: self.host_staging_bytes,
+            wait_ns: snapshot.wait_ns,
+            duration_ns: snapshot.duration_ns,
+            source_retained: snapshot.source_retained,
+            destination_retained: snapshot.destination_retained,
+            retentions_released: snapshot.retentions_released,
+        })
+    }
+}
+
 /// Callback-scoped handle for CUDA expert device resources.
 ///
 /// It borrows the context's model-level GPU expert store only for the callback
@@ -189,6 +298,34 @@ impl<'a> GpuExpertDemandExecution<'a> {
         bytes: &[u8],
     ) -> Result<GpuExpertUploadReport, GpuError> {
         self.store.upload_host_bytes(target, offset, bytes)
+    }
+
+    /// Submit one provider-owned asynchronous H2D expert-transfer job
+    /// (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`) from a temporary pinned
+    /// source into a caller-owned device-local target buffer. The returned
+    /// pending handle owns the pinned source and provider job; callers must
+    /// observe completion proof via [`GpuExpertPendingUpload::wait`] before
+    /// registering/binding the target bytes as valid experts. In-flight
+    /// cancellation is unsupported by the provider contract and fails closed.
+    pub fn submit_provider_expert_upload(
+        &mut self,
+        target: &GpuBuffer,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<GpuExpertPendingUpload, GpuError> {
+        self.store.begin_provider_expert_upload(self.device(), target, offset, bytes)
+    }
+
+    /// Synchronous convenience wrapper around the asynchronous provider job:
+    /// submit, wait for exact completion proof, and return the transfer report.
+    pub fn upload_host_bytes_provider_job(
+        &mut self,
+        target: &GpuBuffer,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<GpuExpertDemandTransferReport, GpuError> {
+        self.submit_provider_expert_upload(target, offset, bytes)?
+            .wait()
     }
 
     /// Register one externally managed CUDA routed-expert slice. The buffer

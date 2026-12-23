@@ -1966,6 +1966,97 @@ impl ContextGpuExpertStreaming {
         })
     }
 
+    pub(crate) fn begin_provider_expert_upload(
+        &mut self,
+        session_device: GpuDeviceId,
+        target: &GpuBuffer,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<crate::gpu::expert_demand::GpuExpertPendingUpload, GpuError> {
+        if bytes.is_empty() {
+            return Err(GpuError::InvalidArgument(
+                "expert provider upload must be non-empty".to_string(),
+            ));
+        }
+        if target.device() != session_device || target.device() != self.device {
+            return Err(GpuError::InvalidArgument(format!(
+                "expert provider upload target device {} does not match expert session device {}",
+                target.device().index(),
+                self.device.index()
+            )));
+        }
+        let owner = self.runtime_owner.as_ref().ok_or_else(|| {
+            GpuError::InvalidState("context GPU expert runtime owner is unavailable".to_string())
+        })?;
+        if !target.belongs_to_runtime(owner) {
+            return Err(GpuError::InvalidArgument(
+                "expert provider upload target belongs to a different R12.0 GPU runtime"
+                    .to_string(),
+            ));
+        }
+        let info = target.info()?;
+        if info.placement != GpuMemoryPlacement::DeviceLocal {
+            return Err(GpuError::Unsupported(format!(
+                "expert provider upload target must be device-local; got {:?}",
+                info.placement
+            )));
+        }
+        if info.access != GpuMemoryAccess::ReadWrite {
+            return Err(GpuError::Unsupported(
+                "expert provider upload target must be a writable device buffer".to_string(),
+            ));
+        }
+        if info.view_count != 0 || !info.release_eligible {
+            return Err(GpuError::Busy(
+                "expert provider upload target has active views or operations".to_string(),
+            ));
+        }
+        let byte_len = bytes.len() as u64;
+        let end = offset.checked_add(byte_len).ok_or_else(|| {
+            GpuError::InvalidArgument("expert provider upload range overflow".to_string())
+        })?;
+        if end > info.byte_length {
+            return Err(GpuError::SizeMismatch(format!(
+                "expert provider upload range [{}..{}) exceeds target length {}",
+                offset, end, info.byte_length
+            )));
+        }
+        let runtime = GpuRuntime::from_inner(std::sync::Arc::clone(owner));
+        let mut staging = runtime.allocate_host_pinned(self.device, byte_len)?;
+        if let Err(error) = staging.write_host(0, bytes) {
+            let _ = staging.release();
+            return Err(error);
+        }
+        let job = match runtime.submit_expert_transfer(&staging, 0, target, offset, byte_len) {
+            Ok(job) => job,
+            Err(error) => {
+                let fatal = matches!(
+                    error,
+                    GpuError::Cuda(_)
+                        | GpuError::DeviceUnavailable(_)
+                        | GpuError::DeviceNotInitialized(_)
+                        | GpuError::Internal(_)
+                ) || crate::process_safety_observation().restart_required;
+                if fatal {
+                    // Provider submission may have latched/retained ownership;
+                    // never run destructors on a potentially referenced source.
+                    std::mem::forget(staging);
+                } else {
+                    let _ = staging.release();
+                }
+                return Err(error);
+            }
+        };
+        Ok(crate::gpu::expert_demand::GpuExpertPendingUpload {
+            source: Some(staging),
+            job: Some(job),
+            device: self.device,
+            offset,
+            byte_length: byte_len,
+            host_staging_bytes: byte_len,
+        })
+    }
+
     pub(crate) fn unbind_expert_buffer(
         &mut self,
         raw_ctx: *mut forge_sys::llama_context,
