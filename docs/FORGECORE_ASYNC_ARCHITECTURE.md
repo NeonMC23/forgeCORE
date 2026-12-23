@@ -1,6 +1,6 @@
 # forgeCORE asynchronous expert-pipeline provider architecture
 
-**Status:** **PROPOSAL / ARCHITECTURE DESIGN ONLY — not implemented, not a public API/ABI contract, and not implementation authorization.** This document defines proposed provider-side architecture and native contract requirements for a future asynchronous SSD → RAM → VRAM expert pipeline. No asynchronous transfer API, transfer scheduler/job system, pipeline, prefetch/overlap engine or speculative implementation exists in this proposal.  
+**Status:** **ARCHITECTURE DESIGN PROPOSAL — historical design baseline; initial H2D provider job primitive is now implemented/tested locally (see 2026-12-23 note below).** This document defines provider-side architecture and native contract requirements for a future asynchronous SSD → RAM → VRAM expert pipeline. FC-ASYNC-01/02 implement the additive versioned `gpu::expert_transfer` initial H2D job contract and RAMforge consumer integration boundary only; no scheduler, pipeline, prefetch/overlap engine or production capability is implemented or authorized by this document.
 **Campaign:** `ASYNC-PIPELINE-ARCHITECTURE-DESIGN-2026-12-19` (forgeCORE workstream).  
 **Baseline inspected:** forgeCORE public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (tree `64494bc057ffc7ce4467f57589619910d2ad0e08`); code/contract baseline `55166f98327187c45be245c7b734e90555ab2192`; upstream pin `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`; ordered native series **14 patches / 29 changed files** including patch `0014-paged-kv-metadata-stream-ordering.patch` (patch `0014` exists at `635cc40`, not at `55166f9`).  
 **RAMforge inspected read-only:** initial public `main` `49b25214df0058e1ce81e680a4f1c01e24190ead` (docs/research reconciliation on `061bdf69...`), later RAMforge independent design proposal at `dc84cb1`/addendum `f2d76ec` and preliminary Checkpoint 3 comparison at `497d73aab8df1985f6fe39fd0163b5c239c80471` (all read-only), pinning forgeCORE `55166f98327187c45be245c7b734e90555ab2192` unchanged; native tree at that pin is 13 patches / 29 files. Prior RAMforge conceptual proposal `docs/research/CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19/ASYNC_TRANSFER_CONTRACT_PROPOSAL.md` and RAMforge independent architecture design docs under `docs/research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/` were read as inputs; RAMforge workstream issue #15 / handoff #16 are independently tracked. Cross-workstream convergence status is in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md).  
@@ -15,6 +15,14 @@ Related design records:
 [`IMPLEMENTATION_PHASE_PLAN.md`](IMPLEMENTATION_PHASE_PLAN.md),
 [`DESIGN_EVIDENCE_INDEX.md`](DESIGN_EVIDENCE_INDEX.md) and
 [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md).
+
+**Implementation note (2026-12-23, FC-ASYNC-01/02):** the additive initial
+H2D async expert-transfer job primitive (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION =
+1`) is implemented locally in forgeCORE under `docs/FC_ASYNC_01_EXPERT_TRANSFER.md`
+and is being independently assured and integrated into RAMforge under
+FC-ASYNC-02. The original non-goals and policy/provider ownership boundaries
+remain unchanged; pipeline/scheduler/prefetch/overlap, production readiness and
+manual validation are still not claimed.
 
 ## 1. Purpose, scope and non-goals
 

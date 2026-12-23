@@ -116,7 +116,9 @@ pub struct GpuExpertTransferSnapshot {
     pub stream_id: u64,
     pub native_operation_id: u64,
     pub completion_event_id: u64,
+    /// Wall-clock submission timestamp in nanoseconds since the Unix epoch.
     pub submitted_ns: u64,
+    /// Wall-clock terminal-observation timestamp in nanoseconds since Unix epoch.
     pub terminal_ns: Option<u64>,
     pub wait_ns: u64,
     pub duration_ns: u64,
@@ -209,34 +211,17 @@ fn lock_job_state(inner: &RuntimeInner) -> MutexGuard<'_, ExpertTransferRuntimeS
 }
 
 impl RuntimeInner {
-    fn reserve_expert_transfer(&self, bytes: u64) -> Result<GpuExpertTransferJobId, GpuError> {
+    fn begin_expert_transfer_submission(&self) -> Result<(), GpuError> {
         self.with_handle(|_| (raw::FGPU_OK, ()))?;
-        let job_id = self.next_transfer_job_id.fetch_add(1, Ordering::AcqRel);
-        if job_id == 0 || job_id == u64::MAX {
-            return Err(GpuError::Busy(
-                "expert transfer job identity space exhausted".to_string(),
-            ));
-        }
-        let identity = GpuExpertTransferJobId {
-            runtime_epoch: self.runtime_epoch(),
-            job_id,
-            job_generation: 1,
-        };
-        {
-            let mut state = lock_job_state(self);
-            saturating_add(&mut state.submitted_jobs, 1);
-            saturating_add(&mut state.submitted_bytes, bytes);
-            saturating_add(&mut state.inflight_jobs, 1);
-        }
         self.unresolved_transfer_jobs.fetch_add(1, Ordering::AcqRel);
-        Ok(identity)
+        Ok(())
     }
 
-    fn complete_expert_transfer(&self, snapshot: GpuExpertTransferSnapshot) {
+    fn decrement_unresolved_transfer_jobs(&self) -> bool {
         let mut current = self.unresolved_transfer_jobs.load(Ordering::Acquire);
         loop {
             if current == 0 {
-                return;
+                return false;
             }
             match self.unresolved_transfer_jobs.compare_exchange_weak(
                 current,
@@ -244,10 +229,48 @@ impl RuntimeInner {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => break,
+                Ok(_) => return true,
                 Err(observed) => current = observed,
             }
         }
+    }
+
+    fn abort_expert_transfer_submission(&self) {
+        let _ = self.decrement_unresolved_transfer_jobs();
+    }
+
+    fn reserve_expert_transfer(&self, bytes: u64) -> Result<GpuExpertTransferJobId, GpuError> {
+        self.with_handle(|_| (raw::FGPU_OK, ()))?;
+        let mut current = self.next_transfer_job_id.load(Ordering::Acquire);
+        let job_id = loop {
+            if current == 0 || current == u64::MAX {
+                return Err(GpuError::Busy(
+                    "expert transfer job identity space exhausted".to_string(),
+                ));
+            }
+            match self.next_transfer_job_id.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break current,
+                Err(observed) => current = observed,
+            }
+        };
+        let identity = GpuExpertTransferJobId {
+            runtime_epoch: self.runtime_epoch(),
+            job_id,
+            job_generation: 1,
+        };
+        let mut state = lock_job_state(self);
+        saturating_add(&mut state.submitted_jobs, 1);
+        saturating_add(&mut state.submitted_bytes, bytes);
+        saturating_add(&mut state.inflight_jobs, 1);
+        Ok(identity)
+    }
+
+    fn complete_expert_transfer(&self, snapshot: GpuExpertTransferSnapshot) {
         let mut state = lock_job_state(self);
         if state.inflight_jobs > 0 {
             state.inflight_jobs -= 1;
@@ -255,6 +278,7 @@ impl RuntimeInner {
         saturating_add(&mut state.completed_jobs, 1);
         saturating_add(&mut state.completed_bytes, snapshot.completed_bytes);
         state.push_history(snapshot);
+        let _ = self.decrement_unresolved_transfer_jobs();
     }
 
     fn fail_expert_transfer(&self, snapshot: GpuExpertTransferSnapshot) {
@@ -474,7 +498,9 @@ impl GpuExpertTransferJob {
             retained_transfer_operations: u32::from(match self.backend.as_ref() {
                 Some(TransferBackend::Native(resources)) => resources.transfer.is_some(),
                 #[cfg(test)]
-                Some(TransferBackend::Synthetic(_)) => true,
+                Some(TransferBackend::Synthetic(_)) => {
+                    self.state != GpuExpertTransferState::Completed
+                }
                 None => false,
             }),
             recovery: if self.state == GpuExpertTransferState::FailedRetained {
@@ -889,6 +915,7 @@ impl GpuRuntime {
             || source_info.ownership != GpuMemoryOwnership::Owned
             || source_info.registered_host
             || source_info.underlying_resource_id.is_some()
+            || source_info.view_count != 0
         {
             return Err(GpuError::Unsupported(
                 "expert transfer source must be an owned runtime-minted HostPinned buffer; \
@@ -899,6 +926,7 @@ impl GpuRuntime {
         if destination_info.placement != GpuMemoryPlacement::DeviceLocal
             || destination_info.ownership != GpuMemoryOwnership::Owned
             || destination_info.underlying_resource_id.is_some()
+            || destination_info.view_count != 0
         {
             return Err(GpuError::Unsupported(
                 "expert transfer destination must be an owned runtime-minted DeviceLocal buffer; \
@@ -934,16 +962,32 @@ impl GpuRuntime {
             ));
         }
 
-        let source_retained = source.retain_for_job()?;
-        let destination_retained = destination.retain_for_job()?;
+        self.inner.begin_expert_transfer_submission()?;
+        let source_retained = match source.retain_for_job() {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                self.inner.abort_expert_transfer_submission();
+                return Err(error);
+            }
+        };
+        let destination_retained = match destination.retain_for_job() {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                self.inner.abort_expert_transfer_submission();
+                drop(source_retained);
+                return Err(error);
+            }
+        };
         let stream = match self.create_stream(source.device(), GpuStreamKind::Transfer) {
             Ok(stream) => stream,
             Err(error) => {
+                self.inner.abort_expert_transfer_submission();
                 drop(source_retained);
                 drop(destination_retained);
                 return Err(error);
             }
         };
+        let submitted_wall_ns = now_unix_ns();
         let transfer = match self.submit_transfer(
             &stream,
             GpuTransferRequest::between(
@@ -963,6 +1007,7 @@ impl GpuRuntime {
                     std::mem::forget(destination_retained);
                     std::mem::forget(stream);
                 } else {
+                    self.inner.abort_expert_transfer_submission();
                     drop(source_retained);
                     drop(destination_retained);
                     drop(stream);
@@ -1015,7 +1060,7 @@ impl GpuRuntime {
                 stream_id,
                 native_operation_id: operation_id,
                 completion_event_id: event_id,
-                submitted_ns: initial_report.submit_ns,
+                submitted_ns: submitted_wall_ns,
             },
         );
         Ok(GpuExpertTransferJob {
@@ -1109,9 +1154,31 @@ impl GpuRuntime {
     ) -> Result<GpuExpertTransferJob, GpuError> {
         let source_info = source.info()?;
         let destination_info = destination.info()?;
-        let source_retained = source.retain_for_job()?;
-        let destination_retained = destination.retain_for_job()?;
-        let identity = self.inner.reserve_expert_transfer(byte_length)?;
+        self.inner.begin_expert_transfer_submission()?;
+        let source_retained = match source.retain_for_job() {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                self.inner.abort_expert_transfer_submission();
+                return Err(error);
+            }
+        };
+        let destination_retained = match destination.retain_for_job() {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                self.inner.abort_expert_transfer_submission();
+                drop(source_retained);
+                return Err(error);
+            }
+        };
+        let identity = match self.inner.reserve_expert_transfer(byte_length) {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.inner.abort_expert_transfer_submission();
+                drop(source_retained);
+                drop(destination_retained);
+                return Err(error);
+            }
+        };
         let snapshot = GpuExpertTransferJob::build_snapshot(
             identity,
             source.device(),
@@ -1250,6 +1317,7 @@ mod tests {
         assert_eq!(identity.runtime_epoch, runtime.runtime_epoch());
         assert_eq!(identity.job_generation, 1);
         assert_eq!(job.state(), GpuExpertTransferState::Pending);
+        assert!(job.snapshot().submitted_ns > 1_000_000_000_000_000_000);
         assert_eq!(job.snapshot().submitted_bytes, 128);
         assert_eq!(job.snapshot().completed_bytes, 0);
         assert_eq!(job.snapshot().inflight_bytes, 128);
@@ -1289,6 +1357,9 @@ mod tests {
         assert_eq!(job.query().unwrap(), GpuExpertTransferState::Completed);
         assert_eq!(job.snapshot().completed_bytes, 128);
         assert_eq!(job.snapshot().failed_bytes, 0);
+        assert!(
+            job.snapshot().terminal_ns.expect("terminal timestamp") >= job.snapshot().submitted_ns
+        );
         assert_eq!(job.snapshot().inflight_bytes, 0);
         assert!(!job.snapshot().source_retained);
         assert!(!job.snapshot().destination_retained);
@@ -1385,10 +1456,19 @@ mod tests {
         assert_eq!(history.first().unwrap().job_id, ids[5]);
         assert_eq!(history.last().unwrap().job_id, *ids.last().unwrap());
         assert!(runtime.expert_transfer_record(ids[0]).unwrap().is_none());
+        let evicted_stale = GpuExpertTransferJobId {
+            job_generation: 99,
+            ..ids[0]
+        };
+        assert!(runtime
+            .expert_transfer_record(evicted_stale)
+            .unwrap()
+            .is_none());
         assert!(runtime
             .expert_transfer_record(*ids.last().unwrap())
             .unwrap()
             .is_some());
+        assert!(ids.windows(2).all(|pair| pair[0].job_id < pair[1].job_id));
         let latest = *ids.last().unwrap();
         let stale = GpuExpertTransferJobId {
             job_generation: latest.job_generation + 1,

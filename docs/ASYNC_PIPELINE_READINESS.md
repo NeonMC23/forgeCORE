@@ -293,8 +293,13 @@ existing contract versions, C layouts or the pinned llama.cpp series/manifest
 - **Boundaries that remain open:** RAMforge policy/adapter integration and
   Hub/status updates are not done by this local implementation; B1/B2/B3/COW
   exclusions (`F08`), hardware device-loss/fault-injection limits (`F09`) and
-  legacy staging exclusions (`F10`) remain. Readiness verdicts are unchanged:
-  bounded async architecture design **Go with prerequisites**; async contract
-  implementation, pipeline implementation, real SSD→RAM→VRAM overlap and
-  production readiness **No-Go**. Evidence:
-  [`docs/evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md`](evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md).
+  legacy staging exclusions (`F10`) remain. FC-ASYNC-02 subsequently performs
+  independent provider assurance and RAMforge consumer integration; see its
+  evidence for the published provider candidate and integration state.
+  Readiness verdicts remain: bounded async architecture design **Go with
+  prerequisites**; pipeline implementation, real SSD→RAM→VRAM overlap and
+  production readiness **No-Go**. The initial provider H2D job contract is
+  locally implemented/tested, but that does not make the overall async pipeline
+  or production stage GO. Manual validation **NOT TESTED**. Evidence:
+  [`docs/evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md`](evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md),
+  [`docs/evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md).

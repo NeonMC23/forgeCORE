@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use forge_core::{
     GpuBackend, GpuDeviceId, GpuError, GpuExpertTransferJobId, GpuExpertTransferState,
-    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuRuntime, GpuStreamKind,
-    GpuTransferRequest, GPU_EXPERT_TRANSFER_CONTRACT_VERSION, MAX_EXPERT_TRANSFER_HISTORY,
+    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuRuntime,
+    GpuStreamKind, GpuTransferRequest, GPU_EXPERT_TRANSFER_CONTRACT_VERSION,
+    MAX_EXPERT_TRANSFER_HISTORY,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -93,6 +94,16 @@ fn expert_transfer_h2d_lifecycle_accounting_ordering_and_validation() {
         runtime.submit_expert_transfer(&source, 0, &host_destination, 0, 128),
         Err(GpuError::Unsupported(_))
     ));
+    let mut existing_view = destination
+        .device_view(0, 128, GpuMemoryAccess::ReadOnly)
+        .expect("existing destination view");
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source, 0, &destination, 0, 128),
+        Err(GpuError::Unsupported(_))
+    ));
+    existing_view
+        .release()
+        .expect("release existing destination view");
     let after_validation = runtime.expert_transfer_stats().expect("stats");
     assert_eq!(after_validation.submitted_jobs, before_stats.submitted_jobs);
     assert_eq!(
@@ -133,6 +144,7 @@ fn expert_transfer_h2d_lifecycle_accounting_ordering_and_validation() {
     assert!(job.snapshot().native_operation_id > 0);
     assert!(job.snapshot().stream_id > 0);
     assert!(job.snapshot().completion_event_id > 0);
+    assert!(job.snapshot().submitted_ns > 1_000_000_000_000_000_000);
     assert!(job.completion_fence().is_some());
 
     // Submission is not completion: native accounting promotes bytes only
@@ -166,6 +178,10 @@ fn expert_transfer_h2d_lifecycle_accounting_ordering_and_validation() {
     let mut destination_probe = destination;
     assert!(matches!(
         destination_probe.lease_read(),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(
+        destination_probe.device_view(0, 128, GpuMemoryAccess::ReadOnly),
         Err(GpuError::Busy(_))
     ));
     assert!(matches!(source_probe.release(), Err(GpuError::Busy(_))));
@@ -210,7 +226,7 @@ fn expert_transfer_h2d_lifecycle_accounting_ordering_and_validation() {
     assert!(!snapshot.destination_retained);
     assert!(snapshot.retentions_released);
     assert!(snapshot.failure.is_none());
-    assert!(snapshot.terminal_ns.is_some());
+    assert!(snapshot.terminal_ns.expect("terminal timestamp") >= snapshot.submitted_ns);
 
     // Repeated terminal observation is idempotent and never double-accounts.
     assert_eq!(job.query().unwrap(), GpuExpertTransferState::Completed);

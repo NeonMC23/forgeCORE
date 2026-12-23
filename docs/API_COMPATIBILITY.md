@@ -435,9 +435,14 @@ lockstep.
   completion I/O promotion and bounded job/native operation history are
   included. Context CUDA event APIs validate event runtime epoch/device
   ownership before native interop. Existing public APIs, layouts and contract
-  versions are unchanged; pinned native llama.cpp series/manifest is unchanged
-  (14 patches / 30 files). See
-  [`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md).
+  versions are unchanged; pinned native llama.cpp series/manifest identity at
+  the FC-ASYNC-02 provider candidate is 14 patches / 30 files (`c6a3ac77...`;
+  upstream `b13531` unchanged; see FC-ASYNC-02 evidence for exact provenance).
+  FC-ASYNC-02 assurance fixes (wall-clock snapshot timestamps, pre-submission
+  shutdown guard, non-wrapping job ids, coherent stats ordering, view/publication
+  exclusion checks) remain within contract version 1; no public type was removed
+  or renamed. See [`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md)
+  and [`docs/evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md).
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime

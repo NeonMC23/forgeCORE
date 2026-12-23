@@ -184,3 +184,22 @@ integration, hardware fault-injection/device-loss matrix and separate
 authorization are still required for pipeline/overlap/production readiness.
 Manual validation remains **NOT TESTED**. This record does not claim Hub state
 was updated or that Stage 1 overall exit criteria are complete.
+
+## 8. FC-ASYNC-02 assurance addendum (2026-12-23)
+
+Independent FC-ASYNC-02 review found and resolved these provider-contract
+issues before publication of the provider candidate:
+
+| ID | Finding / consequence | Resolution |
+|---|---|---|
+| FC-ASYNC-02-F01 | `GpuExpertTransferSnapshot.submitted_ns` came from the native steady-clock report while `terminal_ns` used Unix wall time, making timestamps non-comparable across clock domains. | Snapshot submission timestamp is now captured in Unix wall-clock nanoseconds; `submitted_ns`/`terminal_ns` are documented and regression-asserted in the same domain. |
+| FC-ASYNC-02-F02 | The runtime unresolved-job shutdown guard was incremented only after native submission/fence creation, leaving a race where concurrent runtime shutdown could auto-drain an in-progress submission before the job guard existed. | The unresolved guard is acquired before retention/native submission, aborted on clean pre-submit failure, and retained fail-closed on uncertain/post-submit failure; successful jobs inherit the pre-acquired guard. |
+| FC-ASYNC-02-F03 | Job id allocation used `fetch_add`, which could wrap to zero/reuse identity after `u64::MAX` despite the exhaustion check. | Non-wrapping compare-exchange allocation stops at identity exhaustion and never reuses an id. |
+| FC-ASYNC-02-F04 | Stats/history and unresolved-job atomic updates occurred in different orders, so a concurrent read-only observer could see transiently inconsistent `inflight`/`unresolved`/history facts. | Counters/history and the unresolved atomic are updated coherently under the job-state lock; read-only observations take the same lock. |
+| FC-ASYNC-02-F05 | A base device buffer with live device views could be selected as a job destination, and views could be created/bound while a job operation was pending, weakening the explicit view/publication exclusions. | Job validation rejects live views on both endpoints; native view creation refuses retained/active owners; native binding creation checks underlying owner pending operations/accesses. |
+| FC-ASYNC-02-F06 | Synthetic completed-job safety observation reported a retained transfer operation after completion in test-only diagnostics. | Completed synthetic jobs now report zero retained transfer operations, consistent with native handles. |
+| FC-ASYNC-02-F07 | Historical design/readiness documents still described all async contract work as unimplemented or no-go without distinguishing the locally implemented provider primitive from pipeline readiness. | Design/readiness/API documentation now distinguish locally implemented/tested provider contract from outstanding RAMforge integration, publication/adoption, device-loss limits and pipeline/overlap/production no-go verdicts. |
+
+The exact provider commit, native pin/manifest and final FC-ASYNC-02 validation
+evidence are recorded in
+[`docs/evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md).

@@ -2327,6 +2327,11 @@ int32_t fgpu_buffer_register_device_view(uint64_t runtime_handle,
         runtime.stats.registration_failures++;
         return fail(FGPU_ALREADY_RELEASED, "owner resource is dropping");
     }
+    if (owner.handle_refs > 1 || owner.pending_operations > 0 || !owner.accesses.empty()) {
+        runtime.stats.registration_failures++;
+        return fail(FGPU_BUSY,
+                "owner resource has active retention or transfer operations; view creation refused");
+    }
     if (!bytes_in_bounds(offset, bytes, owner.byte_length)) {
         runtime.stats.registration_failures++;
         return fail(FGPU_INVALID_ARGUMENT, "device view is out of bounds");
@@ -4067,7 +4072,12 @@ int32_t fgpu_binding_create(uint64_t runtime_handle, uint64_t resource_id, uint6
     if (resource->device_index != device_index) {
         return fail(FGPU_INVALID_ARGUMENT, "binding device does not match resource device");
     }
-    if (resource->pending_operations > 0 || !resource->accesses.empty()) {
+    Resource * owner = underlying_of_locked(*runtime, *resource);
+    if (owner == nullptr) {
+        return fail(FGPU_INVALID_STATE, "binding resource underlying allocation is unavailable");
+    }
+    if (resource->pending_operations > 0 || !resource->accesses.empty() ||
+        (owner != resource && (owner->pending_operations > 0 || !owner->accesses.empty()))) {
         return fail(FGPU_BUSY, "resource has active transfer operations; publication refused");
     }
     Binding binding;
