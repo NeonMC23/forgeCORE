@@ -207,6 +207,7 @@ fn supported_expert_dtype(dtype: DType) -> bool {
             | DType::Q4_K
             | DType::Q5_K
             | DType::Q6_K
+            | DType::MXFP4
     )
 }
 
