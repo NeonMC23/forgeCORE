@@ -1,0 +1,92 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.80s
+     Running tests/cuda_async_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/630e8c6a8ad65d2d/out/cuda_async_real-630e8c6a8ad65d2d)
+
+running 3 tests
+test native_cuda_dense_async_event_ordering_and_lifecycle ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_expert_and_paged_kv_async_variants ... ok
+test native_cuda_model_context_completion_fence ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests/cuda_deferred_release_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/c2e5ffe73e7d55d0/out/cuda_deferred_release_real-c2e5ffe73e7d55d0)
+
+running 2 tests
+test native_cuda_deferred_release_completion_dense_lifecycle_and_aba ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+Deferred-release dense evidence: outcome_deferred=true released_state=ReleaseRequested destroyed_state=Destroyed generation_reuse_isolated=true leaked=false
+ok
+test native_cuda_deferred_release_completion_paged_standalone_and_model ... Deferred-release paged evidence: outcome_deferred=true waiting_state=ReleaseRequested destroyed_state=Destroyed exact_generation=1
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/cuda_dense_streaming_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/50821d1610b7f0ec/out/cuda_dense_streaming_real-50821d1610b7f0ec)
+
+running 2 tests
+test native_cuda_external_dense_direct_consumption_and_parity ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_external_dense_validation_id_reuse_and_shutdown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/cuda_expert_demand_streaming_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/409fe58be0430030/out/cuda_expert_demand_streaming_real-409fe58be0430030)
+
+running 5 tests
+test native_cuda_callback_rollback_preserves_preexisting_full_group ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_callback_scoped_demand_upload_bind_consume_and_parity ... cuda callback demand proof OK: windows=4 diff_gpu=0 diff_cpu=0.0000058598816 next_diff_gpu=0 next_diff_cpu=0.000009775162 corrupted_diff=0.04973756 releases_consumed=27 registered=28
+ok
+test native_cuda_callback_scoped_failure_panic_release_and_sole_context_safety ... 
+thread 'native_cuda_callback_scoped_failure_panic_release_and_sole_context_safety' (3789297) panicked at crates/forge-core/tests/cuda_expert_demand_streaming_real.rs:367:21:
+injected callback demand panic after binding
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+cuda callback failure/rollback proof OK: failure=2 panic=2 release=6 exclusive=12
+ok
+test native_cuda_callback_scoped_partial_fallback_counters ... cuda callback fallback counters OK: first_fallback=13 first_bytes=6656 second_fallback=25 external_consumptions=2
+ok
+test native_cuda_demand_rollback_restores_preexisting_bindings ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/cuda_expert_streaming_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/ea31659b323b6e37/out/cuda_expert_streaming_real-ea31659b323b6e37)
+
+running 7 tests
+test native_cuda_context_drop_without_sync_cleans_model_bindings ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_external_experts_shared_sessions_validation_and_release ... ok
+test native_cuda_external_mul_mat_id_consumption_and_dynamic_selection ... ok
+test native_cuda_model_expert_lifecycle_owner_release_and_cross_api_guard ... ok
+test native_cuda_model_expert_registration_preflight_native_failure_and_retry ... ok
+test native_cuda_model_external_experts_real_qwen2moe ... model CUDA expert streaming OK: tensors=6 experts=24 consumed_resources=15 native_consumptions=15 corrupted_consumptions=30 parity_gpu=0 parity_cpu=0.0000058598816 corrupted_logit_diff=0.04973756
+ok
+test native_cuda_model_external_experts_release_syncs_native_consumption_counts ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/cuda_expert_transfer_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/5fdc1a81dcc3b0f4/out/cuda_expert_transfer_real-5fdc1a81dcc3b0f4)
+
+running 2 tests
+test expert_transfer_deferred_release_pending_drop_and_history_bound ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test expert_transfer_h2d_lifecycle_accounting_ordering_and_validation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/cuda_paged_kv_ownership_real.rs (/var/tmp/forge-n23/target-cuda/debug/build/forge-core/f8d041ddb2a4ca05/out/cuda_paged_kv_ownership_real-f8d041ddb2a4ca05)
+
+running 3 tests
+test native_cuda_model_paged_kv_fork_copy_cow ... ok
+test native_cuda_paged_kv_d2d_copy_and_stream_ordering ... D2D copy evidence: bytes=128 d2d_delta=128 h2d_delta=0 d2h_delta=0 host_staging_bytes=0 stream_ordering=event_fence
+ok
+test native_cuda_paged_kv_fork_cow_transaction_and_ownership ... Fork/COW evidence: fork_shared_refs=2 cow_copied_blocks=1 cow_bytes=128 cow_d2d_delta=128 host_staging_bytes=0 seq1_gen_after=2 subsequent_private_noop=true
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
