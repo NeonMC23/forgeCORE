@@ -203,3 +203,96 @@ issues before publication of the provider candidate:
 The exact provider commit, native pin/manifest and final FC-ASYNC-02 validation
 evidence are recorded in
 [`docs/evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md).
+
+## 9. FC-ASYNC-03 multi-transfer lifecycle, failure and cancellation model (2026-12-23)
+
+FC-ASYNC-03 adds no provider API or contract-version change: the additive
+`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1` contract is unchanged. The campaign
+establishes and validates how multiple provider jobs coexist, how their
+ownership/failure/accounting remains coherent, and what cancellation can mean
+at each stage across the forgeCORE/RAMforge boundary.
+
+### 9.1 Multiple transfer jobs
+
+- Multiple pending `GpuExpertTransferJob` handles may coexist on one runtime
+  and device when each job uses distinct owned pinned-host source and writable
+  device-local destination buffers (the initial H2D scope). Each job has its
+  own provider job id/generation, retained source/destination handles,
+  operation read/write references, provider-owned transfer stream and
+  completion fence. Shared/conflicting source or destination reuse while
+  pending is rejected `Busy` before new native work.
+- Provider job identities remain monotonic/non-wrapping; each job completes or
+  fails independently. Completion of one job releases only that job's
+  retentions and decrements the unresolved-job guard once. A
+  `FailedRetained` sibling remains unresolved even if another job completes;
+  runtime shutdown remains `Busy` until every job is resolved cleanly (or is
+  permanently blocked by process quarantine/restart).
+- Provider side has no queue/scheduler/prefetch/publication policy: bounded
+  outstanding/staging/group capacity, polling order and publication decisions
+  are RAMforge policy. Provider job history remains bounded metadata
+  (`MAX_EXPERT_TRANSFER_HISTORY = 64`) and never retains resources.
+
+### 9.2 Failure and accounting model
+
+- **Before submission:** pure validation rejects runtime/device/range/placement/
+  view/access/conflict/device-state problems before identity consumption,
+  retention, native submission or stats/accounting changes.
+- **After submission, before a job handle is returned:** job identity and the
+  unresolved guard are established before native retention/submission. If a
+  native transfer was accepted but completion-fence creation fails, the
+  provider latches process safety, leaks the potentially referenced ownership
+  (fail-closed retention), records the reserved job identity as
+  `FailedRetained` with full failed bytes in stats/history, and leaves the
+  unresolved guard active. An uncertain native submission failure records the
+  same retained-failure facts (`native_operation_id`/`completion_event_id` may
+  be `0` when no native id was reported); clean pre-submit failures abort the
+  guard and release temporary acquisitions without job accounting residue.
+- **Pending execution:** timeout returns `NotReady` and leaves the job pending
+  and retained. Repeated `query`/`wait`/`cancel` terminal observations are
+  idempotent and never double-release retentions or double-account bytes.
+  `drop` of a pending handle waits for terminal proof; a failed-retained handle
+  leaks ownership and keeps shutdown blocked.
+- **Provider failure/quarantine:** any post-submission failure/uncertainty is
+  terminal `FailedRetained`: process latch, full requested byte length in
+  failed bytes, no completed bytes, no publication/binding, all ownership
+  retained for process lifetime, and runtime shutdown refusal. The process latch
+  also refuses strict buffer releases for unrelated handles until restart; a
+  successfully completed sibling releases only its own job retentions.
+- **Consumer-side lifecycle:** provider completion is not publication. RAMforge
+  owns completion observation, native registration, group progress and explicit
+  publication/discard. A failure in one consumer group member leaves completed
+  siblings registered but unpublished/unbindable for that group and latches
+  consumer fail-closed admission/publication; the exact consumer semantics and
+  suite are recorded in RAMforge FC-ASYNC-03 evidence and Hub.
+
+### 9.3 Cancellation by lifecycle stage
+
+The provider does not fabricate a successful cancellation state for CUDA async
+copies. Cancellation meaning is stage-dependent and split across providers and
+consumer policy:
+
+| Stage | Provider behavior | Consumer policy / safe action |
+|---|---|---|
+| Before admission/submission | Validation/admission failure has no provider job or side effect | No job exists to cancel; retry after capacity/budget adjustment or discard the pending group/member |
+| Pending provider work | `cancel()` returns `CancellationUnsupported`; state/resources/accounting unchanged; timeout is not cancellation | Keep pending/retained, continue completion observation or fail-closed latch; no in-flight cancellation claim |
+| Provider completion observed, unpublished | Provider job is `Completed`, retentions released once; `cancel()` returns `Completed` (not cancellation) | RAMforge owns the unpublished resource/group; discard explicitly (group discard/release) if not wanted; never auto-publish |
+| Registered/published/bound resource | Provider job remains terminal `Completed` metadata only; no resource ownership by job | RAMforge unbinds and releases explicitly at a quiescent boundary; no fabricated `Cancelled` state |
+| `FailedRetained` / quarantine | Stable terminal error; ownership leaked/retained; process restart required; shutdown refused | Consumer fail-closed; no release/reuse/cancellation; restart process and rebuild state |
+| Discarded/released | Provider job history remains terminal immutable metadata | Consumer lifecycle reports released/discarded, publication invisible; no further action |
+
+Safe in-flight cancellation would require a new provider contract/version
+with native proof that no source read/destination write remains (or explicit
+quarantine of unproven resources), plus hardware validation and compatibility
+migration. No such contract extension is claimed or implemented; the existing
+version 1 contract remains honest about unsupported pending cancellation.
+
+### 9.4 Limits and evidence
+
+FC-ASYNC-03 provider validation covers deterministic CPU multi-job/failure
+accounting, an RTX 3050 multi-job real H2D lifecycle with independent completion
+and D2H verification, and a deterministic child-process post-submit fence
+failure injection preserving retained-failure accounting and process latch.
+Hardware device-loss/reset, in-flight cancellation, multi-GPU, quantized/F16/
+BF16 async experts, real-model inference, overlap/prefetch/performance and
+manual validation remain unsupported/untested/NO-GO. Evidence:
+[`docs/evidence/FC_ASYNC_03_TRANSFER_PIPELINE_FAILURE_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_03_TRANSFER_PIPELINE_FAILURE_ASSURANCE_2026-12-23/README.md).

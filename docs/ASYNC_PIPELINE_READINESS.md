@@ -303,3 +303,34 @@ existing contract versions, C layouts or the pinned llama.cpp series/manifest
   or production stage GO. Manual validation **NOT TESTED**. Evidence:
   [`docs/evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md`](evidence/FC_ASYNC_01_EXPERT_TRANSFER_2026-12-23/README.md),
   [`docs/evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md).
+
+## FC-ASYNC-03 multi-transfer lifecycle & failure assurance follow-up (2026-12-23)
+
+FC-ASYNC-03 establishes the bounded multi-transfer pipeline foundation without
+changing the additive provider contract version (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`),
+native upstream pin or native patch manifest:
+
+- **Provider:** multiple distinct-resource transfer jobs can coexist on one
+  runtime/device with independent identities, retention/stream/fence ownership,
+  completion, accounting and unresolved-shutdown gating. Post-submit
+  fence/submission failure now records a coherent `FailedRetained` job record
+  (failed bytes, history, unresolved guard, process latch, retained ownership)
+  instead of leaving only an unaccounted leak. Timeout overflow handling is
+  explicit (`InvalidArgument`), and multi-job partial-failure/retention behavior
+  is regression-tested on CPU and RTX 3050.
+- **Consumer (RAMforge):** bounded pending/staging/group capacity, explicit
+  three-stage separation of provider completion -> native registration ->
+  explicit group publication, generic-binding refusal for unpublished group
+  resources, cleanup barrier requiring publish/discard, partial-group failure
+  retention, explicit safe-member discard, lifecycle/cancellation-stage reports,
+  fail-closed refusal of synchronous registration/binding/overwrite after async
+  failure, and coherent release/drain retry metadata. Detailed consumer evidence
+  is recorded in RAMforge FC-ASYNC-03 report and Project #6.
+- **Readiness verdicts unchanged:** this is the smallest bounded
+  multi-transfer/publication foundation, not a scheduler, prefetch, overlap or
+  performance implementation. Provider job execution and consumer polling remain
+  owner-thread driven; in-flight cancellation, device-loss recovery,
+  quantized/F16/BF16 async experts, real-model compatibility, overlap and
+  production readiness remain **unsupported/untested/NO-GO**. Manual validation
+  **NOT TESTED**. Evidence:
+  [`docs/evidence/FC_ASYNC_03_TRANSFER_PIPELINE_FAILURE_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_03_TRANSFER_PIPELINE_FAILURE_ASSURANCE_2026-12-23/README.md).

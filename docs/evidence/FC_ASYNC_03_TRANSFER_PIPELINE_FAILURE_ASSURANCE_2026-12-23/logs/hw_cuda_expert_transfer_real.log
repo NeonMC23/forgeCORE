@@ -1,0 +1,14 @@
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.43s
+     Running tests/cuda_expert_transfer_real.rs (target/debug/build/forge-core/5fdc1a81dcc3b0f4/out/cuda_expert_transfer_real-5fdc1a81dcc3b0f4)
+
+running 3 tests
+test expert_transfer_deferred_release_pending_drop_and_history_bound ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test expert_transfer_h2d_lifecycle_accounting_ordering_and_validation ... ok
+test expert_transfer_multiple_jobs_retain_distinct_resources_and_complete ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+

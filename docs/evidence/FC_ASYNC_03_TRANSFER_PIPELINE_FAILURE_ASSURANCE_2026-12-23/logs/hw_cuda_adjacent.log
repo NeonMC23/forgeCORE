@@ -1,0 +1,28 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running tests/gpu_foundation_cuda.rs (target/debug/build/forge-core/3ed357e1e716be9a/out/gpu_foundation_cuda-3ed357e1e716be9a)
+
+running 7 tests
+test cuda_cancellation_oom_churn_and_shutdown_with_pending_work ... ok
+test cuda_discovery_initialization_and_capabilities ... ok
+test cuda_external_registration_device_views_and_release_rules ... ok
+test cuda_leases_bindings_busy_and_deferred_drop ... ok
+test cuda_pinned_async_device_transfers_and_pageable_sync ... ok
+test cuda_same_stream_reuse_unordered_conflict_and_fence_handoff ... ok
+test cuda_streams_events_fences_and_cross_stream_ordering ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running tests/cuda_async_real.rs (target/debug/build/forge-core/630e8c6a8ad65d2d/out/cuda_async_real-630e8c6a8ad65d2d)
+
+running 3 tests
+test native_cuda_dense_async_event_ordering_and_lifecycle ... ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+ok
+test native_cuda_expert_and_paged_kv_async_variants ... ok
+test native_cuda_model_context_completion_fence ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+

@@ -1,0 +1,30 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.08s
+     Running unittests src/lib.rs (target/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 10 tests
+test gpu::expert_transfer::tests::cuda_expert_transfer_failure_injection_retains_and_blocks_shutdown_in_child ... ignored, requires CUDA driver (libcuda.so) and a CUDA GPU
+test gpu::expert_transfer::tests::cuda_expert_transfer_native_operation_history_is_pruned ... ignored, requires CUDA driver (libcuda.so) and a CUDA GPU
+test gpu::expert_transfer::tests::cuda_expert_transfer_post_submit_fence_failure_records_retained_failure_in_child ... ignored, requires CUDA driver (libcuda.so) and a CUDA GPU
+
+running 1 test
+
+running 1 test
+test gpu::expert_transfer::tests::synthetic_multiple_jobs_partial_failure_retains_failed_and_completes_sibling_in_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.04s
+
+test gpu::expert_transfer::tests::synthetic_failure_retains_and_latches_process_in_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.05s
+
+test gpu::expert_transfer::tests::synthetic_pending_drop_waits_and_completes_cleanly ... ok
+test gpu::expert_transfer::tests::synthetic_multiple_jobs_progress_independently ... ok
+test gpu::expert_transfer::tests::capabilities_and_public_validation_have_no_side_effects ... ok
+test gpu::expert_transfer::tests::synthetic_history_is_bounded_and_identity_checked ... ok
+test gpu::expert_transfer::tests::synthetic_lifecycle_timeout_cancel_retention_and_shutdown_guard ... ok
+test gpu::expert_transfer::tests::synthetic_multiple_jobs_partial_failure_retains_failed_and_completes_sibling_in_child ... ok
+test gpu::expert_transfer::tests::synthetic_failure_retains_and_latches_process_in_child ... ok
+
+test result: ok. 7 passed; 0 failed; 3 ignored; 0 measured; 198 filtered out; finished in 0.06s
+

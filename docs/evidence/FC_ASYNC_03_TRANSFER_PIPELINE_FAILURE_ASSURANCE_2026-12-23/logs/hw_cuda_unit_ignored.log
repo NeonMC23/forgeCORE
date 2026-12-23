@@ -1,0 +1,23 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.04s
+     Running unittests src/lib.rs (target/debug/build/forge-core/109fbc4feb4ca3a5/out/forge_core-109fbc4feb4ca3a5)
+
+running 3 tests
+test gpu::expert_transfer::tests::cuda_expert_transfer_failure_injection_retains_and_blocks_shutdown_in_child ... 
+running 1 test
+test gpu::expert_transfer::tests::cuda_expert_transfer_failure_injection_retains_and_blocks_shutdown_in_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.32s
+
+ok
+test gpu::expert_transfer::tests::cuda_expert_transfer_native_operation_history_is_pruned ... ok
+test gpu::expert_transfer::tests::cuda_expert_transfer_post_submit_fence_failure_records_retained_failure_in_child ... 
+running 1 test
+test gpu::expert_transfer::tests::cuda_expert_transfer_post_submit_fence_failure_records_retained_failure_in_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 207 filtered out; finished in 0.10s
+
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 205 filtered out; finished in 1.08s
+
