@@ -352,6 +352,39 @@ fn validate_tensor_split_values(split: &[f32]) -> Result<()> {
     Ok(())
 }
 
+/// Validate caller-supplied host-resident tensor patterns before any native
+/// call. Regex syntax is compiled by the native loader; this bounds list
+/// length and rejects patterns that cannot be passed safely across the C ABI.
+fn validate_host_resident_tensor_patterns(patterns: &[String]) -> Result<()> {
+    const MAX_PATTERNS: usize = 4096;
+    const MAX_PATTERN_BYTES: usize = 4096;
+    if patterns.len() > MAX_PATTERNS {
+        return Err(Error::invalid(format!(
+            "host-resident tensor pattern list has {} entries; at most {MAX_PATTERNS} are supported",
+            patterns.len()
+        )));
+    }
+    for (index, pattern) in patterns.iter().enumerate() {
+        if pattern.is_empty() {
+            return Err(Error::invalid(format!(
+                "host-resident tensor pattern {index} is empty"
+            )));
+        }
+        if pattern.len() > MAX_PATTERN_BYTES {
+            return Err(Error::invalid(format!(
+                "host-resident tensor pattern {index} is {} bytes; at most {MAX_PATTERN_BYTES} are supported",
+                pattern.len()
+            )));
+        }
+        if pattern.as_bytes().contains(&0) {
+            return Err(Error::invalid(format!(
+                "host-resident tensor pattern {index} contains an interior NUL"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Model loading options.
 ///
 /// `#[non_exhaustive]` so later phases can add options without breaking
@@ -422,6 +455,17 @@ pub struct ModelOptions {
     /// anonymous repacked copy. This lowers anonymous residency at the cost
     /// of slower CPU kernels for the affected quantization types.
     pub use_extra_bufts: Option<bool>,
+    /// Regex patterns for model tensor names that must stay in host (CPU)
+    /// memory instead of the offloaded device model buffer.
+    ///
+    /// Caller-owned placement policy: ForgeCore validates only the pattern
+    /// shape (non-empty, NUL-free, at most 4096 entries) and forwards the
+    /// list as native `tensor_buft_overrides` with the CPU buffer type.
+    /// Layer device assignment and GPU execution are unchanged; callers that
+    /// combine this with native GPU MoE caching keep routed expert weights in
+    /// host memory and let the context cache hot experts on the device.
+    /// Empty (the default) preserves the original loader behavior.
+    pub host_resident_tensor_patterns: Vec<String>,
 }
 
 impl ModelOptions {
@@ -429,6 +473,16 @@ impl ModelOptions {
     /// the file-backed mapping. Execution uses the generic kernels.
     pub fn without_cpu_weight_repacking(mut self) -> Self {
         self.use_extra_bufts = Some(false);
+        self
+    }
+
+    /// Keep tensors matching the supplied regex patterns in host (CPU)
+    /// memory instead of the offloaded device model buffer.
+    pub fn with_host_resident_tensor_patterns(
+        mut self,
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.host_resident_tensor_patterns = patterns.into_iter().map(Into::into).collect();
         self
     }
 }
@@ -491,6 +545,7 @@ impl Model {
         let path_c = CString::new(path)
             .map_err(|_| Error::invalid("model path contains an interior NUL"))?;
         let registry_count = device::device_count();
+        validate_host_resident_tensor_patterns(&options.host_resident_tensor_patterns)?;
         let n_gpu_layers = options.gpu_layers.as_native()?;
         if n_gpu_layers != 0 && safety::process_restart_required() {
             return Err(Error::context(
@@ -571,12 +626,45 @@ impl Model {
                  (llama_supports_gpu_offload is false)"
             )));
         }
+        // Host-resident tensor overrides are caller-owned patterns paired with
+        // the default CPU buffer type. String storage and the NULL-terminated
+        // override array must remain alive until the native loader returns.
+        let host_pattern_cstrings: Vec<CString> = options
+            .host_resident_tensor_patterns
+            .iter()
+            .map(|pattern| {
+                CString::new(pattern.as_str()).map_err(|_| {
+                    Error::invalid("host-resident tensor pattern contains an interior NUL")
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut host_buft_overrides: Vec<forge_sys::llama_model_tensor_buft_override> =
+            Vec::with_capacity(host_pattern_cstrings.len() + 1);
+        if !host_pattern_cstrings.is_empty() {
+            // SAFETY: no arguments; returns the process-global CPU buffer type.
+            let cpu_buft = unsafe { forge_sys::ggml_backend_cpu_buffer_type() };
+            if cpu_buft.is_null() {
+                return Err(Error::model(
+                    "native CPU buffer type is unavailable for host-resident tensor placement",
+                ));
+            }
+            for pattern in &host_pattern_cstrings {
+                host_buft_overrides.push(forge_sys::llama_model_tensor_buft_override {
+                    pattern: pattern.as_ptr(),
+                    buft: cpu_buft,
+                });
+            }
+            host_buft_overrides.push(forge_sys::llama_model_tensor_buft_override {
+                pattern: ptr::null(),
+                buft: ptr::null_mut(),
+            });
+        }
         // SAFETY: default params are valid by construction; the path
         // pointer is a live NUL-terminated string; device handles are
         // bounds-checked and NULL-terminated; the split slice outlives
         // the call and holds at least one entry per effective device
-        // (upstream copies it during load); NULL return (load failure)
-        // is checked.
+        // (upstream copies it during load); override strings/array outlive
+        // the call; NULL return (load failure) is checked.
         unsafe {
             let mut params = forge_sys::llama_model_default_params();
             params.n_gpu_layers = n_gpu_layers;
@@ -585,6 +673,11 @@ impl Model {
             params.main_gpu = main_gpu;
             params.check_tensors = options.check_tensors;
             params.use_extra_bufts = options.use_extra_bufts.unwrap_or(params.use_extra_bufts);
+            params.tensor_buft_overrides = if host_buft_overrides.is_empty() {
+                ptr::null()
+            } else {
+                host_buft_overrides.as_ptr().cast()
+            };
             params.tensor_split = options
                 .tensor_split
                 .as_deref()
@@ -1355,6 +1448,22 @@ mod tests {
             ..ModelOptions::default()
         };
         assert_eq!(options.load_mode.as_native(), 5);
+    }
+
+    #[test]
+    fn host_resident_tensor_patterns_are_validated_and_opt_in() {
+        assert!(ModelOptions::default()
+            .host_resident_tensor_patterns
+            .is_empty());
+        let options = ModelOptions::default()
+            .with_host_resident_tensor_patterns(["^blk\\.37\\.ffn_.*_exps\\.weight$"]);
+        assert_eq!(options.host_resident_tensor_patterns.len(), 1);
+        assert!(
+            validate_host_resident_tensor_patterns(&options.host_resident_tensor_patterns).is_ok()
+        );
+        assert!(validate_host_resident_tensor_patterns(&["".to_string()]).is_err());
+        assert!(validate_host_resident_tensor_patterns(&["bad\0pattern".to_string()]).is_err());
+        assert!(validate_host_resident_tensor_patterns(&vec!["x".to_string(); 4097]).is_err());
     }
 
     #[test]

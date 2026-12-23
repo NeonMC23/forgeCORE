@@ -640,6 +640,14 @@ pub mod paged_kv_status {
     pub const INVALID_STATE: i32 = -7;
 }
 
+/// `struct llama_model_tensor_buft_override` (`llama.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct llama_model_tensor_buft_override {
+    pub pattern: *const c_char,
+    pub buft: ggml_backend_buffer_type_t,
+}
+
 /// `struct llama_model_params` (`llama.h`). Construct via
 /// [`llama_model_default_params`], never by hand.
 #[repr(C)]
@@ -1345,6 +1353,7 @@ unsafe extern "C" {
         tensor: *const ggml_tensor,
     ) -> usize;
     pub fn ggml_backend_buft_is_host(buft: ggml_backend_buffer_type_t) -> bool;
+    pub fn ggml_backend_cpu_buffer_type() -> ggml_backend_buffer_type_t;
     pub fn ggml_backend_buffer_name(buffer: *mut ggml_backend_buffer) -> *const c_char;
     pub fn ggml_backend_buffer_get_base(buffer: *mut ggml_backend_buffer) -> *mut c_void;
     pub fn ggml_backend_buffer_set_usage(buffer: *mut ggml_backend_buffer, usage: c_int);
@@ -1985,6 +1994,9 @@ mod layout_tests {
 
     #[test]
     fn llama_model_params_layout() {
+        assert_eq!(size_of::<llama_model_tensor_buft_override>(), 16);
+        assert_eq!(offset_of!(llama_model_tensor_buft_override, pattern), 0);
+        assert_eq!(offset_of!(llama_model_tensor_buft_override, buft), 8);
         assert_eq!(size_of::<llama_model_params>(), 80);
         assert_eq!(offset_of!(llama_model_params, devices), 0);
         assert_eq!(offset_of!(llama_model_params, tensor_buft_overrides), 8);

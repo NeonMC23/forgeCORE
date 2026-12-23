@@ -276,6 +276,16 @@ pub struct ContextOptions {
     /// tables before decode. The default false preserves the ordinary
     /// contiguous native KV cache and all R11.6 copy-bridge APIs.
     pub paged_kv: bool,
+    /// Native device cache budget in bytes for routed experts kept in host
+    /// memory (`0` disables the cache). Native allocates this cache on the
+    /// device(s) that own the host-resident MoE layers and reports it in the
+    /// context memory breakdown as context bytes. Useful only with a MoE
+    /// model whose routed expert tensors remain host-resident.
+    pub moe_cache_size: usize,
+    /// Share (`0.0..=1.0`) of MoE cache misses computed on the CPU instead of
+    /// uploaded to the device. `0.0` uploads every miss. Requires
+    /// `moe_cache_size > 0`.
+    pub moe_cache_cpu_share: f32,
 }
 
 impl Default for ContextOptions {
@@ -303,6 +313,8 @@ impl Default for ContextOptions {
             trace: None,
             routing: None,
             paged_kv: false,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.0,
         }
     }
 }
@@ -812,6 +824,18 @@ impl Context {
             // never reach the native call.
             return Err(Error::invalid("context n_batch must be at least 1"));
         }
+        if !options.moe_cache_cpu_share.is_finite()
+            || !(0.0..=1.0).contains(&options.moe_cache_cpu_share)
+        {
+            return Err(Error::invalid(
+                "context moe_cache_cpu_share must be finite and in 0.0..=1.0",
+            ));
+        }
+        if options.moe_cache_size == 0 && options.moe_cache_cpu_share != 0.0 {
+            return Err(Error::invalid(
+                "context moe_cache_cpu_share requires moe_cache_size > 0",
+            ));
+        }
         let model_safety = model.safety_observation();
         if model_safety.health != GpuScopeHealth::Healthy {
             return Err(Error::context(
@@ -872,6 +896,8 @@ impl Context {
             params.op_offload = options.op_offload;
             params.kv_unified = options.kv_unified;
             params.paged_kv = options.paged_kv;
+            params.moe_cache_size = options.moe_cache_size;
+            params.moe_cache_cpu_share = options.moe_cache_cpu_share;
             params.type_k = options.type_k.ggml_type();
             params.type_v = options.type_v.ggml_type();
             params.cb_eval = trace_state.as_ref().map(|_| {
@@ -1870,5 +1896,29 @@ mod tests {
         assert!(!context.dispatch_observer_active());
         // Drop intentionally leaks the quarantined context (and now its
         // paged_kv_state host blocks) in this child process.
+    }
+
+    #[test]
+    fn moe_cache_options_validate_share_and_size() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gguf/tiny-llama.gguf");
+        let model = Model::load(&fixture).expect("tiny CPU model");
+        let mut options = ContextOptions {
+            n_ctx: 64,
+            n_threads: 1,
+            moe_cache_size: 1024,
+            moe_cache_cpu_share: 1.5,
+            ..Default::default()
+        };
+        let error = Context::open(&model, &options).expect_err("share > 1 must reject");
+        assert!(error.to_string().contains("moe_cache_cpu_share"), "{error}");
+        options.moe_cache_cpu_share = -0.1;
+        assert!(Context::open(&model, &options).is_err());
+        options.moe_cache_size = 0;
+        options.moe_cache_cpu_share = 0.5;
+        let error = Context::open(&model, &options).expect_err("share without size must reject");
+        assert!(error.to_string().contains("moe_cache_size"), "{error}");
+        assert_eq!(ContextOptions::default().moe_cache_size, 0);
+        assert_eq!(ContextOptions::default().moe_cache_cpu_share, 0.0);
     }
 }
