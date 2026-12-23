@@ -19,6 +19,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::os::raw::c_char;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -230,6 +232,8 @@ pub(crate) struct RuntimeInner {
     unresolved_transfer_jobs: AtomicUsize,
     next_transfer_job_id: AtomicU64,
     expert_transfer_state: Mutex<expert_transfer::ExpertTransferRuntimeState>,
+    #[cfg(test)]
+    fail_expert_transfer_fence_once: AtomicBool,
 }
 
 impl RuntimeInner {
@@ -1283,6 +1287,8 @@ impl GpuRuntime {
                 expert_transfer_state: Mutex::new(
                     expert_transfer::ExpertTransferRuntimeState::new(),
                 ),
+                #[cfg(test)]
+                fail_expert_transfer_fence_once: AtomicBool::new(false),
             }),
             owns_shutdown: true,
         })

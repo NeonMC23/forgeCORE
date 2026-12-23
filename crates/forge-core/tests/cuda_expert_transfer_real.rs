@@ -429,3 +429,203 @@ fn expert_transfer_deferred_release_pending_drop_and_history_bound() {
     destination.release().expect("release history destination");
     runtime.shutdown().expect("shutdown clean");
 }
+
+#[test]
+#[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+fn expert_transfer_multiple_jobs_retain_distinct_resources_and_complete() {
+    let (runtime, device) = mapped_cuda();
+    let bytes_a = 128 * 1024usize;
+    let bytes_b = 96 * 1024usize;
+    let data_a = pattern(bytes_a, 7);
+    let data_b = pattern(bytes_b, 53);
+    let mut source_a = runtime
+        .allocate_host_pinned(device, bytes_a as u64)
+        .expect("pinned source a");
+    let mut destination_a = runtime
+        .allocate_device(device, bytes_a as u64)
+        .expect("device destination a");
+    let mut source_b = runtime
+        .allocate_host_pinned(device, bytes_b as u64)
+        .expect("pinned source b");
+    let mut destination_b = runtime
+        .allocate_device(device, bytes_b as u64)
+        .expect("device destination b");
+    source_a.write_host(0, &data_a).expect("write source a");
+    source_b.write_host(0, &data_b).expect("write source b");
+
+    let before_stats = runtime.expert_transfer_stats().expect("stats before");
+    let before_accounting = runtime.transfer_accounting().expect("accounting before");
+    let mut job_a = runtime
+        .submit_expert_transfer(&source_a, 0, &destination_a, 0, bytes_a as u64)
+        .expect("submit job a");
+    let mut job_b = runtime
+        .submit_expert_transfer(&source_b, 0, &destination_b, 0, bytes_b as u64)
+        .expect("submit job b");
+    assert_eq!(job_a.state(), GpuExpertTransferState::Pending);
+    assert_eq!(job_b.state(), GpuExpertTransferState::Pending);
+    assert!(job_a.job_id().job_id < job_b.job_id().job_id);
+    assert_eq!(job_a.job_id().job_generation, 1);
+    assert_eq!(job_b.job_id().job_generation, 1);
+    assert_ne!(job_a.job_id().job_id, job_b.job_id().job_id);
+    assert_ne!(
+        job_a.snapshot().source_resource_id,
+        job_b.snapshot().source_resource_id
+    );
+    assert_ne!(
+        job_a.snapshot().destination_resource_id,
+        job_b.snapshot().destination_resource_id
+    );
+    assert_ne!(
+        job_a.snapshot().native_operation_id,
+        job_b.snapshot().native_operation_id
+    );
+    assert_ne!(job_a.snapshot().stream_id, job_b.snapshot().stream_id);
+    assert_ne!(
+        job_a.snapshot().completion_event_id,
+        job_b.snapshot().completion_event_id
+    );
+    assert_eq!(job_a.snapshot().submitted_bytes, bytes_a as u64);
+    assert_eq!(job_b.snapshot().submitted_bytes, bytes_b as u64);
+    assert!(job_a.snapshot().source_retained && job_a.snapshot().destination_retained);
+    assert!(job_b.snapshot().source_retained && job_b.snapshot().destination_retained);
+
+    // Pending endpoints remain retained against conflicting reuse/duplicate jobs.
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source_a, 0, &destination_a, 0, 128),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(
+        runtime.submit_expert_transfer(&source_a, 0, &destination_b, 0, 128),
+        Err(GpuError::Busy(_))
+    ));
+    let stats = runtime.expert_transfer_stats().expect("stats after submit");
+    assert_eq!(stats.submitted_jobs, before_stats.submitted_jobs + 2);
+    assert_eq!(
+        stats.submitted_bytes,
+        before_stats.submitted_bytes + bytes_a as u64 + bytes_b as u64
+    );
+    assert_eq!(stats.inflight_jobs, before_stats.inflight_jobs + 2);
+    assert_eq!(stats.unresolved_jobs, before_stats.unresolved_jobs + 2);
+    assert_eq!(stats.completed_jobs, before_stats.completed_jobs);
+    assert_eq!(stats.failed_jobs, before_stats.failed_jobs);
+    let accounting = runtime
+        .transfer_accounting()
+        .expect("accounting after submit");
+    assert_eq!(
+        accounting.submitted_operations - before_accounting.submitted_operations,
+        2
+    );
+    assert_eq!(
+        accounting.submitted_bytes - before_accounting.submitted_bytes,
+        bytes_a as u64 + bytes_b as u64
+    );
+    assert_eq!(
+        accounting.inflight_operations - before_accounting.inflight_operations,
+        2
+    );
+    assert_eq!(
+        accounting.completed_operations,
+        before_accounting.completed_operations
+    );
+    assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+
+    // Complete the second job first; the first job remains unresolved until observed.
+    assert_eq!(
+        job_b
+            .wait_timeout(Duration::from_secs(10))
+            .expect("job b wait"),
+        GpuExpertTransferState::Completed
+    );
+    let stats = runtime.expert_transfer_stats().expect("stats one complete");
+    assert_eq!(stats.completed_jobs, before_stats.completed_jobs + 1);
+    assert_eq!(
+        stats.completed_bytes,
+        before_stats.completed_bytes + bytes_b as u64
+    );
+    assert_eq!(stats.unresolved_jobs, before_stats.unresolved_jobs + 1);
+    assert!(runtime
+        .expert_transfer_record(job_b.job_id())
+        .expect("record b")
+        .is_some());
+    assert!(runtime
+        .expert_transfer_record(job_a.job_id())
+        .expect("record a pending")
+        .is_none());
+    assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+
+    assert_eq!(
+        job_a
+            .wait_timeout(Duration::from_secs(10))
+            .expect("job a wait"),
+        GpuExpertTransferState::Completed
+    );
+    assert_eq!(job_a.query().unwrap(), GpuExpertTransferState::Completed);
+    assert_eq!(job_b.query().unwrap(), GpuExpertTransferState::Completed);
+    let stats = runtime
+        .expert_transfer_stats()
+        .expect("stats both complete");
+    assert_eq!(stats.completed_jobs, before_stats.completed_jobs + 2);
+    assert_eq!(
+        stats.completed_bytes,
+        before_stats.completed_bytes + bytes_a as u64 + bytes_b as u64
+    );
+    assert_eq!(stats.inflight_jobs, before_stats.inflight_jobs);
+    assert_eq!(stats.unresolved_jobs, before_stats.unresolved_jobs);
+    assert_eq!(stats.failed_jobs, before_stats.failed_jobs);
+    assert_eq!(stats.history_entries, before_stats.history_entries + 2);
+    let accounting = runtime
+        .transfer_accounting()
+        .expect("accounting after complete");
+    assert_eq!(
+        accounting.completed_operations - before_accounting.completed_operations,
+        2
+    );
+    assert_eq!(
+        accounting.completed_bytes - before_accounting.completed_bytes,
+        bytes_a as u64 + bytes_b as u64
+    );
+    assert_eq!(
+        accounting.inflight_operations,
+        before_accounting.inflight_operations
+    );
+
+    // Verify each destination through its own completion fence + D2H copy.
+    for (job, destination, expected, size) in [
+        (&job_a, &destination_a, &data_a, bytes_a),
+        (&job_b, &destination_b, &data_b, bytes_b),
+    ] {
+        let read_stream = runtime
+            .create_stream(device, GpuStreamKind::Transfer)
+            .expect("read stream");
+        job.completion_fence()
+            .expect("completed fence retained")
+            .wait_on_stream(&read_stream)
+            .expect("read stream waits on job fence");
+        let mut readback = runtime
+            .allocate_host_pinned(device, size as u64)
+            .expect("pinned readback");
+        let d2h = runtime
+            .submit_transfer(
+                &read_stream,
+                GpuTransferRequest::between(destination, 0, &readback, 0, size as u64),
+            )
+            .expect("D2H after job fence");
+        assert!(d2h.wait().expect("D2H wait").completed);
+        let mut copied = vec![0u8; size];
+        readback.read_host(0, &mut copied).expect("read D2H");
+        assert_eq!(&copied, expected);
+        readback.release().expect("release readback");
+        let mut read_stream = read_stream;
+        read_stream.release().expect("release read stream");
+    }
+
+    source_a.release().expect("release source a");
+    destination_a.release().expect("release destination a");
+    source_b.release().expect("release source b");
+    destination_b.release().expect("release destination b");
+    drop(job_a);
+    drop(job_b);
+    runtime
+        .shutdown()
+        .expect("shutdown after both jobs complete");
+}
