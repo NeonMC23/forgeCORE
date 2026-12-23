@@ -5,6 +5,37 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-N14 ExpertStreaming registration hardening (2026-12-23, local/unpublished)
+
+### Fixed
+
+- **ExpertStore/model ExpertStreaming registration ordering:** split
+  `ExpertStore` registration into preflight and infallible commit. Model-level
+  `ContextGpuExpertStreaming::register_expert_buffer` now completes all expected
+  fallible Rust checks (tensor spec/slice/registry duplicate/shutdown/released-
+  generation/bound-table metadata) before calling native
+  `llama_context_stream_register_resource`, then commits Rust state through
+  `NativeStreamingRegistry::register_prevalidated`. The post-native native
+  unregister cleanup and discarded status are removed.
+- **Defensive ExpertStore cleanup:** rollback now removes newly inserted `specs`
+  entries as well as slices and registry records, preserves pre-existing specs,
+  and reports registry-release cleanup failures explicitly without dropping
+  metadata for entries the registry still owns.
+- **Native stream FFI guard:** `llama_stream_ffi_guard` in native patch 0007 is
+  templated instead of accepting `const std::function<int32_t()> &`, preventing
+  callable-construction allocation outside its `try` boundary. Patch 0007 and
+  downstream blob/line-offset updates to 0012/0013 were regenerated; the upstream
+  pin remains `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (`b13531`), 14 patches /
+  30 changed files. Manifest SHA-256:
+  `f496f358c815475f6216991f1b5ef0d6eb0d9a6303e37de510f8cafa811af56a`.
+- **Regressions/evidence:** six `ExpertStore` unit tests, model-level RTX 3050
+  registration/preflight/native-failure/retry test, and deterministic native
+  stream-FFI allocation harness (`tools/native_stream_ffi_alloc_test.cpp` +
+  `scripts/test-native-stream-ffi-alloc-failure.sh`). Workspace CPU
+  **554 passed / 0 failed / 79 ignored** under CPU and CUDA builds; targeted RTX
+  3050 expert suites **11/11** passed (new registration test included). Manual
+  validation NOT TESTED; local/unpublished pending review.
+
 ## Unreleased — FC-N23-07 post-publication paged-KV atomicity hardening (2026-12-23, local/unpublished)
 
 ### Fixed

@@ -1,0 +1,13 @@
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.87s
+     Running unittests src/lib.rs (/var/tmp/forge-n23/target-msrv/debug/deps/forge_core-0872cac3e053e445)
+
+running 6 tests
+test gpu::expert::tests::expert_store_shutdown_rejects_registration_without_mutation ... ok
+test gpu::expert::tests::expert_store_cleanup_failure_is_explicit_and_retains_metadata ... ok
+test gpu::expert::tests::expert_store_defensive_cleanup_removes_new_spec_slice_and_registry_entry ... ok
+test gpu::expert::tests::expert_store_preflight_rejects_corrupt_bound_metadata_without_mutation ... ok
+test gpu::expert::tests::expert_store_defensive_cleanup_preserves_preexisting_spec ... ok
+test gpu::expert::tests::expert_store_registration_preserves_generation_and_release_history ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 0.05s

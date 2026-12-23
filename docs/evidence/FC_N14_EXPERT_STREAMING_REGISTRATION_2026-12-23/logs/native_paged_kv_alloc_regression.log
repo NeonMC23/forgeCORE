@@ -1,0 +1,6 @@
+paged_kv_alloc_test: model geometry layers=1 heads=2/2 embd=8 block_bytes=64
+paged_kv_alloc_test: successful multi-block register + sequence update OK
+paged_kv_alloc_test: A1 replace failure points 0..8 (success at allocation 9)
+paged_kv_alloc_test: A1 insert failure points 0..6 (success at allocation 7)
+paged_kv_alloc_test: A2 multi-block failure points 0..8 (success at allocation 9)
+paged_kv_alloc_test: PASS
