@@ -296,3 +296,22 @@ Hardware device-loss/reset, in-flight cancellation, multi-GPU, quantized/F16/
 BF16 async experts, real-model inference, overlap/prefetch/performance and
 manual validation remain unsupported/untested/NO-GO. Evidence:
 [`docs/evidence/FC_ASYNC_03_TRANSFER_PIPELINE_FAILURE_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_03_TRANSFER_PIPELINE_FAILURE_ASSURANCE_2026-12-23/README.md).
+
+## 10. Additive provider observation contract (FC-N3.5-01, 2026-12-27)
+
+Without changing `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`, this document's
+stats/snapshot/job APIs or the native provider, FC-N3.5-01 adds an additive
+observation contract
+(`GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION = 1`):
+`GpuExpertTransferLifetimeObservation` via
+`GpuRuntime::expert_transfer_lifetime_observation()` and
+`GpuExpertTransferPhaseObservation` via
+`GpuExpertTransferJob::phase_observation()`. Lifetime wait/duration totals
+include terminal jobs evicted from bounded history; `history_*_total` sums cover
+only currently retained history. Queue interval is explicitly unavailable
+(`None`); completed-job copy/completion wait views are derived from raw provider
+`duration_ns`/`wait_ns`; retained-failed recovery is explicitly `ProcessRestart`
+with cleanup unsupported. Validation is deferred/not executed in the FC-N3.5-01
+campaign; see
+[`PROVIDER_OPERATION_OBSERVATION.md`](PROVIDER_OPERATION_OBSERVATION.md) and
+[`evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/`](evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md).

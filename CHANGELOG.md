@@ -5,6 +5,46 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-N3.5-01 provider operation observation contract (2026-12-27)
+
+### Added
+
+- **Context operation observation (additive, contract version 1):**
+  `CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION = 1`,
+  `ContextTimingSource`, `DecodeTiming`, `DecodeObservation`, `DecodeFailure`
+  (`Display`/`Error`), `SynchronizeObservation`,
+  `Context::decode_observed(&Batch)` and `Context::synchronize_observed()`.
+  Measurements use explicit forgeCORE wrapper clock source; unavailable phases
+  are `None`; decode failures return the original `Error` atomically with an
+  immediate post-operation `GpuContextSafetyObservation`. Existing
+  `decode`/`synchronize` signatures and behavior are unchanged and take no
+  clock reading.
+- **Expert-transfer observation (additive, contract version 1):**
+  `GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION = 1`,
+  `GpuExpertTransferLifetimeObservation`,
+  `GpuExpertTransferPhaseObservation`,
+  `GpuRuntime::expert_transfer_lifetime_observation()` and
+  `GpuExpertTransferJob::phase_observation()`. Lifetime wait/duration totals
+  are distinct from bounded-history sums; queue phase is explicit `None`; raw
+  provider wait/duration and completed-job copy/completion-wait views are
+  exposed; retained-failure recovery is explicit (`ProcessRestart`, cleanup
+  unsupported). Existing `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1` stats and
+  snapshots are unchanged.
+- **Compatibility:** new public types are `#[non_exhaustive]`; no existing
+  public item/error prefix/layout/native patch/manifest/pin/C ABI changed; no
+  RAMforge/Studio dependency or source change. See
+  [`docs/PROVIDER_OPERATION_OBSERVATION.md`](docs/PROVIDER_OPERATION_OBSERVATION.md).
+
+### Validation
+
+- **NOT EXECUTED in this campaign (deferred):** compilation, formatting,
+  targeted/unit/workspace tests, Clippy, rustdoc and verification scripts were
+  not run. New source tests are added for observed decode/synchronize,
+  lifetime-vs-history distinction/phase splits and retained-failure
+  observation; exact deferred commands and risks are in
+  [`docs/evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md`](docs/evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md).
+  Manual validation **NOT TESTED**; consumer adoption not claimed.
+
 ## Unreleased — FC-ASYNC-01 asynchronous expert-transfer job primitive (2026-12-23, local/unpublished)
 
 ### Added

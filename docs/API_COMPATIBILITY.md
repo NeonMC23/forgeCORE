@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only, with **no public `forge-core` API or contract-version change**).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with **no native ABI/patch change**).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -443,6 +443,27 @@ lockstep.
   exclusion checks) remain within contract version 1; no public type was removed
   or renamed. See [`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md)
   and [`docs/evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md`](evidence/FC_ASYNC_02_PROVIDER_ASSURANCE_2026-12-23/README.md).
+- **Provider operation observation (FC-N3.5-01, additive contract version 1, 2026-12-27):**
+  `CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION = 1`,
+  `ContextTimingSource`, `DecodeTiming`, `DecodeObservation`, `DecodeFailure`,
+  `SynchronizeObservation`, `Context::decode_observed`,
+  `Context::synchronize_observed`; and
+  `GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION = 1`,
+  `GpuExpertTransferLifetimeObservation`,
+  `GpuExpertTransferPhaseObservation`,
+  `GpuRuntime::expert_transfer_lifetime_observation`,
+  `GpuExpertTransferJob::phase_observation`. All new public types are
+  `#[non_exhaustive]`; existing `Context::decode`/`synchronize`,
+  `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`, `GpuExpertTransferStats`,
+  snapshots, error prefixes, native patches/pin and C ABI are unchanged.
+  Timing is explicitly forgeCORE wrapper-clock measurement (not CUDA event/kernel
+  timing); unavailable phases are `None`, never inferred. `decode_observed`
+  returns the original error with an immediate post-operation safety snapshot in
+  `DecodeFailure`; transfer lifetime totals are distinct from bounded-history
+  sums and retained-failure recovery is explicit (`ProcessRestart`, cleanup
+  unsupported). See [`PROVIDER_OPERATION_OBSERVATION.md`](PROVIDER_OPERATION_OBSERVATION.md)
+  and [`evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/`](evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md).
+  Validation is deferred/not executed; adopted consumer integration is not claimed.
 - **Research/validation utilities:** `reference` (frozen scalar oracles, never
   executed on the inference path), `residency_experiment`, and
   `set_log_quiet`. Their behavior is documented but they are not runtime
@@ -474,6 +495,9 @@ lockstep.
   `llama_model_expert_contract_version`, `llama_paged_kv_contract_version`,
   `llama_streaming_contract_version`, `fgpu_runtime_contract_version`).
   Increment these only for incompatible native semantic changes.
+  The additive FC-N3.5-01 observation constants above are forgeCORE-local
+  contract versions (not matched against a native version symbol) and require
+  no native ABI or patch change.
 - **Error compatibility:** `Error` remains a string-backed type with stable
   domain prefixes (`invalid: `, `unsupported: `, `model error: `,
   `context error: `, `decode error: `, `logits error: `, `batch error: `,

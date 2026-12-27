@@ -31,6 +31,24 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
+## FC-N3.5-01 provider operation observation (2026-12-27; additive contract, validation deferred)
+
+- **Added:** additive `CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION = 1` and
+  `GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION = 1` APIs for observed
+  `Context::decode_observed` / `synchronize_observed` (wrapper timing,
+  explicit unavailable phases, atomic post-operation safety observation and
+  `DecodeFailure`) and expert-transfer lifetime/phase/retained-failure
+  observation (`GpuExpertTransferLifetimeObservation`,
+  `GpuExpertTransferPhaseObservation`).
+- **Preserved:** all existing public signatures/error prefixes, transfer
+  contract version 1 stats/snapshots, native `b13531` pin and 14-patch/30-file
+  manifest, C ABI, and RAMforge/Studio boundaries.
+- **Validation status:** NOT EXECUTED in this campaign (tests, compilation,
+  hardware/benchmark checks and scripts all deferred); manual validation **NOT
+  TESTED**. See
+  [`evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md`](evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md)
+  and [`PROVIDER_OPERATION_OBSERVATION.md`](PROVIDER_OPERATION_OBSERVATION.md).
+
 ## N2.3 post-migration provider assurance (2026-12-22; candidate on published N2.2 baseline)
 
 - **Baseline preserved:** published N2.2 public `main`
