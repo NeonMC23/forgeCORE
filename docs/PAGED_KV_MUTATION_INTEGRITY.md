@@ -202,7 +202,13 @@ Provider mutation checks:
   FC-PAGED-KV-B3 (additive native patch 0016 + staged Rust prepare/commit,
   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred;
   see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
-  **D08** (paged-KV COW destination-byte rollback) remains open.
+  **D08** (paged-KV copy/COW destination-byte rollback) is subsequently
+  implemented in source by FC-PAGED-KV-D08 (device-local pre-image staging +
+  dirty-range verified restoration + fail-closed quarantine for provider
+  `copy_block`/`cow_prepare_write`;
+  `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
+  `GpuOperationSafetyState::FailedRolledBack`, validation deferred; see
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 - Raw FFI mutations are outside the safe provider contract; coherence checks
   detect their resulting drift at the next provider observation/mutation and
   fail closed rather than repairing it automatically.

@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes, validation deferred).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -176,6 +176,29 @@ While a model-level GPU paged-KV session is active:
   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
   Validation is deferred/NOT EXECUTED; see
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
+
+### Transactional copy and COW destination bytes (FC-PAGED-KV-D08, 2026-12-28)
+
+Additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and
+`GpuOperationSafetyState::FailedRolledBack` add destination-byte transaction
+semantics to `GpuPagedKv::copy_block`/`Context::gpu_paged_kv_copy_block` and
+`cow_prepare_write`/`Context::gpu_paged_kv_cow_prepare_write`:
+
+- all resources/leases are validated and acquired before any write;
+  device-local K/V pre-images of every destination are staged and proven
+  before commit; COW metadata commits only after all payload copies;
+- failures proven quiescent restore only possibly-modified dirty ranges from
+  pre-images and return the original error with exact pre-operation bytes,
+  unchanged sequence block tables/refcounts/Rust mirror and
+  `FailedRolledBack` safety (no quarantine); unproven quiescence or restoration
+  fails closed (process latch/quarantine, retained pre-images/leases);
+- `host_staging_bytes` remains 0; runtime `d2d_bytes` includes pre-image (and
+  restoration on failure) copies, so successful direct-copy/single-copy COW
+  D2D deltas include both pre-image and payload copies;
+- existing `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` signatures/structs
+  and native 16-patch/30-file series are unchanged. Validation is
+  deferred/NOT EXECUTED; see
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md).
 
 ### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)
 

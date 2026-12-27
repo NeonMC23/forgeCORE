@@ -213,10 +213,16 @@ expected_destination_generation)` and
   **Update (2026-12-28, FC-PAGED-KV-B3):** model-level expert group
   bind/replace/unbind now use additive native patch 0016 single-call
   transactions and staged Rust prepare/commit
-  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred);
-  COW destination-byte rollback (D08) remains open.
-  See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
-  [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
+  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred).
+  **Update (2026-12-28, FC-PAGED-KV-D08):** provider `copy_block` and
+  `cow_prepare_write` (standalone/model) now stage device-local destination
+  pre-images before writes and restore dirty ranges on proven-quiescent
+  failures or fail closed when quiescence/restoration is unproven
+  (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
+  `GpuOperationSafetyState::FailedRolledBack`, validation deferred). See
+  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
+  [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md).
 - Shared blocks cannot be mutated directly: `store_layer`/`store_layer_async`
   reject immutable blocks and blocks with `sequence_refs > 1` with
   `Unsupported`; releasing a mapped block returns `Busy`.

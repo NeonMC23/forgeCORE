@@ -284,8 +284,14 @@ These were identified and are documented rather than silently weakened:
    raw-FFI expert alignment enforcement at 128; context CUDA event
    ownership/device validation; completion-time counter promotion and CPU IQP
    dense counter/overflow; raw-FFI generation `0` wildcard; view/registration
-   accounting split; host I/O drop-requested checks; COW destination-byte
-   transaction rollback; same-generation replacement/OOM atomicity; read-only
+   accounting split; host I/O drop-requested checks; **FC-PAGED-KV-D08
+   (2026-12-28): COW/copy destination-byte transaction implemented in source
+   pending validation (pre-image staging, dirty-range verified restoration,
+   fail-closed quarantine on unproven quiescence/restoration,
+   `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` /
+   `FailedRolledBack`; see
+   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md))**;
+   same-generation replacement/OOM atomicity; read-only
    paged block access validation and committed-range store semantics; legacy
    `g_buffers` tombstone retention. These are not safety regressions in the
    corrected public safe path but remain maintainability/contract-hardening

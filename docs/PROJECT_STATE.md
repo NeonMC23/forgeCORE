@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-28 (FC-PAGED-KV-B3 native expert group atomicity on public baseline `bf02e85485c469c9ab45969cb370491e5dab5cb9`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series with additive patch 0016, manifest `68576294...`; earlier FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-B3 validation deferred)<br>
+**As of:** 2026-12-28 (FC-PAGED-KV-D08 transactional paged-KV copy/COW destination bytes on public baseline `5dc46bfb8b175473baa30bfc55b1bc06509863af`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; earlier FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-D08 validation deferred)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,32 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-PAGED-KV-D08 Transactional paged-KV copy and COW destination bytes (2026-12-28; provider capability, validation deferred)
+
+- **Added:** additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and
+  additive non-exhaustive `GpuOperationSafetyState::FailedRolledBack`.
+  Existing public signatures, `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`,
+  B1/B2/B3 contracts, C ABI/layouts and native 16-patch / 30-file series
+  (manifest `68576294...`) are unchanged.
+- **Byte transaction:** `GpuPagedKv::copy_block`/`Context::gpu_paged_kv_copy_block`
+  and `cow_prepare_write`/`Context::gpu_paged_kv_cow_prepare_write` validate
+  and lease all affected resources, stage device-local pre-images of every
+  destination K/V range before any destination write, prove staging
+  completion, track dirty ranges through commit, commit COW metadata only
+  after all payload copies, and restore only dirty ranges from pre-images on
+  proven-quiescent failures. Proven restoration returns the original error
+  with exact pre-operation destination bytes, unchanged mappings/refcounts/
+  mirror, `FailedRolledBack` safety and zero retained leases/transfers;
+  unproven quiescence or restoration fails closed with process quarantine/latch
+  and retained pre-images/leases. `host_staging_bytes` remains zero; temporary
+  device-local pre-image memory and D2D traffic are added
+  (`2 * payload` D2D delta on successful direct copy/single-copy COW).
+- **Validation status:** NOT EXECUTED in this campaign; new unit/contract/
+  ignored RTX byte-restoration tests are unrun; manual validation **NOT
+  TESTED**. See [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)
+  and [`evidence/FC_PAGED_KV_D08_2026-12-28/README.md`](evidence/FC_PAGED_KV_D08_2026-12-28/README.md).
+  D08 resolved in source pending validation; RAMforge adoption not claimed.
 
 ## FC-PAGED-KV-B3 Native expert group atomicity (2026-12-28; native/provider capability, validation deferred)
 
@@ -58,7 +84,8 @@ recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
   campaign; new unit/contract/ignored RTX tests are unrun; manual validation
   **NOT TESTED**. See [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)
   and [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
-  D08 remains open.
+  D08 was open at that publication; subsequently implemented in source by
+  FC-PAGED-KV-D08 pending validation.
 
 ## FC-PAGED-KV-B2 Context memory mutation integrity (2026-12-28; provider capability, validation deferred)
 
@@ -110,8 +137,9 @@ recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
   `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`, error prefixes, struct
   layouts and upstream pin `b13531`. B2 generic `Memory` mutation guard/mirror
   sync, B3 native group atomicity and COW byte rollback (D08) were open at that
-  publication (B2/B3 subsequently implemented in source pending validation; D08
-  remains open); no RAMforge/Studio edits or pin adoption claim.
+  publication (subsequently implemented in source by FC-PAGED-KV-B2,
+  FC-PAGED-KV-B3 and FC-PAGED-KV-D08 respectively pending validation); no
+  RAMforge/Studio edits or pin adoption claim.
 - **Series/validation:** native series **15 patches / 30 changed files**,
   manifest SHA-256
   `5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`;

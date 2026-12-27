@@ -156,8 +156,13 @@ required or permitted for populated forks on this provider revision.
   FC-PAGED-KV-B3 (additive native patch 0016, staged Rust prepare/commit,
   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred;
   see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
-- **COW byte rollback (D08) remains open:** failed multi-block COW copies still
-  leave already-copied spare destination blocks modified.
+- **COW byte rollback (D08) follow-up:** at this publication failed multi-block
+  COW copies still left already-copied spare destination blocks modified; it is
+  subsequently implemented in source by FC-PAGED-KV-D08 (device-local
+  pre-image staging + verified dirty-range restoration + fail-closed
+  quarantine; `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
+  `GpuOperationSafetyState::FailedRolledBack`, validation deferred; see
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 - The fork shares mutable blocks; writes to shared blocks still require COW
   via the existing `gpu_paged_kv_cow_prepare_write` workflow.
 - No populated-fork support is added to the CPU R11.7 host paged-KV metadata

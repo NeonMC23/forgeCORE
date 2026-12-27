@@ -25,7 +25,10 @@ New additive contract `forge_core::gpu::safety` (re-exported at crate root):
 - `GpuScopeHealth` (`Healthy`, `Quarantined`, `Shutdown`)
 - `GpuRecoveryRequirement` (`None`, `ProcessRestart`)
 - `GpuFailureCounters`
-- `GpuOperationSafetyState` / `GpuOperationObservation`
+- `GpuOperationSafetyState` / `GpuOperationObservation` (additive
+  `FailedRolledBack` state added subsequently by FC-PAGED-KV-D08 for paged-KV
+  byte-transaction failures whose dirty ranges were proven restored; existing
+  `InFlight`/`Completed`/`FailedRetained` semantics unchanged)
 - `GpuResourceSafetyObservation`, `GpuDeviceSafetyObservation`,
   `GpuRuntimeSafetyObservation`, `GpuGgmlSessionSafetyObservation`,
   `GpuStreamingSafetyObservation`, `GpuContextSafetyObservation`,

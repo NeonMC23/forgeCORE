@@ -5,6 +5,41 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-KV-D08 Transactional copy and COW destination bytes (2026-12-28)
+
+### Added
+
+- **Transactional byte contract (additive version 1, no native patch/ABI
+  change):** `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and
+  additive non-exhaustive `GpuOperationSafetyState::FailedRolledBack`. Existing
+  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`, public signatures and C
+  layouts are unchanged; native series remains 16 patches / 30 changed files.
+- **Pre-image staging and verified restoration:** provider
+  `GpuPagedKv::copy_block`/`Context::gpu_paged_kv_copy_block` and
+  `cow_prepare_write`/`Context::gpu_paged_kv_cow_prepare_write` validate and
+  lease all affected resources, stage device-local pre-images of every
+  destination K/V range before any destination write, prove staging
+  completion, track per-range dirty state during commit, commit COW metadata
+  only after all payload copies, and restore only dirty ranges from pre-images
+  on proven-quiescent failures. Restored failures return the original error
+  with exact pre-operation destination bytes, unchanged sequence
+  metadata/refcounts/mirror and `FailedRolledBack` safety (no quarantine);
+  unproven quiescence/restoration enters explicit fail-closed quarantine with
+  retained pre-images/leases. `host_staging_bytes` stays zero; runtime
+  `d2d_bytes` includes pre-image/restoration copies.
+
+### Validation
+
+- **NOT EXECUTED in this campaign (deferred):** compilation, native replay/
+  build, ABI probes, tests, benchmarks, hardware checks, GPU workloads and
+  verification scripts were not run; new unit/contract and ignored RTX
+  byte-restoration tests are unrun. Exact deferred commands, failure-injection
+  requirements and unresolved risks are in
+  [`docs/evidence/FC_PAGED_KV_D08_2026-12-28/README.md`](docs/evidence/FC_PAGED_KV_D08_2026-12-28/README.md)
+  and contract details in
+  [`docs/PAGED_KV_COW_BYTE_TRANSACTIONS.md`](docs/PAGED_KV_COW_BYTE_TRANSACTIONS.md).
+  Manual validation **NOT TESTED**.
+
 ## Unreleased — FC-PAGED-KV-B3 Native expert group atomicity (2026-12-28)
 
 ### Added
@@ -41,7 +76,8 @@ and release policy.
   assertion and ignored RTX group-atomicity test are unrun. Exact deferred
   commands and unresolved risks are in
   [`docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
-  Manual validation **NOT TESTED**; D08 remains open.
+  Manual validation **NOT TESTED**; D08 was open at that publication
+  (subsequently implemented in source by FC-PAGED-KV-D08, validation deferred).
 
 ## Unreleased — FC-PAGED-KV-B2 Context memory mutation integrity (2026-12-28)
 
@@ -80,8 +116,8 @@ and release policy.
   are in
   [`docs/evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](docs/evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
   Manual validation **NOT TESTED**; at that publication B3/D08 remained open
-  (B3 subsequently implemented in source by FC-PAGED-KV-B3, validation
-  deferred; D08 remains open).
+  (subsequently implemented in source by FC-PAGED-KV-B3 and FC-PAGED-KV-D08
+  respectively, validation deferred).
 
 ## Unreleased — FC-PAGED-FORK-01 populated GPU paged-KV sequence fork (2026-12-27)
 

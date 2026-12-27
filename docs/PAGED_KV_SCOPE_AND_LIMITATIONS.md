@@ -26,9 +26,10 @@
 > reject while GPU paged-KV owns the native tables, and provider observations/
 > mutations validate native/mirror coherence with explicit mirror committed-token
 > synchronization (`gpu_paged_kv_mirror_integrity`, `gpu_paged_kv_sync_mirror`).
-> Validation is deferred/NOT EXECUTED; B3 was open at that publication
-> (subsequently implemented in source by FC-PAGED-KV-B3, validation deferred),
-> while D08 and raw-FFI limits remain open.
+> Validation is deferred/NOT EXECUTED; B3 and D08 were open at that
+> publication (subsequently implemented in source by FC-PAGED-KV-B3 and
+> FC-PAGED-KV-D08 respectively, validation deferred), while raw-FFI limits
+> remain open.
 > See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
 > [`evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
 
@@ -42,10 +43,30 @@
 > stages a side-effect-free `ExpertStore` plan, invokes the single native
 > transaction, commits only after success and quarantines fail-closed on an
 > unprovable commit or outcome mismatch. Validation is deferred/NOT EXECUTED;
-> D08 (COW destination-byte rollback), raw-FFI limits and the historical
-> initial-pipeline exclusion remain recorded below. See
+> D08 (COW destination-byte rollback) was open at that publication
+> (subsequently implemented in source by FC-PAGED-KV-D08, validation deferred);
+> raw-FFI limits and the historical initial-pipeline exclusion remain recorded
+> below. See
 > [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
 > [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+
+> **Update (2026-12-28, FC-PAGED-KV-D08):** D08 destination-byte rollback for
+> provider `copy_block` and `cow_prepare_write` (standalone + model-level) is
+> now implemented in source as additive
+> `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and
+> `GpuOperationSafetyState::FailedRolledBack` (no native patch/ABI change;
+> series remains 16/30). The provider stages device-local pre-images of every
+> destination K/V range before any destination write, tracks dirty ranges,
+> commits COW metadata only after all payload copies, restores dirty ranges on
+> proven-quiescent failures (returning the original error with exact bytes,
+> unchanged sequence tables/refcounts/mirror and no quarantine), and fails
+> closed with retained resources when quiescence/restoration cannot be proven.
+> `host_staging_bytes` remains zero; runtime `d2d_bytes` includes internal
+> pre-image/restoration copies. Validation is deferred/NOT EXECUTED; see
+> [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md) and
+> [`evidence/FC_PAGED_KV_D08_2026-12-28/README.md`](evidence/FC_PAGED_KV_D08_2026-12-28/README.md).
+> The historical initial-pipeline exclusion and raw-FFI limits remain recorded
+> below.
 
 The mandate requires three explicit decisions for the first asynchronous expert-transfer pipeline, each using one of: **Required before first pipeline**, **Explicitly excluded from first pipeline**, **Requires a separate prerequisite milestone**. For each item below we give current implementation state, evidence, failure/consistency implications, pipeline dependency analysis, initial-scope decision, follow-up and owner.
 
@@ -151,7 +172,9 @@ The first async **expert transfer** pipeline does not need generic `Context::mem
 > [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
 > The text below preserves the 2026-12-19 blocker description; its
 > implementation/evidence statements are historical. The initial-pipeline
-> exclusion decision is unchanged, and D08/raw-FFI limits remain open.
+> exclusion decision is unchanged. D08 was still open at that B3 publication
+> and is subsequently implemented in source by FC-PAGED-KV-D08 pending
+> validation; raw-FFI limits remain open.
 
 ### Current implementation state
 
@@ -194,7 +217,8 @@ Initial pipeline scope is **single process, single device/context owner thread, 
 |---|---|---|---|---|
 | **B1** Populated model-level GPU paged-KV fork | **Explicitly excluded from first pipeline** | Blocked/unsupported (`FC-STAB-D01`; RAMforge workaround outside guarantee `XR-02`); exclusion does not resolve it | forgeCORE native/Rust; RAMforge consumer | Separate prerequisite milestone for native populated cell-copy/fork contract + tests; remove workaround reliance; document/guard |
 | **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** (historical decision) | **Implemented in source pending validation** (`FC-PAGED-KV-B2`, 2026-12-28): generic mutations/legacy bridge/state I/O fail closed; provider coherence checks + mirror sync added; validation deferred | forgeCORE provider; RAMforge consumer | Validate on hardware, adopt provider revision, keep using provider-owned `gpu_paged_kv_*` lifecycle/forks/COW |
-| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** (historical initial-pipeline decision; provider capability unchanged) | **Implemented in source pending validation** (`FC-PAGED-KV-B3`, 2026-12-28): additive native patch 0016 single-call expert group bind/replace/unbind transaction + staged Rust prepare/commit/outcome verification (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation deferred | forgeCORE native/provider; RAMforge scheduler | Validate/publish provider revision; keep owner-thread serialization policy in scheduler; coordinate adoption before any concurrency widening; D08 remains open |
+| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** (historical initial-pipeline decision; provider capability unchanged) | **Implemented in source pending validation** (`FC-PAGED-KV-B3`, 2026-12-28): additive native patch 0016 single-call expert group bind/replace/unbind transaction + staged Rust prepare/commit/outcome verification (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation deferred | forgeCORE native/provider; RAMforge scheduler | Validate/publish provider revision; keep owner-thread serialization policy in scheduler; coordinate adoption before any concurrency widening |
+| **D08** Paged-KV copy/COW destination-byte rollback | **Explicitly excluded from first pipeline** (historical initial-pipeline decision) | **Implemented in source pending validation** (`FC-PAGED-KV-D08`, 2026-12-28): device-local pre-image staging + dirty-range verified restoration + fail-closed quarantine for `copy_block`/`cow_prepare_write` (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`, `FailedRolledBack`); validation deferred | forgeCORE provider; RAMforge consumer | Validate on hardware (including failure injection), account for temporary pre-image device memory/D2D traffic, adopt provider revision deliberately |
 
 These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.
 
@@ -214,9 +238,10 @@ RAMforge `Memory::copy_seq` workaround are required. The separate B2 provider
 fail-closed guard milestone remains required before combining GPU paged-KV
 with async jobs; any future inclusion requires a separate provider contract/
 validation milestone. Initial contract scope is H2D expert transfer only, not
-paged-KV D2D/COW/fork. **Provider follow-ups (2026-12-27/28):** B1, B2 and B3
-are now implemented in source by FC-PAGED-FORK-01, FC-PAGED-KV-B2 and
-FC-PAGED-KV-B3 respectively, all pending validation; convergence note remains
-historical and initial-pipeline scope decisions are unchanged. **D08 COW
-destination-byte rollback remains open.**
+paged-KV D2D/COW/fork. **Provider follow-ups (2026-12-27/28):** B1, B2, B3
+and D08 are now implemented in source by FC-PAGED-FORK-01, FC-PAGED-KV-B2,
+FC-PAGED-KV-B3 and FC-PAGED-KV-D08 respectively, all pending validation;
+convergence note remains historical and initial-pipeline scope decisions are
+unchanged. D08 byte rollback applies only to provider copy/COW APIs and does
+not change raw-FFI limits.
 

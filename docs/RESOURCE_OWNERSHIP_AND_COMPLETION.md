@@ -16,11 +16,18 @@ source by FC-PAGED-KV-B2
 (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred);
 **update (2026-12-28, FC-PAGED-KV-B3):** native expert group atomicity is now
 implemented in source by additive patch 0016 / staged Rust prepare-commit
-(`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred),
-while COW destination-byte rollback remains open. See
+(`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred);
+**update (2026-12-28, FC-PAGED-KV-D08):** copy/COW destination-byte
+transaction with pre-image staging, verified dirty-range restoration and
+fail-closed quarantine is implemented in source
+(`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
+`GpuOperationSafetyState::FailedRolledBack`, validation deferred). Pre-images
+are provider runtime-owned device-local buffers held until completion/restore;
+fail-closed retains leases/pre-images. See
 [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md),
-[`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
-[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
+[`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
+[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
+[`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md).
 
 Baseline: forgeCORE public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f9`; native series 14 patches/29 files at `635cc40`, 13/29 at RAMforge pin `55166f9`). Cross-references: [`FORGECORE_ASYNC_ARCHITECTURE.md`](FORGECORE_ASYNC_ARCHITECTURE.md), [`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md), [`PAGED_KV_SCOPE_AND_LIMITATIONS.md`](PAGED_KV_SCOPE_AND_LIMITATIONS.md).
 

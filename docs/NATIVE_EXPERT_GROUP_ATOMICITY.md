@@ -265,7 +265,10 @@ sides untouched and snapshots restore via the same atomic group call.
   (patch 0015 fork transaction, native register/set-sequence transactions) and
   B2 coherence guards; no separate paged-KV multi-resource metadata group
   requiring a new transaction was identified. D08 (destination-byte rollback
-  on later COW/copy failure) is not changed by this contract.
+  on later COW/copy failure) is not changed by this contract; it is
+  subsequently implemented in source by FC-PAGED-KV-D08
+  (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`; see
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 - **Allocation/native-error behavior:** native `std::bad_alloc`/`length_error`
   during staging returns `LLAMA_STREAM_ALLOCATION_FAILED` before commit with no
   native state change; status errors map through existing `GpuError`/prefix
@@ -285,7 +288,9 @@ sides untouched and snapshots restore via the same atomic group call.
   model mutex, but raw callers bypass Rust registry accounting/coherence as
   documented in B2.
 - **D08** (paged-KV COW destination-byte rollback on a later copy failure)
-  remains open and out of scope.
+  was out of scope for B3 and is subsequently implemented in source by
+  FC-PAGED-KV-D08 pending validation (see
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 - Validation is **NOT EXECUTED**; see the evidence report for exact deferred
   commands and risks. Manual validation is **NOT TESTED**; RAMforge adoption
   is not claimed.

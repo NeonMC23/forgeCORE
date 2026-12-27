@@ -1,6 +1,6 @@
 # Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validation deferred). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` transactional destination-byte pre-image/restore semantics and `GpuOperationSafetyState::FailedRolledBack` with no native change; validation deferred). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -780,8 +780,12 @@ native/mirror coherence validated in source by FC-PAGED-KV-B2 (validation
 deferred); native expert group atomicity (B3) is implemented in source by
 FC-PAGED-KV-B3 (patch 0016, `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION =
 1`, validation deferred; see
-[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)); COW
-destination-byte rollback (D08) remains open.
+[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md));
+copy/COW destination-byte rollback (D08) is implemented in source by
+FC-PAGED-KV-D08 (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
+pre-image staging + verified dirty-range restoration + `FailedRolledBack`,
+validation deferred; see
+[`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 
 **10. RAMforge M3 integration and validation criteria.** Use only public
 `forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`
