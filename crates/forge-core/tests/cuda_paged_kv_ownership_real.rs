@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use forge_core::model::set_log_quiet;
 use forge_core::{
-    Context, ContextOptions, DType, FlashAttnType, GpuBackend, GpuBuffer, GpuDeviceId, GpuError,
-    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuPagedKv,
-    GpuPagedKvBlockDescriptor, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout,
-    GpuRuntime, GpuStream, GpuStreamKind, GpuTransferDirection, GpuTransferRequest, Model,
-    ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode, Tensor,
-    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    BatchBuilder, Context, ContextOptions, DType, FlashAttnType, GpuBackend, GpuBuffer,
+    GpuDeviceId, GpuError, GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess,
+    GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvCopyState, GpuPagedKvCowDestination,
+    GpuPagedKvLayout, GpuRuntime, GpuStream, GpuStreamKind, GpuTransferDirection,
+    GpuTransferRequest, Model, ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode,
+    Tensor, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -615,6 +616,240 @@ fn native_cuda_paged_kv_fork_cow_transaction_and_ownership() {
         v.release().unwrap();
     }
     let mut stream = stream;
+    stream.release().unwrap();
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_paged_kv_populated_fork() {
+    assert_eq!(CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, 1);
+    set_log_quiet(true);
+    let (runtime, device) = mapped_cuda();
+    let gpu_info = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|info| {
+            matches!(
+                info.device_type,
+                forge_core::DeviceType::Gpu | forge_core::DeviceType::Igpu
+            )
+        })
+        .expect("gpu info");
+    let mut model_opts = ModelOptions::default().without_cpu_weight_repacking();
+    model_opts.load_mode = ModelLoadMode::MmapNoPrefetch;
+    model_opts.gpu_layers = forge_core::GpuLayers::All;
+    model_opts.split_mode = SplitMode::None;
+    model_opts.devices = Some(vec![gpu_info]);
+    let path = support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA);
+    let model = Model::load_with_options(&path, &model_opts).expect("load model");
+    let vocab = model.vocab_size().unwrap();
+    let mut opts = ContextOptions::default();
+    opts.n_ctx = 64;
+    opts.n_batch = 16;
+    opts.n_ubatch = 16;
+    opts.n_seq_max = 4;
+    opts.n_threads = 1;
+    opts.n_threads_batch = 1;
+    opts.flash_attn = FlashAttnType::Disabled;
+    opts.type_k = DType::F16;
+    opts.type_v = DType::F16;
+    opts.paged_kv = true;
+    let mut baseline_opts = opts.clone();
+    baseline_opts.paged_kv = false;
+    baseline_opts.n_seq_max = 1;
+    let mut baseline = Context::open(&model, &baseline_opts).expect("baseline context");
+    let prompt = [1u32, 2, 3];
+    let mut prompt_batch = BatchBuilder::new(vocab);
+    for (index, &token) in prompt.iter().enumerate() {
+        prompt_batch
+            .push(token, index as u32, index + 1 == prompt.len())
+            .expect("push prompt token");
+    }
+    baseline
+        .decode(&prompt_batch.build().expect("prompt batch"))
+        .expect("baseline prompt");
+    let expected_prompt = baseline
+        .logits(2)
+        .expect("baseline prompt logits")
+        .values()
+        .to_vec();
+    let mut next_batch = BatchBuilder::new(vocab);
+    next_batch.push(4, 3, true).expect("push next token");
+    baseline
+        .decode(&next_batch.build().expect("next batch"))
+        .expect("baseline next");
+    let expected_next = baseline
+        .logits(0)
+        .expect("baseline next logits")
+        .values()
+        .to_vec();
+
+    let layout = GpuPagedKvLayout {
+        n_layer: model.n_layer().unwrap(),
+        n_head: model.n_head().unwrap(),
+        n_head_kv: model.n_head_kv().unwrap(),
+        head_dim_k: model.n_embd().unwrap() / model.n_head().unwrap(),
+        head_dim_v: model.n_embd().unwrap() / model.n_head().unwrap(),
+        block_tokens: 2,
+        dtype_k: DType::F16,
+        dtype_v: DType::F16,
+    };
+    let derived = layout.validate().unwrap();
+    let mut context = Context::open(&model, &opts).expect("open context");
+    context.gpu_paged_kv_open(&runtime, device, layout).unwrap();
+    let mut owners = Vec::new();
+    for (block_id, resource_id) in [(10u64, 2101u64), (20, 2102), (30, 2103)] {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        context
+            .gpu_paged_kv_register_block(
+                view_k,
+                view_v,
+                GpuPagedKvBlockDescriptor::new(resource_id, 1, block_id, 1, false),
+            )
+            .unwrap();
+        owners.push((owner_k, owner_v));
+    }
+    let mut stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .unwrap();
+    context
+        .gpu_paged_kv_bind_sequence(0, 1, 0, &[10, 20], 0)
+        .expect("bind empty sequence 0");
+    // Populate sequence 0 through the normal model-level paged decode path so
+    // native cells/positions and block refs reflect a real prefill.
+    let mut paged_prompt = BatchBuilder::new(vocab);
+    for (index, &token) in prompt.iter().enumerate() {
+        paged_prompt
+            .push_on_sequences(token, index as u32, &[0], index + 1 == prompt.len())
+            .expect("push paged prompt token");
+    }
+    context
+        .decode(&paged_prompt.build().expect("paged prompt batch"))
+        .expect("paged prompt decode");
+    let paged_prompt_logits = context
+        .logits(2)
+        .expect("paged prompt logits")
+        .values()
+        .to_vec();
+    context.synchronize();
+    assert!(
+        paged_prompt_logits
+            .iter()
+            .zip(expected_prompt.iter())
+            .map(|(left, right)| (left - right).abs())
+            .fold(0.0f32, f32::max)
+            <= 2e-3
+    );
+    let source_before = context.gpu_paged_kv_sequence(0).expect("source sequence");
+    assert_eq!(source_before.generation, 1);
+    assert_eq!(source_before.committed_tokens, 3);
+    assert_eq!(source_before.block_ids, vec![10, 20]);
+
+    // Provider-owned populated fork: shares the exact source table with a new
+    // destination generation and copies source cell membership/positions.
+    let fork = context
+        .gpu_paged_kv_fork_sequence(0, 1, 7, 0)
+        .expect("populated native fork");
+    assert_eq!(fork.sequence, 1);
+    assert_eq!(fork.generation, 7);
+    assert_eq!(fork.committed_tokens, 3);
+    assert_eq!(fork.capacity_tokens, 4);
+    assert_eq!(fork.block_ids, vec![10, 20]);
+    let shared = context.gpu_paged_kv_shared_blocks().unwrap();
+    assert_eq!(shared.len(), 2);
+    assert!(shared
+        .iter()
+        .all(|block| block.shared() && block.sequence_refs == 2));
+    let source_after = context.gpu_paged_kv_sequence(0).expect("source after fork");
+    assert_eq!(source_after.block_ids, vec![10, 20]);
+    assert_eq!(source_after.generation, 1);
+    assert_eq!(source_after.committed_tokens, 3);
+
+    // Validation failure leaves both native table and mirror unchanged.
+    let stale = context
+        .gpu_paged_kv_fork_sequence(0, 1, 8, 0)
+        .expect_err("stale destination generation");
+    assert!(matches!(stale, GpuError::StaleGeneration(_)), "{stale:?}");
+    let destination = context.gpu_paged_kv_sequence(1).expect("destination");
+    assert_eq!(destination.generation, 7);
+    assert_eq!(destination.block_ids, vec![10, 20]);
+    assert_eq!(destination.committed_tokens, 3);
+
+    // A shared mutable block still requires COW before writes; unshare block
+    // 20 to spare block 30, then continue the populated fork at position 3 and
+    // prove the model-level continuation matches the baseline.
+    let cow = context
+        .gpu_paged_kv_cow_prepare_write(
+            1,
+            &[3],
+            &[GpuPagedKvCowDestination::new(20, 2103, 1)],
+            7,
+            &stream,
+        )
+        .expect("cow populated fork");
+    assert!(cow.changed);
+    assert_eq!(cow.sequence.generation, 8);
+    assert_eq!(cow.sequence.block_ids, vec![10, 30]);
+    assert_eq!(cow.sequence.committed_tokens, 3);
+    let mut continuation = BatchBuilder::new(vocab);
+    continuation
+        .push_on_sequences(4, 3, &[1], true)
+        .expect("push continuation token");
+    context
+        .decode(&continuation.build().expect("continuation batch"))
+        .expect("continue populated fork");
+    let got_next = context
+        .logits(0)
+        .expect("fork next logits")
+        .values()
+        .to_vec();
+    context.synchronize();
+    let next_diff = got_next
+        .iter()
+        .zip(expected_next.iter())
+        .map(|(left, right)| (left - right).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        next_diff <= 2e-3,
+        "populated fork continuation diff {next_diff}"
+    );
+    let source_final = context.gpu_paged_kv_sequence(0).expect("source final");
+    assert_eq!(source_final.block_ids, vec![10, 20]);
+    assert_eq!(source_final.generation, 1);
+    context.gpu_paged_kv_unbind_sequence(0, 1).unwrap();
+    context.gpu_paged_kv_unbind_sequence(1, 8).unwrap();
+    for resource_id in [2101u64, 2102, 2103] {
+        let (_, completion) = context
+            .gpu_paged_kv_release_block_with_completion(resource_id, 1)
+            .unwrap();
+        assert!(
+            completion
+                .wait_timeout(Duration::from_secs(2))
+                .unwrap()
+                .destroyed
+        );
+    }
+    drop(context);
+    for (mut k, mut v) in owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().unwrap();
+        v.release().unwrap();
+    }
     stream.release().unwrap();
     let stats = runtime.stats().unwrap();
     assert_eq!(stats.current_owned_bytes, 0);
