@@ -247,14 +247,16 @@ suites pass (**5/5** applicable `cuda_paged_kv_real`, **3/3**
 
 These were identified and are documented rather than silently weakened:
 
-1. **Model-level populated GPU paged-KV fork (FC-STAB-D01):**
-   `Context::gpu_paged_kv_fork_sequence` currently maps a source sequence's
-   block table/cells using `paged_kv_set_sequence`; native requires destination
-   committed cells to equal committed tokens. Empty-sequence fork is tested;
-   populated fork needs native paged cell/metadata copy or explicit
-   `Unsupported` error semantics. A focused native/Rust contract change is
-   recommended before claiming populated model fork; do not use this API for
-   populated sequences in the meantime.
+1. **Model-level populated GPU paged-KV fork (FC-STAB-D01):** *(Update
+   2026-12-27, FC-PAGED-FORK-01: resolved in source by additive native patch
+   0015 `llama_context_paged_kv_fork_sequence` and Rust mirror/source-fact
+   synchronization; validation deferred/NOT EXECUTED; see
+   [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).)*
+   `Context::gpu_paged_kv_fork_sequence` at the historical baseline maps a
+   source sequence's block table/cells using `paged_kv_set_sequence`; native
+   requires destination committed cells to equal committed tokens. Empty
+   sequence fork was tested; populated fork needed native paged cell/metadata
+   copy. Do not use the legacy generic `Memory` workaround; B2 remains open.
 2. **Generic `Memory` operations during active model-level GPU paged KV
    (FC-STAB-D02):** `clear`/`copy_seq`/`keep_seq`/`remove_range`/`shift`
    mutate native metadata without updating `PagedKvStore` mirror/refcounts.

@@ -1,10 +1,13 @@
 # R14 extensions — Per-resource deferred-release completion and native Paged-KV copy/fork/COW
 
-Status: **COMPLETE for the RAMforge M3 dependency scope** (2026-12-18). This
-delivery is the ownership/lifetime extension requested after R13, not the
-overlapped-scheduler milestone from the earlier roadmap. Both scopes are
-independent and additive; R11.4–R13 APIs, C ABI layouts, contract versions and
-evidence are preserved. No RAMforge file was modified.
+Status: **COMPLETE for the RAMforge M3 dependency scope** (2026-12-18;
+populated model-level fork capability added by FC-PAGED-FORK-01 on 2026-12-27
+with validation deferred). This delivery is the ownership/lifetime extension
+requested after R13, not the overlapped-scheduler milestone from the earlier
+roadmap. Both scopes are independent and additive; R11.4–R13 APIs, C ABI
+layouts, contract versions and evidence are preserved. No RAMforge file was
+modified; see [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) for
+the later additive populated-fork contract and patch 0015.
 
 ## 1. Baseline and audit findings
 
@@ -188,11 +191,20 @@ expected_destination_generation)` and
   `bind_sequence`: destination generation and committed token count are copied
   from source, block ids are shared (retentions acquired), each sequence has
   independent metadata/generation and independent retention vector.
-- For model-level paged KV the native llama sequence table is updated with
-  `llama_context_paged_kv_set_sequence` only after full store validation; a
-  native error leaves the Rust and native destination unchanged. All
-  retentions are acquired before the commit, and validation failures roll back
-  nothing because no mutation occurred.
+- For model-level paged KV the native llama sequence table is updated only
+  after full store validation; a native error leaves the Rust and native
+  destination unchanged. All retentions are acquired before the commit, and
+  validation failures roll back nothing because no mutation occurred.
+- **Update (2026-12-27, FC-PAGED-FORK-01):** populated model-level fork is now
+  implemented by native patch 0015's atomic
+  `llama_context_paged_kv_fork_sequence`, which shares the source block table
+  and copies cell/position membership (replacing the historical
+  `paged_kv_set_sequence`-only path that supported only empty sources). The
+  existing method signature is preserved and
+  `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` is additive. See
+  [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
+  [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md);
+  validation is deferred/NOT EXECUTED.
 - Shared blocks cannot be mutated directly: `store_layer`/`store_layer_async`
   reject immutable blocks and blocks with `sequence_refs > 1` with
   `Unsupported`; releasing a mapped block returns `Busy`.

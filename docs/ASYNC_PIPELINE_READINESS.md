@@ -5,6 +5,16 @@
 **Consumer observation:** RAMforge `main` `1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e`, pin `55166f9`.  
 **Scope boundary:** This campaign did **not** implement an asynchronous transfer pipeline, scheduler, prefetch/overlap layer or speculative API.
 
+> **Update (2026-12-27, FC-PAGED-FORK-01):** one listed prerequisite is now
+> implemented in source pending validation: model-level populated GPU paged-KV
+> fork via additive native patch 0015/`llama_context_paged_kv_fork_sequence`
+> and `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`
+> ([`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)). The native
+> replay/build/ABI/hardware validation is deferred/NOT EXECUTED; generic
+> `Context::memory()` mutation (B2), group atomicity (B3), COW byte rollback
+> and the remaining prerequisites below remain open. The readiness verdict
+> itself is unchanged.
+
 ## Verdict
 
 **Go with prerequisites** — forgeCORE is now a reliable baseline for **designing**

@@ -1,6 +1,6 @@
 # Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`, validation deferred). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -48,10 +48,15 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   and `*_with_completion` methods on dense/expert/paged-KV standalone and
   model-level Context APIs), native CUDA D2D paged-KV block copy
   (`GpuPagedKvCopyOperation`), atomic sequence fork
-  (`fork_sequence`/`gpu_paged_kv_fork_sequence`), transactional COW write
-  preparation (`cow_prepare_write`/`gpu_paged_kv_cow_prepare_write`), and
-  shared-block observations (`shared_blocks`, `GpuPagedKvBlockObservation::
-  {shared, mutable_private}`).
+  (`fork_sequence`/`gpu_paged_kv_fork_sequence`; **FC-PAGED-FORK-01 update:**
+  model-level populated sources are now supported by the native transaction
+  `llama_context_paged_kv_fork_sequence` / additive
+  `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`, replacing the legacy
+  placeholder + `Memory::copy_seq` workaround; validation deferred, see
+  [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)), transactional
+  COW write preparation (`cow_prepare_write`/`gpu_paged_kv_cow_prepare_write`),
+  and shared-block observations (`shared_blocks`,
+  `GpuPagedKvBlockObservation::{shared, mutable_private}`).
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,
@@ -641,6 +646,7 @@ impl Context {
 }
 
 pub const CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION: u32 = 1;
+pub const CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION: u32 = 1; // FC-PAGED-FORK-01, validation deferred
 pub enum GpuPagedKvCopyState { Pending, Completed, Failed }
 pub struct GpuPagedKvCopyObservation { /* source/dest resource+block id/gen, k/v/total bytes,
     async_d2d, k/v directions, host_staging_bytes */ }
@@ -745,29 +751,36 @@ the existing shared registry; no SSD/host placement. Copy/fork/COW operate on
 any registered layout supported by R12.4 (F32/F16/BF16 K/V) with matching
 layout geometry; actual D2D byte copy is dtype-agnostic.
 
-**9. Limitations.** No new llama/ggml patch; no state for arbitrary raw CUDA
-pointers; no host-staged fallback; direct `copy_block` destination must be
-unmapped/mutable; `cow_prepare_write` is a synchronous transactional
-preparation call (targeted waits) and does not implement scheduling/overlap or
-async commit; no CUDA fault injection; no concurrent multi-thread scheduler
-(handles remain single-threaded); no claim of host-free copy for anything
-other than registered device-local blocks.
+**9. Limitations.** No new llama/ggml patch at the R14 baseline (FC-PAGED-FORK-01
+adds patch 0015 for populated model-level fork; validation deferred); no state
+for arbitrary raw CUDA pointers; no host-staged fallback; direct `copy_block`
+destination must be unmapped/mutable; `cow_prepare_write` is a synchronous
+transactional preparation call (targeted waits) and does not implement
+scheduling/overlap or async commit; no CUDA fault injection; no concurrent
+multi-thread scheduler (handles remain single-threaded); no claim of host-free
+copy for anything other than registered device-local blocks. Generic
+`Context::memory()` mutation while GPU paged-KV is active (B2), native group
+atomicity (B3) and COW byte rollback remain open.
 
 **10. RAMforge M3 integration and validation criteria.** Use only public
 `forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`
 whenever M3 needs to wait/decide safe allocation reuse; never infer completion
 from `deferred=true` or from a query before `Destroyed`. Use `fork_sequence` /
-`gpu_paged_kv_fork_sequence` for shared prefixes; use `cow_prepare_write` (with
+`gpu_paged_kv_fork_sequence` for shared prefixes (including populated
+model-level sources after provider adoption of FC-PAGED-FORK-01; do not use the
+legacy `Memory::copy_seq` workaround); use `cow_prepare_write` (with
 caller-selected spare registered blocks) before writing shared/immutable
 positions; use `shared_blocks` / block observation `shared()` for ownership
 accounting; retain stream/fence handles for ordering. M3 must keep its own
 policy/budgets outside forgeCORE. Acceptance: run new tests
-(`cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3) and
-existing R12/R13 regression suites on target GPU; verify zero leaks and
-`host_staging_bytes=0`; exercise stale-generation, mapped-destination, missing
-spare, fork rollback and release-while-pending cases. Evidence:
-`docs/evidence/R14_PAGED_KV_OWNERSHIP/` and
-`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`.
+(`cuda_deferred_release_real` 2/2, `cuda_paged_kv_ownership_real` 3/3 plus the
+new FC-PAGED-FORK-01 populated-fork test on a separately adopted provider
+revision) and existing R12/R13 regression suites on target GPU; verify zero
+leaks and `host_staging_bytes=0`; exercise stale-generation,
+mapped-destination, missing spare, fork rollback and release-while-pending
+cases. Evidence: `docs/evidence/R14_PAGED_KV_OWNERSHIP/`,
+`docs/R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md` and
+`docs/evidence/FC_PAGED_FORK_01_2026-12-27/`.
 
 ## 3. Ownership and lifetime rules
 

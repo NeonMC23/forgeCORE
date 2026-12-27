@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with **no native ABI/patch change**).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -25,17 +25,23 @@ contract versions are preserved. This does not change the design note's
 non-authorization or pipeline/overlap/production readiness verdicts; manual
 validation is **NOT TESTED**.
 
-**Current native series note (2026-12-22, N2.2):** pinned upstream is tag
-`b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated from `v0.5.0`
-`7fe450e19305b828c199d602c23a8337aaa1f03b`); the verified adapted series is
-**14 patches / 30 changed files**. Raw `forge-sys` mirrors/probe/layout tests
-were updated for target ABI drift (`llama_context_params` 168→184 bytes with
-`moe_cache_size`/`moe_cache_cpu_share` and appended `paged_kv` at 176;
-`ggml_backend_dev_caps` 5→6 bytes with `fast_async_host_input`). No public
-`forge-core` Rust API, additive C wrapper, contract version or crate version
-changed; target's serialized KV `n_rot_k`/`n_rot_v` fields are handled
-internally by the paged-KV bridge. See
-[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md).
+**Current native series note (2026-12-27, N2.2/N2.3 + FC-PAGED-FORK-01):**
+pinned upstream is tag `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
+(migrated from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`); the
+current ordered series is **15 patches / 30 changed files**, manifest SHA-256
+`5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf` (additive
+patch 0015 populated paged-KV fork; validation deferred/NOT EXECUTED, see
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)). N2.2/N2.3 raw
+`forge-sys` mirrors/probe/layout tests were updated for target ABI drift
+(`llama_context_params` 168→184 bytes with `moe_cache_size`/
+`moe_cache_cpu_share` and appended `paged_kv` at 176;
+`ggml_backend_dev_caps` 5→6 bytes with `fast_async_host_input`). Apart from
+the additive FC-PAGED-FORK-01 C symbol/contract constant, no public
+`forge-core` Rust API/contract version or crate version changed; target's
+serialized KV `n_rot_k`/`n_rot_v` fields are handled internally by the
+paged-KV bridge. See
+[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md)
+and [`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
 
 **N2.3 provider-assurance note (2026-12-22):** the `N2.3-POST-MIGRATION-PROVIDER-ASSURANCE`
 campaign changes only internal native patch 0006 batching, internal
@@ -383,9 +389,15 @@ lockstep.
   1`, `GpuPagedKvCopyOperation`, `GpuPagedKvCopyObservation`,
   `GpuPagedKvCopyState`, `GpuPagedKvCowDestination`, `GpuPagedKvCowReport`,
   `GpuPagedKvBlockObservation::{shared, mutable_private}`. D2D copies use
-  R12.0 async device transfers + R13 event fences; no new native patch, no host
-  staging, no RAMforge policy. See
-  [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md).
+  R12.0 async device transfers + R13 event fences; no host staging, no RAMforge
+  policy. **FC-PAGED-FORK-01 (additive):**
+  `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` expands existing
+  `Context::gpu_paged_kv_fork_sequence`/`GpuPagedKv::fork_sequence` semantics
+  for populated model-level sources using native patch 0015 and additive C
+  symbol `llama_context_paged_kv_fork_sequence`; signature and ownership/COW
+  rules unchanged, validation deferred. See
+  [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
+  and [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
 - **R15 native operation safety (contract version 1):**
   `GPU_SAFETY_CONTRACT_VERSION = 1`, `GPU_FAILURE_MESSAGE_MAX_BYTES = 256`,
   `GpuFailure`, `GpuFailureCause`, `GpuFailureSource`, `GpuScopeHealth`,

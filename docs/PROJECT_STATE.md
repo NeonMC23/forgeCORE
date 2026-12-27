@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-22 (N2.3 post-migration provider assurance candidate on published N2.2 public `main` `38ee3ed907a5759ebffd2df887df0c39eaf4b315`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 14-patch / 30-file series with folded paged multi-stream splitter fix and `deepseek41`/`hy_v4_flash` Rust bound fixes, manifest `65a4b14b...`, public `forge-core` API/contracts unchanged; RAMforge pin `55166f98327187c45be245c7b734e90555ab2192` unchanged; historical 2026-12-19 engineering-stabilization and N2.2 sections preserved below)<br>
+**As of:** 2026-12-27 (FC-PAGED-FORK-01 native populated GPU paged-KV fork on public baseline `2c854f8c198dc3592b255174e7c53fe0011f611a`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 15-patch / 30-file series with additive patch 0015, manifest `5c5c61b4...`; earlier N2.3/N3.5 sections preserved below, FC-PAGED-FORK-01 validation deferred)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,32 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-PAGED-FORK-01 populated GPU paged-KV sequence fork (2026-12-27; native capability, validation deferred)
+
+- **Added:** additive native patch `0015-paged-kv-populated-sequence-fork.patch`
+  (`llama_context_paged_kv_fork_sequence`, native `paged_kv_fork_sequence`)
+  and additive contract `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`.
+  Existing `Context::gpu_paged_kv_fork_sequence` now performs a provider-owned
+  atomic fork of populated model-level GPU paged-KV sequences: exact
+  source/destination generation validation, source block-table sharing and
+  refcounts, source cell/position membership copy, staged allocation-failure
+  rollback, native source committed-token synchronization and atomic Rust
+  mirror/retentions commit. Empty/populated sources and destination replacement
+  are supported; the legacy placeholder + `Memory::copy_seq` workaround is
+  superseded for model-level CUDA paged KV.
+- **Preserved:** existing public signatures, `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`,
+  `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`, error prefixes, struct
+  layouts and upstream pin `b13531`. B2 generic `Memory` mutation guard/mirror
+  sync, B3 native group atomicity and COW byte rollback (D08) remain open; no
+  RAMforge/Studio edits or pin adoption claim.
+- **Series/validation:** native series **15 patches / 30 changed files**,
+  manifest SHA-256
+  `5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`;
+  compilation, native replay/build, ABI probes, tests, benchmarks, hardware
+  checks and scripts **NOT EXECUTED** in this campaign; manual validation
+  **NOT TESTED**. See [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)
+  and [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
 
 ## FC-N3.5-01 provider operation observation (2026-12-27; additive contract, validation deferred)
 

@@ -5,6 +5,40 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-FORK-01 populated GPU paged-KV sequence fork (2026-12-27)
+
+### Added
+
+- **Provider-owned populated model-level GPU paged-KV fork (additive contract
+  version 1):** `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` and
+  native patch `0015-paged-kv-populated-sequence-fork.patch` add
+  `llama_context_paged_kv_fork_sequence` / `paged_kv_fork_sequence`.
+  `Context::gpu_paged_kv_fork_sequence` now queries native source
+  committed-token facts, validates exact source/destination generations and
+  mirror state, shares source block refs/cell membership atomically in native
+  code (with staged table/ref maps and cell/head rollback on allocation
+  failure), and commits destination mirror retentions/source committed tokens
+  only after native success. Empty and populated sources and replacement of an
+  existing destination mapping are supported. Existing
+  `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`,
+  `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`, signatures, C struct layouts
+  and error prefixes are unchanged; B2 generic `Memory` mutation, B3 group
+  atomicity and COW byte rollback remain open. Native series is now **15
+  patches / 30 changed files**, manifest SHA-256
+  `5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`,
+  upstream pin unchanged (`b13531`).
+- See [`docs/PAGED_KV_POPULATED_FORK.md`](docs/PAGED_KV_POPULATED_FORK.md) and
+  [`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
+
+### Validation
+
+- **NOT EXECUTED in this campaign (deferred):** compilation, native patch
+  replay/build, ABI/layout probes, unit/integration/hardware tests, Clippy and
+  verification scripts were not run. A new ignored RTX populated-fork/COW
+  continuation test is added but unrun; exact deferred commands and risks are
+  in the evidence report. Manual validation **NOT TESTED**; RAMforge adoption
+  not claimed.
+
 ## Unreleased — FC-N3.5-01 provider operation observation contract (2026-12-27)
 
 ### Added

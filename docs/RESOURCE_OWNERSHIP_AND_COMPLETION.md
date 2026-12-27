@@ -6,7 +6,13 @@
 [`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md) and its
 FC-ASYNC-02 assurance/integration evidence for the implemented initial-scope
 ownership, retention, completion, accounting, bounded-history and shutdown
-semantics. B1/B2/B3/COW exclusions and device-loss recovery limitations remain.
+semantics. B1/B2/B3/COW exclusions and device-loss recovery limitations remain
+at that historical baseline; **update (2026-12-27, FC-PAGED-FORK-01):** B1
+populated model-level GPU paged-KV fork is now implemented by native patch
+0015/`llama_context_paged_kv_fork_sequence` plus the additive
+`CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` (validation deferred),
+while B2 generic `Memory` mutation, B3 native group atomicity and COW byte
+rollback remain open. See [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
 
 Baseline: forgeCORE public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f9`; native series 14 patches/29 files at `635cc40`, 13/29 at RAMforge pin `55166f9`). Cross-references: [`FORGECORE_ASYNC_ARCHITECTURE.md`](FORGECORE_ASYNC_ARCHITECTURE.md), [`NATIVE_TRANSFER_LIFECYCLE.md`](NATIVE_TRANSFER_LIFECYCLE.md), [`PAGED_KV_SCOPE_AND_LIMITATIONS.md`](PAGED_KV_SCOPE_AND_LIMITATIONS.md).
 

@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -132,6 +132,10 @@ Native C ABI (contract version 1, `llama_paged_kv_contract_version()`):
 - `llama_context_paged_kv_unregister_block(ctx, block_id, expected_generation)`
 - `llama_context_paged_kv_set_sequence(ctx, seq_id, block_ids, n_blocks,
   token_count, generation, expected_generation)`
+- `llama_context_paged_kv_fork_sequence(ctx, seq_id_src,
+  expected_source_generation, seq_id_dst, generation,
+  expected_destination_generation)` (FC-PAGED-FORK-01 / patch 0015; atomic
+  populated model-level fork, additive symbol, contract version still 1)
 - `llama_context_paged_kv_remove_sequence(ctx, seq_id, expected_generation)`
 - `llama_context_paged_kv_state(ctx, out)` and
   `llama_context_paged_kv_sequence_info(ctx, seq_id, out)`
@@ -139,6 +143,25 @@ Native C ABI (contract version 1, `llama_paged_kv_contract_version()`):
 Status values: `OK=0`, `INVALID_ARGUMENT=-1`, `BUSY=-2`, `UNSUPPORTED=-3`,
 `STALE_GENERATION=-4`, `MISSING_BLOCK=-5`, `ALLOCATION_FAILED=-6`,
 `INVALID_STATE=-7`. Native structs are mirrored and ABI-probed by `forge-sys`.
+
+### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)
+
+Model-level `Context::gpu_paged_kv_fork_sequence` uses the additive native
+transaction `llama_context_paged_kv_fork_sequence` (patch 0015) instead of
+`paged_kv_set_sequence` for fork. It shares the source block table/refs and
+copies source cell/position membership to the destination with exact
+source/destination generation validation, staged table/ref maps, cell/head
+snapshot rollback on allocation failure, and Rust mirror source-committed-token
+sync plus destination retention commit after native success. Empty and populated
+sources and replacement of an existing destination mapping are supported.
+`CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` is additive and the
+existing ownership/streaming contract versions remain 1. The legacy
+placeholder + `Context::memory().copy_seq` workaround is no longer required for
+model-level CUDA paged KV and generic `Memory` surgery still carries the B2
+mirror-divergence hazard. Native series is **15 patches / 30 changed files** on
+unchanged pin `b13531`. Validation is deferred/NOT EXECUTED; see
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
+[`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
 
 ## 3. Public API (`forge-core`)
 
@@ -213,14 +236,17 @@ own block supply, COW policy and release decisions.
 - **Multiple sequences:** each sequence has its own block table; different
   tables can map to different physical blocks. Sequence 0 and sequence 1 tests
   also show independent logits matching contiguous baselines.
-- **Shared prefix/COW:** `Memory::copy_seq` (after `synchronize`) copies native
-  cell metadata and shares paged block refs. Writing into an immutable block or
-  any block referenced by more than one sequence fails before mutation. The
-  caller creates/registers a private copy of the shared block bytes, replaces
-  the sequence table with a new generation and expected old generation, then
-  appends; immutable shared prefix blocks remain readable. Attempting to write
-  a fresh sequence into an immutable block fails cleanly without consuming a
-  native cell.
+- **Shared prefix/COW:** On the R11.7 host paged-KV path, `Memory::copy_seq`
+  (after `synchronize`) copies native cell metadata and shares paged block
+  refs. On the model-level CUDA external paged-KV path, use
+  `Context::gpu_paged_kv_fork_sequence` (FC-PAGED-FORK-01 provider-owned native
+  fork for populated sources; do not use generic `Memory` mutation). Writing
+  into an immutable block or any block referenced by more than one sequence
+  fails before mutation. The caller creates/registers a private copy of the
+  shared block bytes, replaces the sequence table with a new generation and
+  expected old generation, then appends; immutable shared prefix blocks remain
+  readable. Attempting to write a fresh sequence into an immutable block fails
+  cleanly without consuming a native cell.
 - **Dynamic updates:** `paged_kv_set_sequence` can expand capacity or replace
   mappings between decodes with generation checks; stale `expected_generation`
   is rejected and leaves the existing table intact.

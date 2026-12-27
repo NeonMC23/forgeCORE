@@ -1,12 +1,13 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (2026-12-22 N2.2 migration, N2.3 provider
-assurance update: pinned upstream `b13531`
-`517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **14 patches / 30 changed files**;
-manifest SHA-256
-`65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; previous
+Status: **current reference** (2026-12-27 FC-PAGED-FORK-01 populated paged-KV
+fork update on 2026-12-22 N2.2 migration/N2.3 provider assurance: pinned
+upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **15 patches / 30
+changed files**; manifest SHA-256
+`5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`; previous
 baseline `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` + 14 patches / 29
-files preserved as historical evidence). Covers the pinned
+files preserved as historical evidence; patch 0015 validation deferred/NOT
+EXECUTED). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -34,7 +35,10 @@ routed-expert model-storage fallback/coverage counters), see
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md);
 `ENGINEERING-STABILIZATION-HARMONIZATION` adds patch 0014 (stream-ordered
 paged-KV metadata), see
-[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md).
+[`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md);
+`FC-PAGED-FORK-01` adds patch 0015 (atomic populated model-level GPU paged-KV
+sequence fork), see
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
 
 ## 1. Pin and source-of-truth layout
 
@@ -43,7 +47,7 @@ paged-KV metadata), see
   (migrated 2026-12-22 from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`)
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0014-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0015-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -72,6 +76,7 @@ with ordered subsystem patches:
 | 12 | `0012-cuda-async-event-interop.patch` | R13 CUDA asynchronous execution foundation: backend event record/wait procs (`ggml_backend_cuda_record_event`, `ggml_backend_cuda_stream_wait_event`) exposed through the CUDA registry proc table and `llama_context_cuda_record_event`/`llama_context_cuda_stream_wait_event` C API for single-CUDA-backend contexts; explicit R12.0↔ggml ordering and targeted completion fences without global synchronization |
 | 13 | `0013-expert-fallback-coverage-counters.patch` | Native routed-expert model-storage fallback/coverage accounting: per-slot fallback counters on tracked expert slot tables (incremented only on actual CPU/CUDA `MUL_MAT_ID` fallback branches), eager tables for all routed tensors at first expert stream registration, synchronized CUDA path for tracked tables, and additive `llama_context_expert_fallback_state`/`_tensor_count`/`_tensor_info` C API |
 | 14 | `0014-paged-kv-metadata-stream-ordering.patch` | Engineering stabilization: CUDA paged-KV metadata allocation/upload/free use stream-ordered `cudaMallocAsync`/`cudaMemcpyAsync(..., ctx.stream())`/`cudaFreeAsync(..., ctx.stream())` so metadata is visible before and retained until completion on the compute stream (including non-blocking streams) |
+| 15 | `0015-paged-kv-populated-sequence-fork.patch` | FC-PAGED-FORK-01: atomic model-level populated GPU paged-KV sequence fork (`llama_context_paged_kv_fork_sequence`/`paged_kv_fork_sequence`) sharing source block table/refs and cell/position membership with exact generation validation and staged allocation-failure rollback; validation deferred (unrun) |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -92,8 +97,14 @@ target `split_equal` grouping and no longer hit the native per-stream
 assertion on mixed batches). Patches 0007/0008/0011 changed only their
 `src/llama-kv-cache.cpp` blob index line; all other patches remain
 byte-identical to N2.2. The manifest remains 14 patches / 30 changed files
-with updated hashes and replay verification; see
+with updated hashes and replay verification at that milestone; see
 [`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md).
+**FC-PAGED-FORK-01 (2026-12-27):** adds patch 0015 on top of the b13531
+14-patch series; changed-file count remains 30, manifest SHA-256 is
+`5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`, and
+manifest replay/build/ABI/hardware validation is deferred/NOT EXECUTED. See
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
+[`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
 
 `scripts/native_patches.py` commands:
 
@@ -110,7 +121,7 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full 14-patch series in order, and compares the result
+  archive`, applies the full 15-patch series in order, and compares the result
   byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
   `*.pyc`).
 

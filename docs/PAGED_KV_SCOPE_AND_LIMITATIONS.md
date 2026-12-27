@@ -3,6 +3,21 @@
 **Status:** **PROPOSAL / INITIAL-SCOPE DECISION — design only, not implementation authorization.** Decisions below are forgeCORE's proposed initial pipeline scope and remain subject to RAMforge convergence through the Hub; excluding an item does **not** resolve the underlying limitation.  
 **Baseline:** forgeCORE initial public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f9`; native series 14 patches/29 files at `635cc40`, 13/29 at RAMforge pin `55166f9`); prior stabilization audit/remediation records at `docs/ENGINEERING_STABILIZATION_AUDIT.md`, `docs/ENGINEERING_STABILIZATION_REMEDIATION.md`; RAMforge reconciliation `CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19` (public RAMforge `main` `49b2521`) and RAMforge independent async-design proposal/preliminary comparison (`dc84cb1`/`f2d76ec`/`497d73a`, read-only). **Manual validation:** **NOT TESTED**.
 
+> **Update (2026-12-27, FC-PAGED-FORK-01):** B1 / `FC-STAB-D01` populated
+> model-level fork is now implemented as a provider-owned native transaction
+> (`llama_context_paged_kv_fork_sequence`, patch 0015) exposed through the
+> existing `Context::gpu_paged_kv_fork_sequence` API and additive
+> `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; it shares populated
+> block tables/cell membership and rolls back on validation/allocation failure.
+> The legacy placeholder + `Memory::copy_seq` workaround is no longer required
+> or permitted for model-level CUDA paged-KV forks. B2 (generic `Memory`
+> mutation guard/mirror sync), B3 (native single-call group atomicity), COW
+> byte rollback (D08) and other exclusions remain open as recorded below. The
+> body below preserves the 2026-12-19 decision history; see
+> [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
+> [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
+> (validation deferred/NOT EXECUTED).
+
 The mandate requires three explicit decisions for the first asynchronous expert-transfer pipeline, each using one of: **Required before first pipeline**, **Explicitly excluded from first pipeline**, **Requires a separate prerequisite milestone**. For each item below we give current implementation state, evidence, failure/consistency implications, pipeline dependency analysis, initial-scope decision, follow-up and owner.
 
 ## B1. Populated model-level GPU paged-KV fork
