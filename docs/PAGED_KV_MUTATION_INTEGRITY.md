@@ -197,8 +197,12 @@ Provider mutation checks:
 
 ## 4. Limits and remaining work
 
-- **B3** (native single-call expert group atomicity) and **D08** (paged-KV COW
-  destination-byte rollback) remain open and are not expanded here.
+- **B3** (native single-call expert group atomicity) was not expanded here and
+  remains out of scope for B2; it is subsequently implemented in source by
+  FC-PAGED-KV-B3 (additive native patch 0016 + staged Rust prepare/commit,
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred;
+  see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
+  **D08** (paged-KV COW destination-byte rollback) remains open.
 - Raw FFI mutations are outside the safe provider contract; coherence checks
   detect their resulting drift at the next provider observation/mutation and
   fail closed rather than repairing it automatically.

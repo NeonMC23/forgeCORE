@@ -51,9 +51,10 @@ checkout, verifies/skips an already-applied series, and rebuilds incrementally.
 See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
 series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-**Current series (2026-12-27, N2.2 baseline + N2.3 assurance + FC-PAGED-FORK-01):**
-**15 ordered patches / 30 changed files**, manifest SHA-256
-`5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`, on pinned
+**Current series (2026-12-28, N2.2 baseline + N2.3 assurance +
+FC-PAGED-FORK-01 + FC-PAGED-KV-B3):**
+**16 ordered patches / 30 changed files**, manifest SHA-256
+`68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`, on pinned
 target tag **`b13531`** `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated
 from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`). Patches 0001–0014
 are the N2.2/N2.3 semantically re-authored target series (split model
@@ -61,19 +62,25 @@ classes/memory transactions/split CUDA sources; obsolete `iqp.cpp` hunks
 retired; added `n_rot_k`/`n_rot_v` KV fields handled internally; patch 0006
 paged multi-stream splitter fix; `deepseek41`/`hy_v4_flash` Rust bound
 detection fixes). Additive patch 0015 adds atomic model-level populated GPU
-paged-KV sequence fork (`llama_context_paged_kv_fork_sequence`). Raw
-`forge-sys` mirrors/probes cover the additive symbol. N2.3 historical
-validation: clean CPU/CUDA builds pass; workspace CPU **547/0/78**; RTX 3050
-hardware suites **44/44** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native
-26/26 incl. 5 applicable paged-KV tests with mixed multi-sequence assertion;
-Qwen2.5 model-env test skipped); strict Clippy/fmt/rustdoc pass. See
+paged-KV sequence fork (`llama_context_paged_kv_fork_sequence`); additive patch
+0016 adds atomic model-level expert group bind/replace/unbind
+(`llama_context_stream_bind_expert_group`,
+`llama_context_stream_unbind_expert_group`). Raw `forge-sys` mirrors/probes
+cover the additive symbols. N2.3 historical validation: clean CPU/CUDA builds
+pass; workspace CPU **547/0/78**; RTX 3050 hardware suites **44/44** (staging
+11/11, gpu_foundation_cuda 7/7, CUDA native 26/26 incl. 5 applicable paged-KV
+tests with mixed multi-sequence assertion; Qwen2.5 model-env test skipped);
+strict Clippy/fmt/rustdoc pass. See
 [`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md),
-[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md)
-and [`docs/PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
-**FC-PAGED-FORK-01 native/Rust validation is NOT EXECUTED/deferred** (patch
-0015 replay/build/ABI probe and RTX populated-fork test are recorded in
-[`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)).
-Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13/14 patches
+[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md),
+[`docs/PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
+[`docs/NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
+**FC-PAGED-FORK-01 and FC-PAGED-KV-B3 native/Rust validation is NOT
+EXECUTED/deferred** (patch 0015/0016 replay/build/ABI probe and RTX tests are
+recorded in
+[`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
+and [`docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md)).
+Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13/14/15 patches
 or 29/30 files describe their milestone state.
 
 The tracked series adds several narrow capabilities:

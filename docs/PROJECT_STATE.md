@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-28 (FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence on public baseline `5cf13040fe104dd3c5780559f5b56eafdd694cfc`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 15-patch / 30-file series unchanged, manifest `5c5c61b4...`; earlier FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-B2 validation deferred)<br>
+**As of:** 2026-12-28 (FC-PAGED-KV-B3 native expert group atomicity on public baseline `bf02e85485c469c9ab45969cb370491e5dab5cb9`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series with additive patch 0016, manifest `68576294...`; earlier FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-B3 validation deferred)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,35 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-PAGED-KV-B3 Native expert group atomicity (2026-12-28; native/provider capability, validation deferred)
+
+- **Added:** additive native patch `0016-expert-group-atomicity.patch`
+  (`llama_context_stream_bind_expert_group`,
+  `llama_context_stream_unbind_expert_group`) and additive
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`. Model-level expert
+  group bind/replace/unbind now validates the complete tensor group under one
+  context gate and model binding mutex, stages binding map/slot table state,
+  commits all-or-nothing with one binding-generation increment, and leaves
+  native state unchanged on validation/allocation/status failure.
+- **Rust provider:** side-effect-free `prepare_bind_expert_group_replacing` /
+  `prepare_unbind_group` plans plus generation-checked infallible
+  `commit_bind_expert_group` / `commit_unbind_group`; `Context::gpu_expert_*`
+  issues one native group transaction then commits the prevalidated Rust plan,
+  quarantining fail-closed on unprovable post-native commit or outcome count
+  mismatch. Existing public signatures, error prefixes, B1/B2 contracts and C
+  layouts remain unchanged; legacy per-resource rollback remains only for
+  non-atomic test backends; callback demand paths inherit atomic group
+  transactions.
+- **Series/validation:** native series **16 patches / 30 changed files** on
+  unchanged pin `b13531`; patch 0016 SHA-256 `3afbc3b6...`, manifest SHA-256
+  `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
+  Compilation, native replay/build, ABI probes, tests, benchmarks, hardware
+  checks, GPU workloads and verification scripts **NOT EXECUTED** in this
+  campaign; new unit/contract/ignored RTX tests are unrun; manual validation
+  **NOT TESTED**. See [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)
+  and [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+  D08 remains open.
 
 ## FC-PAGED-KV-B2 Context memory mutation integrity (2026-12-28; provider capability, validation deferred)
 
@@ -55,7 +84,10 @@ recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
   `gpu_paged_kv_sync_mirror()`.
 - **Preserved:** existing public signatures/error prefixes, C ABI/layouts,
   native `b13531` pin and **15-patch / 30-file** manifest
-  `5c5c61b4...` unchanged (no new native patch). B3 and D08 remain open.
+  `5c5c61b4...` unchanged at that campaign (subsequently advanced to 16/30 by
+  FC-PAGED-KV-B3, validation deferred). B3 and D08 were open at that
+  publication (B3 subsequently implemented in source pending validation; D08
+  remains open).
 - **Validation status:** NOT EXECUTED in this campaign; new ignored GPU test and
   public contract assertions are unrun; manual validation **NOT TESTED**. See
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
@@ -77,8 +109,9 @@ recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 - **Preserved:** existing public signatures, `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`,
   `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`, error prefixes, struct
   layouts and upstream pin `b13531`. B2 generic `Memory` mutation guard/mirror
-  sync, B3 native group atomicity and COW byte rollback (D08) remain open; no
-  RAMforge/Studio edits or pin adoption claim.
+  sync, B3 native group atomicity and COW byte rollback (D08) were open at that
+  publication (B2/B3 subsequently implemented in source pending validation; D08
+  remains open); no RAMforge/Studio edits or pin adoption claim.
 - **Series/validation:** native series **15 patches / 30 changed files**,
   manifest SHA-256
   `5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`;

@@ -267,11 +267,19 @@ These were identified and are documented rather than silently weakened:
    `clear`/`copy_seq`/`keep_seq`/`remove_range`/`shift` historically mutated
    native metadata without updating `PagedKvStore` mirror/refcounts. Use only
    `gpu_paged_kv_*` lifecycle methods on a GPU paged-KV context.
-3. **Group atomicity across native RPCs (FC-STAB-D03):** group bind/unbind
-   currently issues one native resource call per member. Rollback is hardened
-   for the safe single-thread paths, but raw FFI or future multi-thread
-   callers can observe/interleave partial groups. A single native group
-   transaction is the future contract-level fix.
+3. **Group atomicity across native RPCs (FC-STAB-D03):** *(Update
+   2026-12-28, FC-PAGED-KV-B3: implemented in source pending validation as
+   additive native patch 0016 `llama_context_stream_bind_expert_group` /
+   `llama_context_stream_unbind_expert_group` with staged Rust prepare/commit
+   and fail-closed outcome verification under
+   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validation
+   deferred/NOT EXECUTED, see
+   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).)*
+   At the historical baseline group bind/unbind issued one native resource
+   call per member. Rollback was hardened for the safe single-thread paths,
+   but raw FFI or future multi-thread callers could observe/interleave partial
+   groups. A single native group transaction was the future contract-level
+   fix.
 4. **P2/P3 contract hardening (FC-STAB-D04..D11):**
    raw-FFI expert alignment enforcement at 128; context CUDA event
    ownership/device validation; completion-time counter promotion and CPU IQP

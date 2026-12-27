@@ -485,3 +485,19 @@ regenerated; pin/manifest verified); and async ExpertStreaming consumption is
 recorded only after proven completion. Overall R12.3 capability boundaries and
 non-claims remain; see
 [`docs/evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md`](evidence/FC_N15_EXPERT_LIFECYCLE_2026-12-23/README.md).
+
+## FC-PAGED-KV-B3 addendum (2026-12-28)
+
+Model-level `Context::gpu_expert_bind_group`/`gpu_expert_unbind_group` no
+longer issue per-resource native calls at the current provider head: additive
+native patch `0016-expert-group-atomicity.patch` adds
+`llama_context_stream_bind_expert_group`/
+`llama_context_stream_unbind_expert_group` and additive
+`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; Rust stages a
+side-effect-free `ExpertStore` plan, invokes one native transaction and commits
+only after native success, quarantining fail-closed on unprovable outcome.
+Existing R12.3 public APIs, error prefixes and layouts are unchanged.
+Validation (native replay/build/ABI/tests/hardware) is deferred/NOT EXECUTED;
+see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
+[`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+This historical R12.3 snapshot otherwise remains as written.

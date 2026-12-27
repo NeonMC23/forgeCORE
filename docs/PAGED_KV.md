@@ -169,8 +169,12 @@ While a model-level GPU paged-KV session is active:
   explicitly reported and reconciled by provider operations or
   `gpu_paged_kv_sync_mirror()`; structural disagreement fails closed with
   `GpuError::InvalidState`.
-- Native provenance is unchanged (15 patches / 30 files, upstream `b13531`, no
-  new C ABI symbol). Validation is deferred/NOT EXECUTED; see
+- Native provenance was unchanged for B2 (15 patches / 30 files, upstream
+  `b13531`, no new C ABI symbol; subsequently FC-PAGED-KV-B3 adds additive
+  native patch 0016 for model-level expert group atomicity — 16 patches /
+  30 files — with validation deferred; see
+  [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
+  Validation is deferred/NOT EXECUTED; see
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
 
 ### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)

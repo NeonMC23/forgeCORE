@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validation deferred).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validation deferred; 2026-12-28 FC-PAGED-KV-B3 adds additive native patch 0016/C symbols for atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -25,23 +25,27 @@ contract versions are preserved. This does not change the design note's
 non-authorization or pipeline/overlap/production readiness verdicts; manual
 validation is **NOT TESTED**.
 
-**Current native series note (2026-12-27, N2.2/N2.3 + FC-PAGED-FORK-01):**
+**Current native series note (2026-12-28, N2.2/N2.3 +
+FC-PAGED-FORK-01 + FC-PAGED-KV-B3):**
 pinned upstream is tag `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
 (migrated from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`); the
-current ordered series is **15 patches / 30 changed files**, manifest SHA-256
-`5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf` (additive
-patch 0015 populated paged-KV fork; validation deferred/NOT EXECUTED, see
-[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)). N2.2/N2.3 raw
+current ordered series is **16 patches / 30 changed files**, manifest SHA-256
+`68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01` (additive
+patch 0015 populated paged-KV fork and additive patch 0016 atomic model-level
+expert group bind/replace/unbind; both validation deferred/NOT EXECUTED, see
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
+[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)). N2.2/N2.3 raw
 `forge-sys` mirrors/probe/layout tests were updated for target ABI drift
 (`llama_context_params` 168→184 bytes with `moe_cache_size`/
 `moe_cache_cpu_share` and appended `paged_kv` at 176;
 `ggml_backend_dev_caps` 5→6 bytes with `fast_async_host_input`). Apart from
-the additive FC-PAGED-FORK-01 C symbol/contract constant, no public
-`forge-core` Rust API/contract version or crate version changed; target's
-serialized KV `n_rot_k`/`n_rot_v` fields are handled internally by the
-paged-KV bridge. See
-[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md)
-and [`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
+the additive FC-PAGED-FORK-01 and FC-PAGED-KV-B3 C symbols/contract
+constants, no public `forge-core` Rust API/contract version or crate version
+changed; target's serialized KV `n_rot_k`/`n_rot_v` fields are handled
+internally by the paged-KV bridge. See
+[`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md),
+[`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
+and [`docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
 
 **N2.3 provider-assurance note (2026-12-22):** the `N2.3-POST-MIGRATION-PROVIDER-ASSURANCE`
 campaign changes only internal native patch 0006 batching, internal
@@ -300,6 +304,14 @@ lockstep.
   binding is not provided by R12.3. See
   [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
+  **FC-PAGED-KV-B3 (additive, 2026-12-28, validation deferred):**
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1` and native patch 0016
+  add single native transactions (`llama_context_stream_bind_expert_group` /
+  `llama_context_stream_unbind_expert_group`) for model-level
+  `Context::gpu_expert_bind_group`/`gpu_expert_unbind_group` with staged
+  Rust `ExpertStore` prepare/commit; existing signatures and layouts are
+  unchanged. See
+  [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
 - **Callback-scoped CUDA expert demand and native fallback (additive, advanced, 2026-12-19):**
   `CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
   `GpuExpertDemandHandler`, `GpuExpertDemandExecution<'_>`,
@@ -407,7 +419,12 @@ lockstep.
   I/O fail closed with typed errors and no native side effects; existing
   `Memory::clear` signature is preserved with documented no-op refusal, and
   provider observations/mutations validate native/mirror coherence. Validation
-  deferred. See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
+  deferred. **FC-PAGED-KV-B3 (additive, 2026-12-28):** native patch 0016 adds
+  single-call atomic model-level expert group bind/replace/unbind with staged
+  Rust prepare/commit (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`);
+  paged-KV contracts are unchanged. See
+  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
+  [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md),
   [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
   and [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
 - **R15 native operation safety (contract version 1):**

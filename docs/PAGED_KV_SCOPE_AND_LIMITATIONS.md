@@ -26,9 +26,26 @@
 > reject while GPU paged-KV owns the native tables, and provider observations/
 > mutations validate native/mirror coherence with explicit mirror committed-token
 > synchronization (`gpu_paged_kv_mirror_integrity`, `gpu_paged_kv_sync_mirror`).
-> Validation is deferred/NOT EXECUTED; B3, D08 and raw-FFI limits remain open.
+> Validation is deferred/NOT EXECUTED; B3 was open at that publication
+> (subsequently implemented in source by FC-PAGED-KV-B3, validation deferred),
+> while D08 and raw-FFI limits remain open.
 > See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
 > [`evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
+
+> **Update (2026-12-28, FC-PAGED-KV-B3):** B3 / `FC-STAB-D03` model-level expert
+> group atomicity is now implemented in source as additive native patch 0016
+> (`llama_context_stream_bind_expert_group` /
+> `llama_context_stream_unbind_expert_group`) and additive
+> `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`. Native validates the
+> complete tensor group under one context gate/model binding mutex, stages
+> map/table state and commits all-or-nothing with one generation bump; Rust
+> stages a side-effect-free `ExpertStore` plan, invokes the single native
+> transaction, commits only after success and quarantines fail-closed on an
+> unprovable commit or outcome mismatch. Validation is deferred/NOT EXECUTED;
+> D08 (COW destination-byte rollback), raw-FFI limits and the historical
+> initial-pipeline exclusion remain recorded below. See
+> [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
+> [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
 
 The mandate requires three explicit decisions for the first asynchronous expert-transfer pipeline, each using one of: **Required before first pipeline**, **Explicitly excluded from first pipeline**, **Requires a separate prerequisite milestone**. For each item below we give current implementation state, evidence, failure/consistency implications, pipeline dependency analysis, initial-scope decision, follow-up and owner.
 
@@ -122,6 +139,20 @@ The first async **expert transfer** pipeline does not need generic `Context::mem
 
 ## B3. Native single-call group atomicity
 
+> **Resolution update (2026-12-28, FC-PAGED-KV-B3):** the native single-call
+> group transaction described below is now implemented in source pending
+> validation: additive native patch 0016 adds
+> `llama_context_stream_bind_expert_group`/
+> `llama_context_stream_unbind_expert_group`, and the Rust model-level
+> Context expert group methods stage/validate Rust state, issue one native
+> transaction and commit/fail closed atomically
+> (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`). See
+> [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
+> [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+> The text below preserves the 2026-12-19 blocker description; its
+> implementation/evidence statements are historical. The initial-pipeline
+> exclusion decision is unchanged, and D08/raw-FFI limits remain open.
+
 ### Current implementation state
 
 - Model-level CUDA expert group bind/unbind (`Context::gpu_expert_bind_group`/`unbind_group`, `GpuExpertStreaming` if any group APIs) updates the Rust `ExpertStore` registry atomically for validation/generation changes, then issues **one native RPC per resource**: `native_bind` loops `llama_context_stream_bind_resource` per reference; `native_unbind` loops `llama_context_stream_unbind_resource` per reference; `bind_expert_group` also unbinds the complete previous group with per-resource `native_unbind` calls before binding new references (`gpu/expert.rs` ~1877–1932, ~1799–1849). There is no single native transaction call for a whole group.
@@ -163,7 +194,7 @@ Initial pipeline scope is **single process, single device/context owner thread, 
 |---|---|---|---|---|
 | **B1** Populated model-level GPU paged-KV fork | **Explicitly excluded from first pipeline** | Blocked/unsupported (`FC-STAB-D01`; RAMforge workaround outside guarantee `XR-02`); exclusion does not resolve it | forgeCORE native/Rust; RAMforge consumer | Separate prerequisite milestone for native populated cell-copy/fork contract + tests; remove workaround reliance; document/guard |
 | **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** (historical decision) | **Implemented in source pending validation** (`FC-PAGED-KV-B2`, 2026-12-28): generic mutations/legacy bridge/state I/O fail closed; provider coherence checks + mirror sync added; validation deferred | forgeCORE provider; RAMforge consumer | Validate on hardware, adopt provider revision, keep using provider-owned `gpu_paged_kv_*` lifecycle/forks/COW |
-| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** | Native group calls per-resource; safe single-thread rollback hardened (`FC-STAB-D03`); no cross-thread atomicity | forgeCORE native/provider; RAMforge scheduler | Initial owner-thread serialization/publication contract; future separate prerequisite milestone for native atomic group transaction if concurrency widening |
+| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** (historical initial-pipeline decision; provider capability unchanged) | **Implemented in source pending validation** (`FC-PAGED-KV-B3`, 2026-12-28): additive native patch 0016 single-call expert group bind/replace/unbind transaction + staged Rust prepare/commit/outcome verification (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation deferred | forgeCORE native/provider; RAMforge scheduler | Validate/publish provider revision; keep owner-thread serialization policy in scheduler; coordinate adoption before any concurrency widening; D08 remains open |
 
 These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.
 
@@ -177,11 +208,15 @@ populated model fork, B2 generic `Context::memory()` mutation, B3 concurrent
 group mutation/native atomicity and paged-KV COW byte-rollback dependence as
 `OUT OF SCOPE` for the initial async expert pipeline/contract, with forgeCORE
 acceptance at `73d2610`. Underlying blockers/conflicts `D01`/`D02`/`D03`/
-`D08`/`XR-02` remain open and are not resolved by exclusion; guards/
-documentation and removal of new-pipeline reliance on the RAMforge
-`Memory::copy_seq` workaround are required. The separate B2 provider
+`D08`/`XR-02` remain open at that convergence baseline and are not resolved by
+exclusion; guards/documentation and removal of new-pipeline reliance on the
+RAMforge `Memory::copy_seq` workaround are required. The separate B2 provider
 fail-closed guard milestone remains required before combining GPU paged-KV
 with async jobs; any future inclusion requires a separate provider contract/
 validation milestone. Initial contract scope is H2D expert transfer only, not
-paged-KV D2D/COW/fork.
+paged-KV D2D/COW/fork. **Provider follow-ups (2026-12-27/28):** B1, B2 and B3
+are now implemented in source by FC-PAGED-FORK-01, FC-PAGED-KV-B2 and
+FC-PAGED-KV-B3 respectively, all pending validation; convergence note remains
+historical and initial-pipeline scope decisions are unchanged. **D08 COW
+destination-byte rollback remains open.**
 

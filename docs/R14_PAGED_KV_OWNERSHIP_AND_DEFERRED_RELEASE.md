@@ -210,7 +210,13 @@ expected_destination_generation)` and
   model-level GPU paged-KV session is active, and provider
   operations/observations validate native/mirror coherence
   (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred).
-  See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
+  **Update (2026-12-28, FC-PAGED-KV-B3):** model-level expert group
+  bind/replace/unbind now use additive native patch 0016 single-call
+  transactions and staged Rust prepare/commit
+  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred);
+  COW destination-byte rollback (D08) remains open.
+  See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
+  [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
 - Shared blocks cannot be mutated directly: `store_layer`/`store_layer_async`
   reject immutable blocks and blocks with `sequence_refs > 1` with
   `Unsupported`; releasing a mapped block returns `Busy`.

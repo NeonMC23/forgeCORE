@@ -1,6 +1,6 @@
 # Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; validation deferred). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validation deferred). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -20,7 +20,12 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   managed immutable F32 routed-expert slices
   (`blk.<layer>.*_exps.weight`) directly from external device pointers, with
   atomic group bind/replace, generation validation, leases, observations,
-  deferred release and zero staging copy.
+  deferred release and zero staging copy. **FC-PAGED-KV-B3 update:** model-level
+  `gpu_expert_bind_group`/`gpu_expert_unbind_group` now issue one native group
+  transaction (`llama_context_stream_bind_expert_group`/
+  `llama_context_stream_unbind_expert_group`, patch 0016) with staged Rust
+  prepare/commit and fail-closed outcome verification
+  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation deferred.
 - **Usable now for RAMforge-owned CUDA paged KV and native attention (R12.4):**
   standalone `forge_core::GpuPagedKv` + `GpuPagedKvLayout` /
   `GpuPagedKvBlockDescriptor`, and model-level `Context::gpu_paged_kv_*` on a
@@ -281,7 +286,11 @@ whose routed expert tensors are already on the CUDA backend):
    bytes into the external owner allocation after registration.
 3. Call `gpu_expert_bind_group(tensor_name, &refs, expected_generation)?` to
    attach the exact external pointers to the model routed tensor's native
-   `expert_data` slots atomically. `gpu_expert_bound_ids`,
+   `expert_data` slots in one native group transaction (FC-PAGED-KV-B3
+   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation or native
+   failure leaves both native and Rust binding state unchanged, and an
+   unprovable post-native commit/outcome mismatch quarantines fail-closed.
+   `gpu_expert_bound_ids`,
    `gpu_expert_resource_observation`, `gpu_expert_resources` and
    `gpu_expert_state` read the shared observations/native counters;
    `gpu_expert_unbind_group` and `gpu_expert_release_buffer*` retire resources
@@ -768,7 +777,11 @@ multi-thread scheduler (handles remain single-threaded); no claim of host-free
 copy for anything other than registered device-local blocks. Generic
 `Context::memory()` mutation while GPU paged-KV is active is now guarded and
 native/mirror coherence validated in source by FC-PAGED-KV-B2 (validation
-deferred); native group atomicity (B3) and COW byte rollback remain open.
+deferred); native expert group atomicity (B3) is implemented in source by
+FC-PAGED-KV-B3 (patch 0016, `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION =
+1`, validation deferred; see
+[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)); COW
+destination-byte rollback (D08) remains open.
 
 **10. RAMforge M3 integration and validation criteria.** Use only public
 `forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`

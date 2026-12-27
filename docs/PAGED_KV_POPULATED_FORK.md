@@ -151,8 +151,11 @@ required or permitted for populated forks on this provider revision.
   provider operations/observations validate native/mirror coherence with
   explicit mirror committed-token sync. Validation deferred; see
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
-- **B3 remains open:** expert group mutations are still per-resource native
-  calls; no single-call native group transaction is added.
+- **B3 follow-up:** expert group mutations were per-resource native calls at
+  this publication; they are subsequently implemented in source by
+  FC-PAGED-KV-B3 (additive native patch 0016, staged Rust prepare/commit,
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred;
+  see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
 - **COW byte rollback (D08) remains open:** failed multi-block COW copies still
   leave already-copied spare destination blocks modified.
 - The fork shares mutable blocks; writes to shared blocks still require COW

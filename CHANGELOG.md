@@ -5,6 +5,44 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-KV-B3 Native expert group atomicity (2026-12-28)
+
+### Added
+
+- **Native expert group transaction (additive patch 0016 / C ABI):**
+  `llama_context_stream_bind_expert_group` and
+  `llama_context_stream_unbind_expert_group` validate the complete model-level
+  expert group for one routed tensor under one context execution gate and model
+  binding mutex, stage replace/unbind map/table state, commit all-or-nothing
+  with one binding-generation increment, and return status/allocation failures
+  with zero native state mutation. Existing single-resource streaming APIs and
+  C layouts are unchanged; manifest advances to **16 patches / 30 changed
+  files** on unchanged upstream `b13531` (patch 0016 SHA-256
+  `3afbc3b6...`; manifest SHA-256
+  `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`).
+- **Staged Rust provider commit (additive contract version 1):**
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`. `NativeStreamingRegistry`
+  adds side-effect-free `prepare_bind_expert_group_replacing` /
+  `prepare_unbind_group` plans and infallible generation-checked
+  `commit_bind_expert_group` / `commit_unbind_group`. Model-level
+  `Context::gpu_expert_bind_group` / `gpu_expert_unbind_group` (and callback
+  demand/restore paths) issue one native group transaction, commit the
+  prevalidated Rust plan only after native success, and quarantine fail-closed
+  if the post-native Rust commit or native/Rust outcome counts cannot be
+  proven. Legacy per-resource rollback remains only for non-atomic test
+  backends; standalone `GpuExpertStreaming` registry-only group APIs reuse
+  prepare+commit.
+
+### Validation
+
+- **NOT EXECUTED in this campaign (deferred):** compilation, native patch
+  replay/build, ABI probes, tests, benchmarks, hardware checks, GPU workloads
+  and verification scripts were not run; new unit tests, public contract
+  assertion and ignored RTX group-atomicity test are unrun. Exact deferred
+  commands and unresolved risks are in
+  [`docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+  Manual validation **NOT TESTED**; D08 remains open.
+
 ## Unreleased — FC-PAGED-KV-B2 Context memory mutation integrity (2026-12-28)
 
 ### Added
@@ -41,7 +79,9 @@ and release policy.
   contract assertions are unrun. Exact deferred commands and unresolved risks
   are in
   [`docs/evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](docs/evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
-  Manual validation **NOT TESTED**; B3/D08 remain open.
+  Manual validation **NOT TESTED**; at that publication B3/D08 remained open
+  (B3 subsequently implemented in source by FC-PAGED-KV-B3, validation
+  deferred; D08 remains open).
 
 ## Unreleased — FC-PAGED-FORK-01 populated GPU paged-KV sequence fork (2026-12-27)
 

@@ -14,8 +14,12 @@
 > `Context::memory()` mutation (B2) is now guarded and mirror coherence
 > validated in source by FC-PAGED-KV-B2
 > (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred);
-> group atomicity (B3), COW byte rollback and the remaining prerequisites
-> below remain open. The readiness verdict itself is unchanged.
+> native expert group atomicity (B3) is now implemented in source by
+> FC-PAGED-KV-B3 (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`,
+> additive patch 0016, validation deferred; see
+> [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md));
+> COW byte rollback and the remaining prerequisites below remain open. The
+> readiness verdict itself is unchanged.
 
 ## Verdict
 
@@ -71,9 +75,16 @@ declared unsupported:
    native paged tables/refcounts can diverge from Rust mirror. Either reject
    those mutators or route them through mirror-aware wrappers before scheduling
    concurrent KV work.
-3. **Per-resource group binding calls (P1):** current public safe API confines
-   group calls to a context/thread and rollback is hardened, but a future
-   multi-threaded scheduler needs one native atomic group operation.
+3. **Per-resource group binding calls (P1):** *(Update 2026-12-28,
+   FC-PAGED-KV-B3: resolved in source pending validation by additive native
+   patch 0016 `llama_context_stream_bind_expert_group` /
+   `llama_context_stream_unbind_expert_group` and staged Rust prepare/commit
+   under `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validation
+   deferred/NOT EXECUTED, see
+   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).)*
+   At the historical baseline current public safe API confined group calls to
+   a context/thread and rollback was hardened, but a future multi-threaded
+   scheduler needed one native atomic group operation.
 4. **Completion-time counter accounting (P2):** consumption counters currently
    increment after enqueue for async variants; a pipeline relying on counters
    for admission/quarantine decisions needs promotion on proven completion.
@@ -199,7 +210,7 @@ native builds, workspace/focused CPU tests (544 passed / 0 failed / 78 ignored) 
 44 RTX 3050 CUDA tests across the documented suites. Audit-only scope: no async
 job/pipeline/scheduler implementation, no source/API/ABI/pin/native patch change,
 no RAMforge edits and no model access. Findings `FC-ASYNC-F01..F10` and blockers
-B1/B2 are now implemented in source pending validation (2026-12-27/28 updates); B3/COW/sequence limits remain open; hardware fault injection/device-loss,
+B1/B2/B3 are now implemented in source pending validation (2026-12-27/28 updates); COW/sequence limits remain open; hardware fault injection/device-loss,
 live cancellation, quarantine recovery and manual validation remain untested
 (**NOT TESTED**). Provider baseline adoption readiness for RAMforge's separate
 pin-adoption/native-rebuild milestone is **Go with prerequisites** (see
@@ -248,7 +259,9 @@ accounting for dense/paged online operations and transfer bytes
 identity/epoch (`F02`), cancellation (`F03`), bounded history (`F05`),
 job-aware runtime shutdown (`F06`), event ownership validation (`F07`),
 device-loss/fault injection (`F09`), native single-call group atomicity
-(`B3`/`D03`) and paged-KV blockers (`B1`/`B2`/COW); a post-completion
+(`B3`/`D03`, now implemented in source by FC-PAGED-KV-B3 pending validation),
+paged-KV blockers (`B1`/`B2` implemented in source pending validation; COW
+byte rollback open); a post-completion
 owner-thread publication step; and RAMforge policy/admission/scheduler
 integration plus a real-model hardware validation matrix. Raw C ABI
 model-scoped mutations remain caller-serialized; the adjacent dense
