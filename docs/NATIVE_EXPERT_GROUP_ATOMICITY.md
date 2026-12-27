@@ -223,7 +223,56 @@ sides untouched and snapshots restore via the same atomic group call.
   generations, group replacement removing omitted experts, exact group
   unbind, release and clean runtime shutdown.
 
-## 5. Compatibility, boundaries and remaining work
+## 5. Affected ownership contracts and preserved invariants
+
+- **Identity and ownership records:** registered expert resources are owned by
+  the shared `NativeStreamingRegistry` keyed by exact
+  `(resource_id, resource_generation)`; `ExpertStore` holds descriptor/spec
+  metadata and the registry maps bindings `(kind, tensor, expert) -> (id,
+  generation)`. Binding never transfers payload ownership. Model-level native
+  state keeps `stream_resources`, `expert_tables`, and
+  `stream_expert_bindings`; `legacy expert_bindings` are never overlapped by
+  stream group bindings (conflict is rejected before mutation).
+- **Staged keepalives:** `PreparedExpertBindGroup` and
+  `PreparedExpertUnbindGroup` hold `Rc<ResourceCore>` keepalives while the
+  native transaction runs, so the exact resource identities/payloads cannot be
+  dropped, released or reused during native validation/commit. `ResourceCore`
+  payload destruction remains governed by the existing deferred-release,
+  lease/retention and quarantine rules; group staging does not alter refcount
+  or release-completion semantics.
+- **Failure preservation:** on validation, allocation or native error, the
+  group transaction leaves unchanged:
+  - native slot pointer data and per-slot consumption/fallback counters,
+    `tensor->expert_data`, `expert_tables`, `stream_expert_bindings`,
+    `streaming_binding_generation`, and every resource state's
+    `bound`/`binding_generation`/`slot`;
+  - Rust binding map entries, resource `bound`/`binding_generation`,
+    `binding_generation`, `bound_resources`, `live_resources` and release
+    completion trackers; the staged plan is dropped without mutation.
+  - newly created native slot tables are removed on allocation/error exit; no
+    rollback RPCs are required because failure is side-effect free.
+- **Success preservation:** a successful bind/replace clears omitted previous
+  slots/state, attaches the complete new group with exact pointers/counters,
+  swaps the staged binding map and increments both native and Rust binding
+  generations exactly once; unbind removes the exact validated group slots,
+  maps and bound states once. Rust verifies native and Rust outcome counts
+  before returning.
+- **Paged-KV ownership remains untouched:** the expert group transaction does
+  not modify `PagedKvStore` block records, `by_resource`, sequence block
+  tables/membership, `committed_tokens`, `_retentions`, native paged block
+  reference counts, or B1 fork/B2 mutation-integrity contracts. Paged-KV
+  operations continue through their existing single-call/array native APIs
+  (patch 0015 fork transaction, native register/set-sequence transactions) and
+  B2 coherence guards; no separate paged-KV multi-resource metadata group
+  requiring a new transaction was identified. D08 (destination-byte rollback
+  on later COW/copy failure) is not changed by this contract.
+- **Allocation/native-error behavior:** native `std::bad_alloc`/`length_error`
+  during staging returns `LLAMA_STREAM_ALLOCATION_FAILED` before commit with no
+  native state change; status errors map through existing `GpuError`/prefix
+  behavior; a post-native Rust commit failure or outcome count mismatch
+  quarantines fail-closed instead of guessing or freeing uncertain state.
+
+## 6. Compatibility, boundaries and remaining work
 
 - No RAMforge or Studio edits; runtime scheduling/admission/policy remain
   RAMforge responsibilities; no model-specific behavior.
