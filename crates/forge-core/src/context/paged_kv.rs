@@ -95,6 +95,21 @@ fn sequence_state_capacity(
 }
 
 impl Context {
+    fn paged_kv_legacy_guard(&self, operation: &str) -> Result<(), PagedKvError> {
+        if self.gpu_paged_kv.is_some() {
+            return Err(PagedKvError::Unsupported(format!(
+                "legacy host paged-KV operation `{operation}` is blocked while a model-level GPU paged-KV session is active; use Context::gpu_paged_kv_* provider-owned operations"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn paged_kv_has_host_blocks(&self) -> bool {
+        self.paged_kv_state
+            .as_deref()
+            .is_some_and(|state| !state.blocks.is_empty())
+    }
+
     /// Capabilities of the pinned native paged-KV boundary.
     ///
     /// This is a truthful engine-level declaration: the patched native backend
@@ -258,6 +273,7 @@ impl Context {
         table: &PagedKvBlockTable,
         blocks: &mut [PagedKvBlockMut<'_>],
     ) -> Result<PagedKvTransferReport, PagedKvError> {
+        self.paged_kv_legacy_guard("export_paged_kv")?;
         let (n_stream, expected_stream, context_v_trans, context_id, model_layers, _model_heads) =
             self.paged_kv_precondition(sequence, layout, table, false)?;
         if layout.n_layer() != model_layers {
@@ -491,6 +507,7 @@ impl Context {
         table: &PagedKvBlockTable,
         blocks: &[PagedKvBlockRef<'_>],
     ) -> Result<PagedKvTransferReport, PagedKvError> {
+        self.paged_kv_legacy_guard("import_paged_kv")?;
         let (n_stream, expected_stream, v_trans, context_id, model_layers, _model_heads) =
             self.paged_kv_precondition(sequence, layout, table, true)?;
         if layout.n_layer() != model_layers {
@@ -735,6 +752,7 @@ impl Context {
         &mut self,
         sequence: u32,
     ) -> Result<PagedKvNativeObservation, PagedKvError> {
+        self.paged_kv_legacy_guard("observe_paged_kv")?;
         let lifetime = self
             .lifetime_state()
             .map_err(|error| PagedKvError::Native(error.to_string()))?;
@@ -876,6 +894,7 @@ impl Context {
         layout: &PagedKvLayout,
     ) -> Result<PagedKvExecutionState, PagedKvError> {
         self.paged_kv_require_enabled()?;
+        self.paged_kv_legacy_guard("paged_kv_configure")?;
         self.paged_kv_require_synchronized()?;
         // Re-configuring with an already-active identical layout is harmless.
         if let Some(existing) = self.paged_kv_state.as_deref() {
@@ -995,6 +1014,7 @@ impl Context {
         blocks: Vec<PagedKvExecutionBlock>,
     ) -> Result<(), PagedKvError> {
         self.paged_kv_require_enabled()?;
+        self.paged_kv_legacy_guard("paged_kv_register_blocks")?;
         self.paged_kv_require_synchronized()?;
         let layout = self.paged_kv_execution_ref()?.layout;
         let mut seen = BTreeSet::new();
@@ -1064,6 +1084,7 @@ impl Context {
         expected_generation: u64,
     ) -> Result<(), PagedKvError> {
         self.paged_kv_require_enabled()?;
+        self.paged_kv_legacy_guard("paged_kv_unregister_block")?;
         self.paged_kv_require_synchronized()?;
         let Some(state) = self.paged_kv_state.as_deref() else {
             return Err(PagedKvError::Unsupported(
@@ -1113,6 +1134,7 @@ impl Context {
         committed_tokens: u32,
     ) -> Result<PagedKvSequenceInfo, PagedKvError> {
         self.paged_kv_require_enabled()?;
+        self.paged_kv_legacy_guard("paged_kv_set_sequence")?;
         self.paged_kv_require_synchronized()?;
         let state = self
             .paged_kv_state
@@ -1193,6 +1215,7 @@ impl Context {
         expected_generation: u64,
     ) -> Result<(), PagedKvError> {
         self.paged_kv_require_enabled()?;
+        self.paged_kv_legacy_guard("paged_kv_remove_sequence")?;
         self.paged_kv_require_synchronized()?;
         let limit = if self.kv_unified {
             self.max_parallel_seqs

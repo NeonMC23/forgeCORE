@@ -38,6 +38,7 @@ use crate::gpu::{
     GpuResourceFence, GpuRuntime, GpuStream, GpuTransfer, GpuTransferDirection, GpuTransferReport,
     GpuTransferRequest, RuntimeStreamingKeepalive,
 };
+use crate::memory::PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION;
 use crate::native_streaming::{
     NativeBindingEvidence, NativeStreamingLease, NativeStreamingLeaseMode,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
@@ -679,6 +680,52 @@ pub struct GpuPagedKvState {
     pub total_token_writes: u64,
     pub last_table_generation: u64,
     pub registry: NativeStreamingState,
+}
+
+/// Coherence verdict for the native model-level GPU paged-KV tables versus
+/// the Rust `PagedKvStore` mirror.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuPagedKvMirrorCoherence {
+    /// Native tables, block references, generations, capacities and mirror
+    /// retentions agree. `committed_tokens` in the mirror may lag native
+    /// decode progress (`mirror <= native`); provider operations reconcile it.
+    Coherent,
+    /// At least one checked invariant disagrees; provider observations and
+    /// mutations fail closed until a fresh coherent session is established.
+    Inconsistent,
+}
+
+/// Read-only mutation-integrity observation of the native/mirror pairing.
+///
+/// The provider checks registered-block and active-sequence counts, every
+/// mirrored sequence's native generation/block count/capacity/committed-token
+/// bound, and every native paged-KV block resource's generation, reference
+/// count and bound flag against the Rust mirror. `detail` names the first
+/// detected mismatch without exposing native pointers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuPagedKvMirrorIntegrityObservation {
+    pub contract_version: u32,
+    pub coherence: GpuPagedKvMirrorCoherence,
+    pub native_registered_blocks: u32,
+    pub mirrored_registered_blocks: u32,
+    pub native_active_sequences: u32,
+    pub mirrored_sequences: u32,
+    pub checked_sequences: u32,
+    pub native_committed_tokens: u64,
+    pub mirrored_committed_tokens: u64,
+    pub committed_lag_sequences: u32,
+    pub native_block_references: u64,
+    pub mirrored_block_references: u64,
+    pub detail: Option<String>,
+}
+
+impl GpuPagedKvMirrorIntegrityObservation {
+    /// True only when every native/mirror coherence invariant passed.
+    pub fn is_coherent(&self) -> bool {
+        self.coherence == GpuPagedKvMirrorCoherence::Coherent
+    }
 }
 
 /// Result of one native paged store/attention operation submission.

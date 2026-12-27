@@ -110,8 +110,9 @@ pub use gpu::expert_transfer::{
 pub use gpu::paged_kv::{
     GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvCopyObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvCowReport,
-    GpuPagedKvLayout, GpuPagedKvLayoutDerived, GpuPagedKvOpObservation,
-    GpuPagedKvSequenceObservation, GpuPagedKvState, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    GpuPagedKvLayout, GpuPagedKvLayoutDerived, GpuPagedKvMirrorCoherence,
+    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvOpObservation, GpuPagedKvSequenceObservation,
+    GpuPagedKvState, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
     CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
 };
 pub use gpu::safety::{
@@ -135,7 +136,10 @@ pub use gpu::{
     DEFAULT_GPU_BUFFER_ALIGNMENT, GPU_RUNTIME_CONTRACT_VERSION,
 };
 pub use graph::{Graph, NodeInfo, Plan, DEFAULT_GRAPH_CAPACITY};
-pub use memory::{Memory, SeqState, State};
+pub use memory::{
+    Memory, MemoryMutationIntegrityObservation, MemoryMutationPolicy, SeqState, State,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+};
 pub use model::{
     GpuLayers, LayerStagingPlan, Model, ModelLoadMode, ModelOptions, PageReleaseResult, PageSample,
     PageSampleStatus, SplitMode, TensorMappingInfo, TensorStorageInfo,

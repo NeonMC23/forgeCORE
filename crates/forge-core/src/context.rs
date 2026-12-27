@@ -39,7 +39,10 @@ use crate::gpu::safety::{
     GpuFailureSource, GpuRecoveryRequirement, GpuScopeHealth,
 };
 use crate::gpu::{GpuDeviceId, GpuError, GpuEvent, GpuResourceFence, GpuRuntime};
-use crate::memory::{Memory, SeqState, State};
+use crate::memory::{
+    Memory, MemoryMutationIntegrityObservation, MemoryMutationPolicy, SeqState, State,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+};
 use crate::model::{Model, ModelInner, TensorMappingInfo};
 use crate::residency::ContextLifetimeState;
 use crate::streaming::StreamingObserverState;
@@ -570,6 +573,7 @@ pub struct Context {
     paged_kv_state: Option<Box<paged_kv::PagedKvExecution>>,
     gpu_expert_streaming: Option<Rc<RefCell<crate::gpu::expert::ContextGpuExpertStreaming>>>,
     gpu_paged_kv: Option<Box<gpu_paged_kv::ContextGpuPagedKv>>,
+    memory_mutation_rejections: Rc<Cell<u64>>,
     cuda_event_runtime_epoch: Cell<Option<u64>>,
 }
 
@@ -1130,6 +1134,7 @@ impl Context {
                 paged_kv_state: None,
                 gpu_expert_streaming: None,
                 gpu_paged_kv: None,
+                memory_mutation_rejections: Rc::new(Cell::new(0)),
                 cuda_event_runtime_epoch: Cell::new(None),
             })
         }
@@ -1681,11 +1686,51 @@ impl Context {
         }
     }
 
+    /// Read-only mutation-integrity policy for this context. When a
+    /// model-level GPU paged-KV session is active, generic
+    /// [`Memory`] mutations fail closed (and `clear` performs no native
+    /// mutation) because provider-owned sequence/block state and its Rust
+    /// mirror must remain coherent; use the `gpu_paged_kv_*` APIs instead.
+    pub fn memory_mutation_integrity(&self) -> MemoryMutationIntegrityObservation {
+        let policy = if self.gpu_paged_kv.is_some() {
+            MemoryMutationPolicy::ProviderOwnedPagedKv
+        } else {
+            MemoryMutationPolicy::Native
+        };
+        let provider_owned = policy == MemoryMutationPolicy::ProviderOwnedPagedKv;
+        MemoryMutationIntegrityObservation {
+            contract_version: PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+            context_id: self.context_id,
+            policy,
+            direct_mutations_allowed: !provider_owned,
+            provider_owned_mutations_required: provider_owned,
+            paged_kv_session_active: provider_owned,
+            rejected_generic_mutation_attempts: self.memory_mutation_rejections.get(),
+        }
+    }
+
+    /// Refuse generic state serialization/import while a model-level GPU
+    /// paged-KV session is active: native paged external KV does not support
+    /// state serialization/import, and a generic import would bypass the
+    /// provider mirror. Returns a typed state error before any native call.
+    fn ensure_state_io_allowed(&self, operation: &str) -> Result<()> {
+        if self.gpu_paged_kv.is_some() {
+            return Err(Error::state(format!(
+                "{operation} refused: native state serialization/import is unsupported and blocked while a model-level GPU paged-KV session is active; use the gpu_paged_kv_* lifecycle APIs"
+            )));
+        }
+        Ok(())
+    }
+
     /// Borrow this context's native memory (KV cache) object for
     /// sequence operations. Returns [`None`] when the model
     /// architecture has no memory object (BERT-family encoders):
     /// sequence surgery is meaningless there, while state snapshots
     /// still work (they carry just the architecture tag).
+    ///
+    /// Read-only queries remain available while a model-level GPU paged-KV
+    /// session is active, but all mutation methods on the returned handle
+    /// fail closed; see [`Context::memory_mutation_integrity`].
     pub fn memory(&mut self) -> Option<Memory<'_>> {
         if self.ensure_usable().is_err() {
             return None;
@@ -1697,6 +1742,11 @@ impl Context {
         if raw.is_null() {
             None
         } else {
+            let mutation_policy = if self.gpu_paged_kv.is_some() {
+                MemoryMutationPolicy::ProviderOwnedPagedKv
+            } else {
+                MemoryMutationPolicy::Native
+            };
             Some(Memory::borrow(
                 raw,
                 self.n_seq_max,
@@ -1704,6 +1754,9 @@ impl Context {
                 self.kv_unified,
                 self.dsv4_memory,
                 self.shift_allowed,
+                self.context_id,
+                mutation_policy,
+                Rc::clone(&self.memory_mutation_rejections),
             ))
         }
     }
@@ -1717,6 +1770,7 @@ impl Context {
     /// RAMforge must not mistake it for residency.
     pub fn state_size(&mut self) -> Result<u64> {
         self.ensure_usable()?;
+        self.ensure_state_io_allowed("state_size")?;
         // SAFETY: raw is a live context; the native query catches its
         // own failures internally and reports 0, which is never a
         // valid state size (even an empty cache serializes headers).
@@ -1732,6 +1786,7 @@ impl Context {
     /// decode or sequence op can change the state between them.
     pub fn export_state(&mut self) -> Result<State> {
         self.ensure_usable()?;
+        self.ensure_state_io_allowed("export_state")?;
         let size = usize::try_from(self.state_size()?)
             .map_err(|_| Error::state("native state size exceeds addressable memory"))?;
         let mut bytes = vec![0u8; size];
@@ -1757,6 +1812,7 @@ impl Context {
     /// empty (native clears before reporting the error).
     pub fn import_state(&mut self, state: &State) -> Result<()> {
         self.ensure_usable()?;
+        self.ensure_state_io_allowed("import_state")?;
         let bytes = state.as_bytes();
         // SAFETY: raw is a live context; the slice is borrowed for the
         // call; native reads at most `len` (overrun throws internally,
@@ -1778,6 +1834,7 @@ impl Context {
     pub fn seq_state_size(&mut self, seq: SeqId) -> Result<u64> {
         let id = self.check_state_seq(seq, "seq_state_size")?;
         self.ensure_usable()?;
+        self.ensure_state_io_allowed("seq_state_size")?;
         // SAFETY: as in `state_size`; the id satisfies the general
         // bound, which collapses to `n_seq_max` on DeepSeek-V4 (its
         // export asserts that bound via the inner position query).
@@ -1796,6 +1853,7 @@ impl Context {
     /// same model.
     pub fn export_seq_state(&mut self, seq: SeqId) -> Result<SeqState> {
         self.ensure_usable()?;
+        self.ensure_state_io_allowed("export_seq_state")?;
         let id = self.check_state_seq(seq, "export_seq_state")?;
         let size = usize::try_from(self.seq_state_size(seq)?)
             .map_err(|_| Error::state("native sequence state size exceeds addressable memory"))?;
@@ -1819,6 +1877,7 @@ impl Context {
     /// byte-consumption rule as [`Context::import_state`].
     pub fn import_seq_state(&mut self, seq: SeqId, state: &SeqState) -> Result<()> {
         self.ensure_usable()?;
+        self.ensure_state_io_allowed("import_seq_state")?;
         // Tight bound (not the general unified one): restore asserts
         // `n_seq_max` on DSV4/recurrent implementations.
         if seq >= self.n_seq_max {

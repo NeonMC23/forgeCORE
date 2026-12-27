@@ -55,8 +55,44 @@
 use crate::batch::SeqId;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::os::raw::c_int;
+use std::rc::Rc;
+
+/// Version of the mutation-integrity contract shared by generic
+/// [`Memory`] mutation paths and model-level GPU paged-KV mirror coherence.
+pub const PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION: u32 = 1;
+
+/// Mutation policy of a borrowed [`Memory`] handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MemoryMutationPolicy {
+    /// Generic native memory mutations are delegated to upstream memory.
+    Native,
+    /// A model-level GPU paged-KV session owns sequence/block state and its
+    /// Rust mirror: generic `Memory` mutations fail closed without native
+    /// side effects; callers must use the provider-owned `gpu_paged_kv_*`
+    /// APIs (which validate generations, update native state and commit the
+    /// Rust mirror atomically).
+    ProviderOwnedPagedKv,
+}
+
+/// Read-only observation of the active mutation-integrity policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MemoryMutationIntegrityObservation {
+    pub contract_version: u32,
+    pub context_id: u64,
+    pub policy: MemoryMutationPolicy,
+    pub direct_mutations_allowed: bool,
+    pub provider_owned_mutations_required: bool,
+    pub paged_kv_session_active: bool,
+    /// Number of generic mutation attempts refused by the guard since context
+    /// open. Read-only queries and provider-owned paged-KV operations do not
+    /// increment this counter.
+    pub rejected_generic_mutation_attempts: u64,
+}
 
 /// Largest accepted absolute position shift.
 ///
@@ -79,6 +115,9 @@ pub struct Memory<'a> {
     kv_unified: bool,
     dsv4_memory: bool,
     shift_allowed: bool,
+    context_id: u64,
+    mutation_policy: MemoryMutationPolicy,
+    rejected_mutations: Rc<Cell<u64>>,
     // Exclusive borrow of the owning context: the native object stays
     // alive exactly while this handle does, and no decode or state op
     // can interleave with a sequence op.
@@ -86,6 +125,7 @@ pub struct Memory<'a> {
 }
 
 impl<'a> Memory<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn borrow(
         raw: forge_sys::llama_memory_t,
         n_seq_max: u32,
@@ -93,6 +133,9 @@ impl<'a> Memory<'a> {
         kv_unified: bool,
         dsv4_memory: bool,
         shift_allowed: bool,
+        context_id: u64,
+        mutation_policy: MemoryMutationPolicy,
+        rejected_mutations: Rc<Cell<u64>>,
     ) -> Self {
         Self {
             raw,
@@ -101,8 +144,44 @@ impl<'a> Memory<'a> {
             kv_unified,
             dsv4_memory,
             shift_allowed,
+            context_id,
+            mutation_policy,
+            rejected_mutations,
             _borrow: PhantomData,
         }
+    }
+
+    /// Active mutation policy for this borrowed memory handle.
+    pub fn mutation_policy(&self) -> MemoryMutationPolicy {
+        self.mutation_policy
+    }
+
+    /// Read-only mutation-integrity observation for the owning context.
+    pub fn mutation_integrity(&self) -> MemoryMutationIntegrityObservation {
+        let provider_owned = self.mutation_policy == MemoryMutationPolicy::ProviderOwnedPagedKv;
+        MemoryMutationIntegrityObservation {
+            contract_version: PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+            context_id: self.context_id,
+            policy: self.mutation_policy,
+            direct_mutations_allowed: !provider_owned,
+            provider_owned_mutations_required: provider_owned,
+            paged_kv_session_active: provider_owned,
+            rejected_generic_mutation_attempts: self.rejected_mutations.get(),
+        }
+    }
+
+    /// Enforce the mutation-integrity policy before any native call. When
+    /// provider-owned GPU paged-KV is active this records the rejected attempt
+    /// and returns a typed error with zero native side effects.
+    fn ensure_mutation_allowed(&self, operation: &str) -> Result<()> {
+        if self.mutation_policy == MemoryMutationPolicy::ProviderOwnedPagedKv {
+            self.rejected_mutations
+                .set(self.rejected_mutations.get().saturating_add(1));
+            return Err(Error::memory(format!(
+                "{operation} refused: direct Context::memory() mutation is blocked while a model-level GPU paged-KV session is active; use Context::gpu_paged_kv_* provider-owned sequence/block operations (no native side effect performed)"
+            )));
+        }
+        Ok(())
     }
 
     /// Exclusive upper bound for sequence ids on the general
@@ -161,11 +240,30 @@ impl<'a> Memory<'a> {
     /// Clear all sequences. `data == true` additionally zeroes the
     /// data buffers (slower; leaves no stale rows behind), matching
     /// the native flag exactly.
+    ///
+    /// When the mutation-integrity policy is
+    /// [`MemoryMutationPolicy::ProviderOwnedPagedKv`] this legacy signature
+    /// cannot return an error: the call performs **no native mutation** and
+    /// increments `rejected_generic_mutation_attempts`. Use [`Self::try_clear`]
+    /// for an explicit typed refusal.
     pub fn clear(&mut self, data: bool) {
+        if self.ensure_mutation_allowed("clear").is_err() {
+            return;
+        }
         // SAFETY: raw is a live memory object borrowed from a live
         // context; the native call null-checks, holds no preconditions
         // callers can violate, and cannot fail.
         unsafe { forge_sys::llama_memory_clear(self.raw, data) };
+    }
+
+    /// Fallible counterpart of [`Self::clear`]. Under provider-owned paged-KV
+    /// policy it returns a typed [`Error::memory`] without native side
+    /// effects; otherwise it performs the same native clear as `clear`.
+    pub fn try_clear(&mut self, data: bool) -> Result<()> {
+        self.ensure_mutation_allowed("clear")?;
+        // SAFETY: as in `clear`; the guard ran before any native call.
+        unsafe { forge_sys::llama_memory_clear(self.raw, data) };
+        Ok(())
     }
 
     /// Remove positions `[start, end)` of `seq` (`end == None` removes
@@ -175,6 +273,7 @@ impl<'a> Memory<'a> {
     /// of their state; DSV4 supports only full-tail removal), which
     /// surfaces as [`Error::memory`].
     pub fn remove_range(&mut self, seq: SeqId, start: u32, end: Option<u32>) -> Result<()> {
+        self.ensure_mutation_allowed("remove_range")?;
         let id = self.check_seq(seq, self.seq_limit(), "remove_range")?;
         let (p0, p1) = Self::check_range(start, end, "remove_range")?;
         // SAFETY: raw is live; seq/range pre-validated (the native
@@ -197,6 +296,7 @@ impl<'a> Memory<'a> {
     /// cross-stream copies (both verified), so only full copies have
     /// a uniform contract. Copying a sequence onto itself is a no-op.
     pub fn copy_seq(&mut self, src: SeqId, dst: SeqId) -> Result<()> {
+        self.ensure_mutation_allowed("copy_seq")?;
         let limit = self.seq_limit();
         let s = self.check_seq(src, limit, "copy_seq")?;
         let d = self.check_seq(dst, limit, "copy_seq")?;
@@ -213,6 +313,7 @@ impl<'a> Memory<'a> {
     /// Remove every sequence except `seq`. Requires `seq < n_seq_max`
     /// even on unified caches (see the module docs).
     pub fn keep_seq(&mut self, seq: SeqId) -> Result<()> {
+        self.ensure_mutation_allowed("keep_seq")?;
         let id = self.check_seq(seq, self.n_seq_max, "keep_seq")?;
         // SAFETY: raw is live; the id satisfies the tightest bound
         // any implementation asserts.
@@ -238,6 +339,7 @@ impl<'a> Memory<'a> {
         end: Option<u32>,
         delta: i32,
     ) -> Result<()> {
+        self.ensure_mutation_allowed("shift_positions")?;
         let id = self.check_seq(seq, self.seq_limit(), "shift_positions")?;
         let (p0, p1) = Self::check_range(start, end, "shift_positions")?;
         if delta == 0 {
@@ -297,6 +399,7 @@ impl<'a> Memory<'a> {
         end: Option<u32>,
         divisor: u32,
     ) -> Result<()> {
+        self.ensure_mutation_allowed("scale_positions")?;
         let id = self.check_seq(seq, self.seq_limit(), "scale_positions")?;
         let (p0, p1) = Self::check_range(start, end, "scale_positions")?;
         if divisor == 0 {
