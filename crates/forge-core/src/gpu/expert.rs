@@ -27,7 +27,8 @@ use crate::native_streaming::{
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingOwnership,
     NativeStreamingPlacement, NativeStreamingRegistry, NativeStreamingReleaseCompletion,
     NativeStreamingReleaseOutcome, NativeStreamingResourceDescriptor, NativeStreamingResourceRef,
-    NativeStreamingRetention, NativeStreamingState,
+    NativeStreamingRetention, NativeStreamingState, PreparedExpertBindGroup,
+    PreparedExpertUnbindGroup,
 };
 use crate::streaming::{StreamingBindOutcome, StreamingError, StreamingResourceKind};
 use crate::tensor::Tensor;
@@ -40,6 +41,19 @@ pub const CUDA_EXPERT_STREAMING_CONTRACT_VERSION: u32 = 1;
 
 /// Version of the callback-scoped CUDA expert demand contract.
 pub const CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION: u32 = 1;
+
+/// Version of the native model-level expert group atomicity contract.
+///
+/// Model-level group bind/replace/unbind is issued as one native transaction
+/// (`llama_context_stream_bind_expert_group` /
+/// `llama_context_stream_unbind_expert_group`): native validates the complete
+/// tensor group under one context execution gate and model binding mutex,
+/// stages map/table state and commits all-or-nothing. Rust stages its binding
+/// plan without mutation, invokes the native transaction, then commits the
+/// prevalidated plan; any native failure leaves both sides untouched, and an
+/// unprovable post-native Rust commit or outcome mismatch quarantines the
+/// registry fail-closed.
+pub const NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION: u32 = 1;
 
 /// Result of one callback-scoped synchronous host-to-device expert upload.
 ///
@@ -639,6 +653,30 @@ impl ExpertStore {
         Ok((spec, bound))
     }
 
+    pub(crate) fn prepare_bind_expert_group_replacing(
+        &self,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<PreparedExpertBindGroup, GpuError> {
+        self.registry
+            .prepare_bind_expert_group_replacing(
+                tensor_name,
+                resources,
+                expected_binding_generation,
+            )
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn commit_bind_expert_group(
+        &self,
+        prepared: PreparedExpertBindGroup,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.registry
+            .commit_bind_expert_group(prepared)
+            .map_err(map_streaming_error)
+    }
+
     pub(crate) fn bind_expert_group_replacing(
         &self,
         tensor_name: &str,
@@ -647,6 +685,25 @@ impl ExpertStore {
     ) -> Result<StreamingBindOutcome, GpuError> {
         self.registry
             .bind_expert_group_replacing(tensor_name, resources, expected_binding_generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn prepare_unbind_group(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<PreparedExpertUnbindGroup, GpuError> {
+        self.registry
+            .prepare_unbind_group(resources, expected_binding_generation)
+            .map_err(map_streaming_error)
+    }
+
+    pub(crate) fn commit_unbind_group(
+        &self,
+        prepared: PreparedExpertUnbindGroup,
+    ) -> Result<StreamingBindOutcome, GpuError> {
+        self.registry
+            .commit_unbind_group(prepared)
             .map_err(map_streaming_error)
     }
 
@@ -1729,6 +1786,14 @@ impl Drop for GpuExpertStreaming {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NativeGroupTransactionOutcome {
+    bound_count: u64,
+    replaced_count: u64,
+    removed_count: u64,
+    copied_bytes: u64,
+}
+
 trait ExpertBindingBackend {
     fn bind(
         &self,
@@ -1740,6 +1805,34 @@ trait ExpertBindingBackend {
         raw_ctx: *mut forge_sys::llama_context,
         reference: NativeStreamingResourceRef,
     ) -> Result<(), GpuError>;
+
+    /// Whether `bind_expert_group` / `unbind_expert_group` are single native
+    /// transactions that either fully succeed or leave native state untouched.
+    fn supports_atomic_group_transaction(&self) -> bool {
+        false
+    }
+
+    fn bind_expert_group(
+        &self,
+        _raw_ctx: *mut forge_sys::llama_context,
+        _tensor_name: &str,
+        _resources: &[NativeStreamingResourceRef],
+    ) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+        Err(GpuError::Internal(
+            "expert binding backend does not implement native group transactions".to_string(),
+        ))
+    }
+
+    fn unbind_expert_group(
+        &self,
+        _raw_ctx: *mut forge_sys::llama_context,
+        _tensor_name: &str,
+        _resources: &[NativeStreamingResourceRef],
+    ) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+        Err(GpuError::Internal(
+            "expert binding backend does not implement native group transactions".to_string(),
+        ))
+    }
 }
 
 struct NativeModelBindingBackend;
@@ -1793,6 +1886,105 @@ fn native_stream_unbind(
     }
 }
 
+fn native_stream_group_refs(
+    resources: &[NativeStreamingResourceRef],
+) -> Vec<forge_sys::llama_stream_resource_ref> {
+    resources
+        .iter()
+        .map(|reference| forge_sys::llama_stream_resource_ref {
+            resource_id: reference.resource_id,
+            generation: reference.resource_generation,
+            kind: forge_sys::stream::RESOURCE_EXPERT,
+            reserved: 0,
+        })
+        .collect()
+}
+
+fn native_group_outcome(
+    out: &forge_sys::llama_stream_bind_result,
+) -> NativeGroupTransactionOutcome {
+    NativeGroupTransactionOutcome {
+        bound_count: out.bound_count,
+        replaced_count: out.replaced_count,
+        removed_count: out.removed_count,
+        copied_bytes: out.copied_bytes,
+    }
+}
+
+fn native_stream_bind_expert_group(
+    raw_ctx: *mut forge_sys::llama_context,
+    tensor_name: &str,
+    resources: &[NativeStreamingResourceRef],
+) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+    if resources.is_empty() {
+        return Err(GpuError::InvalidArgument(
+            "expert group transaction requires at least one resource".to_string(),
+        ));
+    }
+    let name = CString::new(tensor_name).map_err(|_| {
+        GpuError::InvalidArgument("tensor name contains an interior NUL".to_string())
+    })?;
+    let native_refs = native_stream_group_refs(resources);
+    let mut out = forge_sys::llama_stream_bind_result::default();
+    let status = unsafe {
+        forge_sys::llama_context_stream_bind_expert_group(
+            raw_ctx,
+            name.as_ptr(),
+            native_refs.as_ptr(),
+            native_refs.len(),
+            0,
+            &mut out,
+        )
+    };
+    if status != forge_sys::stream::OK {
+        return Err(map_native_stream_status(
+            "bind_expert_group",
+            status,
+            resources
+                .first()
+                .map_or(0, |reference| reference.resource_id),
+        ));
+    }
+    Ok(Some(native_group_outcome(&out)))
+}
+
+fn native_stream_unbind_expert_group(
+    raw_ctx: *mut forge_sys::llama_context,
+    tensor_name: &str,
+    resources: &[NativeStreamingResourceRef],
+) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+    if resources.is_empty() {
+        return Err(GpuError::InvalidArgument(
+            "expert group transaction requires at least one resource".to_string(),
+        ));
+    }
+    let name = CString::new(tensor_name).map_err(|_| {
+        GpuError::InvalidArgument("tensor name contains an interior NUL".to_string())
+    })?;
+    let native_refs = native_stream_group_refs(resources);
+    let mut out = forge_sys::llama_stream_bind_result::default();
+    let status = unsafe {
+        forge_sys::llama_context_stream_unbind_expert_group(
+            raw_ctx,
+            name.as_ptr(),
+            native_refs.as_ptr(),
+            native_refs.len(),
+            0,
+            &mut out,
+        )
+    };
+    if status != forge_sys::stream::OK {
+        return Err(map_native_stream_status(
+            "unbind_expert_group",
+            status,
+            resources
+                .first()
+                .map_or(0, |reference| reference.resource_id),
+        ));
+    }
+    Ok(Some(native_group_outcome(&out)))
+}
+
 impl ExpertBindingBackend for NativeModelBindingBackend {
     fn bind(
         &self,
@@ -1808,6 +2000,28 @@ impl ExpertBindingBackend for NativeModelBindingBackend {
         reference: NativeStreamingResourceRef,
     ) -> Result<(), GpuError> {
         native_stream_unbind(raw_ctx, reference)
+    }
+
+    fn supports_atomic_group_transaction(&self) -> bool {
+        true
+    }
+
+    fn bind_expert_group(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+    ) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+        native_stream_bind_expert_group(raw_ctx, tensor_name, resources)
+    }
+
+    fn unbind_expert_group(
+        &self,
+        raw_ctx: *mut forge_sys::llama_context,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+    ) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+        native_stream_unbind_expert_group(raw_ctx, tensor_name, resources)
     }
 }
 
@@ -2208,6 +2422,45 @@ impl ContextGpuExpertStreaming {
         }
     }
 
+    fn fail_closed_group_commit(&self, operation: &str, error: impl std::fmt::Display) -> GpuError {
+        let message = format!(
+            "native {operation} committed but Rust registry transaction could not be proven: {error}"
+        );
+        self.store.registry.mark_binding_inconsistency(&message);
+        GpuError::Internal(message)
+    }
+
+    fn verify_native_group_outcome(
+        &self,
+        operation: &str,
+        outcome: &StreamingBindOutcome,
+        native: Option<NativeGroupTransactionOutcome>,
+    ) -> Result<(), GpuError> {
+        let Some(native) = native else {
+            return Ok(());
+        };
+        if native.bound_count != outcome.bound_count
+            || native.replaced_count != outcome.replaced_count
+            || native.removed_count != outcome.removed_count
+            || native.copied_bytes != outcome.copied_bytes
+        {
+            let message = format!(
+                "native {operation} outcome mismatch: native bound/replaced/removed/copied = {}/{}/{}/{}, Rust registry = {}/{}/{}/{}",
+                native.bound_count,
+                native.replaced_count,
+                native.removed_count,
+                native.copied_bytes,
+                outcome.bound_count,
+                outcome.replaced_count,
+                outcome.removed_count,
+                outcome.copied_bytes,
+            );
+            self.store.registry.mark_binding_inconsistency(&message);
+            return Err(GpuError::Internal(message));
+        }
+        Ok(())
+    }
+
     fn bind_expert_group_with_backend<B: ExpertBindingBackend>(
         &mut self,
         backend: &B,
@@ -2218,6 +2471,29 @@ impl ContextGpuExpertStreaming {
     ) -> Result<StreamingBindOutcome, GpuError> {
         if raw_ctx.is_null() {
             return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        if backend.supports_atomic_group_transaction() {
+            let prepared = self.store.prepare_bind_expert_group_replacing(
+                tensor_name,
+                resources,
+                expected_binding_generation,
+            )?;
+            let native = match backend.bind_expert_group(raw_ctx, tensor_name, resources) {
+                Ok(native) => native,
+                Err(error) => {
+                    // The native transaction is all-or-nothing and the staged
+                    // Rust plan has not been committed; discard both sides.
+                    return Err(error);
+                }
+            };
+            let outcome = match self.store.commit_bind_expert_group(prepared) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    return Err(self.fail_closed_group_commit("bind_expert_group", error));
+                }
+            };
+            self.verify_native_group_outcome("bind_expert_group", &outcome, native)?;
+            return Ok(outcome);
         }
         let previous = self.store.bound_refs_for_tensor(tensor_name)?;
         let outcome = self.store.bind_expert_group_replacing(
@@ -2309,6 +2585,27 @@ impl ContextGpuExpertStreaming {
     ) -> Result<StreamingBindOutcome, GpuError> {
         if raw_ctx.is_null() {
             return Err(GpuError::InvalidArgument("null llama context".to_string()));
+        }
+        if backend.supports_atomic_group_transaction() {
+            let prepared = self
+                .store
+                .prepare_unbind_group(resources, expected_binding_generation)?;
+            let native = match backend.unbind_expert_group(raw_ctx, tensor_name, resources) {
+                Ok(native) => native,
+                Err(error) => {
+                    // Native rejected the complete unbind transaction; the
+                    // staged Rust plan is discarded without any state change.
+                    return Err(error);
+                }
+            };
+            let outcome = match self.store.commit_unbind_group(prepared) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    return Err(self.fail_closed_group_commit("unbind_expert_group", error));
+                }
+            };
+            self.verify_native_group_outcome("unbind_expert_group", &outcome, native)?;
+            return Ok(outcome);
         }
         // Snapshot the complete pre-call binding for this tensor so rollback
         // after a mid-group native failure restores omitted resources too.
@@ -2800,6 +3097,361 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    struct FakeAtomicBindingBackend {
+        fail_bind: bool,
+        fail_unbind: bool,
+        outcome_override: Option<NativeGroupTransactionOutcome>,
+        bind_group_calls: std::cell::RefCell<Vec<(String, Vec<NativeStreamingResourceRef>)>>,
+        unbind_group_calls: std::cell::RefCell<Vec<(String, Vec<NativeStreamingResourceRef>)>>,
+        per_resource_calls: std::cell::RefCell<u32>,
+    }
+
+    impl FakeAtomicBindingBackend {
+        fn new(fail_bind: bool, fail_unbind: bool) -> Self {
+            Self {
+                fail_bind,
+                fail_unbind,
+                outcome_override: None,
+                bind_group_calls: std::cell::RefCell::new(Vec::new()),
+                unbind_group_calls: std::cell::RefCell::new(Vec::new()),
+                per_resource_calls: std::cell::RefCell::new(0),
+            }
+        }
+    }
+
+    impl ExpertBindingBackend for FakeAtomicBindingBackend {
+        fn bind(
+            &self,
+            _raw_ctx: *mut forge_sys::llama_context,
+            _reference: NativeStreamingResourceRef,
+        ) -> Result<(), GpuError> {
+            *self.per_resource_calls.borrow_mut() += 1;
+            Ok(())
+        }
+
+        fn unbind(
+            &self,
+            _raw_ctx: *mut forge_sys::llama_context,
+            _reference: NativeStreamingResourceRef,
+        ) -> Result<(), GpuError> {
+            *self.per_resource_calls.borrow_mut() += 1;
+            Ok(())
+        }
+
+        fn supports_atomic_group_transaction(&self) -> bool {
+            true
+        }
+
+        fn bind_expert_group(
+            &self,
+            _raw_ctx: *mut forge_sys::llama_context,
+            tensor_name: &str,
+            resources: &[NativeStreamingResourceRef],
+        ) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+            self.bind_group_calls
+                .borrow_mut()
+                .push((tensor_name.to_string(), resources.to_vec()));
+            if self.fail_bind {
+                return Err(GpuError::Internal(
+                    "injected atomic bind group failure".to_string(),
+                ));
+            }
+            Ok(self.outcome_override)
+        }
+
+        fn unbind_expert_group(
+            &self,
+            _raw_ctx: *mut forge_sys::llama_context,
+            tensor_name: &str,
+            resources: &[NativeStreamingResourceRef],
+        ) -> Result<Option<NativeGroupTransactionOutcome>, GpuError> {
+            self.unbind_group_calls
+                .borrow_mut()
+                .push((tensor_name.to_string(), resources.to_vec()));
+            if self.fail_unbind {
+                return Err(GpuError::Internal(
+                    "injected atomic unbind group failure".to_string(),
+                ));
+            }
+            Ok(self.outcome_override)
+        }
+    }
+
+    #[test]
+    fn context_atomic_group_transaction_uses_single_call_and_preserves_failure_state() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let a = test_descriptor(171, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let b = test_descriptor(172, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        let c = test_descriptor(173, 1, TEST_TENSOR, 0, 2, 4, [8, 4]);
+        for descriptor in [&a, &b, &c] {
+            register_valid(&mut store, &runtime, device, descriptor).expect("register resource");
+        }
+        let ref_a = NativeStreamingResourceRef::new(171, 1);
+        let ref_b = NativeStreamingResourceRef::new(172, 1);
+        let ref_c = NativeStreamingResourceRef::new(173, 1);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a], 0)
+            .expect("bind initial group");
+        let mut streaming = test_context_streaming(store);
+
+        let failed_bind = FakeAtomicBindingBackend::new(true, false);
+        let error = streaming
+            .bind_expert_group_with_backend(
+                &failed_bind,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b, ref_c],
+                0,
+            )
+            .expect_err("atomic bind group failure must surface");
+        assert!(
+            matches!(error, GpuError::Internal(ref message)
+                if message.contains("injected atomic bind group failure")),
+            "{error:?}"
+        );
+        assert_eq!(
+            streaming
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a]
+        );
+        assert!(streaming.observation(171, 1).unwrap().bound);
+        assert!(!streaming.observation(172, 1).unwrap().bound);
+        assert!(!streaming.observation(173, 1).unwrap().bound);
+        {
+            let calls = failed_bind.bind_group_calls.borrow();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, TEST_TENSOR);
+            assert_eq!(calls[0].1, vec![ref_b, ref_c]);
+        }
+        assert_eq!(*failed_bind.per_resource_calls.borrow(), 0);
+        assert_eq!(
+            streaming.safety_observation().health,
+            GpuScopeHealth::Healthy
+        );
+
+        let bind_backend = FakeAtomicBindingBackend::new(false, false);
+        let outcome = streaming
+            .bind_expert_group_with_backend(
+                &bind_backend,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b, ref_c],
+                0,
+            )
+            .expect("single-call group replacement");
+        assert_eq!(outcome.bound_count, 2);
+        assert_eq!(outcome.replaced_count, 0);
+        assert_eq!(outcome.removed_count, 1);
+        assert_eq!(
+            streaming
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_b, ref_c]
+        );
+        assert_eq!(bind_backend.bind_group_calls.borrow().len(), 1);
+        assert_eq!(*bind_backend.per_resource_calls.borrow(), 0);
+
+        let failed_unbind = FakeAtomicBindingBackend::new(false, true);
+        let error = streaming
+            .unbind_expert_group_with_backend(
+                &failed_unbind,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b, ref_c],
+                0,
+            )
+            .expect_err("atomic unbind group failure must surface");
+        assert!(
+            matches!(error, GpuError::Internal(ref message)
+                if message.contains("injected atomic unbind group failure")),
+            "{error:?}"
+        );
+        assert_eq!(
+            streaming
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_b, ref_c]
+        );
+        {
+            let calls = failed_unbind.unbind_group_calls.borrow();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, TEST_TENSOR);
+            assert_eq!(calls[0].1, vec![ref_b, ref_c]);
+        }
+        assert_eq!(*failed_unbind.per_resource_calls.borrow(), 0);
+        assert_eq!(
+            streaming.safety_observation().health,
+            GpuScopeHealth::Healthy
+        );
+
+        let unbind_backend = FakeAtomicBindingBackend::new(false, false);
+        let outcome = streaming
+            .unbind_expert_group_with_backend(
+                &unbind_backend,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b, ref_c],
+                0,
+            )
+            .expect("single-call group unbind");
+        assert_eq!(outcome.bound_count, 0);
+        assert_eq!(outcome.removed_count, 2);
+        assert!(streaming
+            .bound_refs_for_tensor(TEST_TENSOR)
+            .expect("bound refs")
+            .is_empty());
+        assert_eq!(unbind_backend.unbind_group_calls.borrow().len(), 1);
+        assert_eq!(*unbind_backend.per_resource_calls.borrow(), 0);
+    }
+
+    #[test]
+    fn expert_group_staging_is_side_effect_free_and_stale_commit_fails_closed() {
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let a = test_descriptor(181, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let b = test_descriptor(182, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        for descriptor in [&a, &b] {
+            register_valid(&mut store, &runtime, device, descriptor).expect("register resource");
+        }
+        let ref_a = NativeStreamingResourceRef::new(181, 1);
+        let ref_b = NativeStreamingResourceRef::new(182, 1);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a], 0)
+            .expect("bind initial group");
+        let generation = store.state().binding_generation;
+        let error = store
+            .prepare_bind_expert_group_replacing(
+                TEST_TENSOR,
+                &[ref_b, NativeStreamingResourceRef::new(182, 2)],
+                0,
+            )
+            .expect_err("stale second member must reject complete group");
+        assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+        assert_eq!(store.state().binding_generation, generation);
+        assert_eq!(
+            store
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a]
+        );
+        assert!(!store.observation(182, 1).expect("observation").bound);
+
+        let staged = store
+            .prepare_bind_expert_group_replacing(TEST_TENSOR, &[ref_b], 0)
+            .expect("stage bind group replacement");
+        assert_eq!(
+            store
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a]
+        );
+        assert_eq!(store.state().binding_generation, generation);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a], 0)
+            .expect("intervening generation change");
+        let changed_generation = store.state().binding_generation;
+        let error = store
+            .commit_bind_expert_group(staged)
+            .expect_err("stale staged commit must fail closed");
+        assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+        assert_eq!(store.state().binding_generation, changed_generation);
+        assert_eq!(
+            store
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a]
+        );
+        assert!(!store.observation(182, 1).expect("observation").bound);
+
+        let staged_unbind = store
+            .prepare_unbind_group(&[ref_a], 0)
+            .expect("stage unbind group");
+        assert_eq!(
+            store
+                .bound_refs_for_tensor(TEST_TENSOR)
+                .expect("bound refs"),
+            vec![ref_a]
+        );
+        let error = store
+            .prepare_unbind_group(&[ref_a, ref_b], 0)
+            .expect_err("unbound member must reject complete unbind");
+        assert!(matches!(error, GpuError::NotBound(_)), "{error:?}");
+        let outcome = store
+            .commit_unbind_group(staged_unbind)
+            .expect("commit staged unbind");
+        assert_eq!(outcome.removed_count, 1);
+        assert!(store
+            .bound_refs_for_tensor(TEST_TENSOR)
+            .expect("bound refs")
+            .is_empty());
+    }
+
+    #[test]
+    fn context_group_outcome_mismatch_quarantines_registry_in_child() {
+        if std::env::var_os("FORGE_FC_B3_OUTCOME_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::expert::tests::context_group_outcome_mismatch_quarantines_registry_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_FC_B3_OUTCOME_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child outcome mismatch test failed: {status}"
+            );
+            return;
+        }
+        let (runtime, device) = test_runtime();
+        let mut store = ExpertStore::new();
+        let a = test_descriptor(191, 1, TEST_TENSOR, 0, 0, 4, [8, 4]);
+        let b = test_descriptor(192, 1, TEST_TENSOR, 0, 1, 4, [8, 4]);
+        for descriptor in [&a, &b] {
+            register_valid(&mut store, &runtime, device, descriptor).expect("register resource");
+        }
+        let ref_a = NativeStreamingResourceRef::new(191, 1);
+        let ref_b = NativeStreamingResourceRef::new(192, 1);
+        store
+            .bind_expert_group_replacing(TEST_TENSOR, &[ref_a], 0)
+            .expect("bind initial group");
+        let mut streaming = test_context_streaming(store);
+        let mut backend = FakeAtomicBindingBackend::new(false, false);
+        backend.outcome_override = Some(NativeGroupTransactionOutcome {
+            bound_count: 99,
+            replaced_count: 0,
+            removed_count: 0,
+            copied_bytes: 0,
+        });
+        let error = streaming
+            .bind_expert_group_with_backend(
+                &backend,
+                std::ptr::dangling_mut::<forge_sys::llama_context>(),
+                TEST_TENSOR,
+                &[ref_b],
+                0,
+            )
+            .expect_err("native/Rust outcome mismatch must fail closed");
+        assert!(
+            matches!(error, GpuError::Internal(ref message)
+                if message.contains("outcome mismatch")),
+            "{error:?}"
+        );
+        assert_eq!(
+            streaming.safety_observation().health,
+            GpuScopeHealth::Quarantined
+        );
+        assert!(crate::gpu::safety::process_restart_required());
+        assert!(
+            streaming.safety_observation().failure.is_some(),
+            "quarantine must retain the outcome inconsistency failure record"
+        );
     }
 
     #[test]

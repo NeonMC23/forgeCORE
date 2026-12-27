@@ -500,6 +500,28 @@ impl Drop for NativeStreamingRetention {
 type StreamingBindingKey = (StreamingResourceKindKey, String, Option<u32>);
 type StreamingBindingRef = (u64, u64);
 
+/// Staged, fully validated replacement of one expert tensor's bound group.
+///
+/// Holds resource cores alive while a native group transaction is issued so
+/// the Rust commit after native success cannot observe a released resource.
+/// No registry state changes until [`NativeStreamingRegistry::commit_bind_expert_group`].
+pub(crate) struct PreparedExpertBindGroup {
+    base_binding_generation: u64,
+    new_generation: u64,
+    tensor_name: String,
+    entries: Vec<(StreamingBindingKey, u64, u64, Rc<ResourceCore>)>,
+    replaced_count: u64,
+    removed_count: u64,
+    new_bound_count: u32,
+}
+
+/// Staged, fully validated unbind of an exact expert resource group.
+pub(crate) struct PreparedExpertUnbindGroup {
+    base_binding_generation: u64,
+    new_generation: u64,
+    entries: Vec<(StreamingBindingKey, u64, u64, Rc<ResourceCore>)>,
+}
+
 struct RegistryInner {
     resources: BTreeMap<u64, Rc<ResourceCore>>,
     bindings: BTreeMap<StreamingBindingKey, StreamingBindingRef>,
@@ -1114,16 +1136,18 @@ impl NativeStreamingRegistry {
         })
     }
 
-    /// Atomically replace the complete bound expert group for one tensor.
+    /// Validate and stage a complete replacement of one expert tensor's bound
+    /// group without mutating registry or resource state.
+    ///
     /// Every listed resource must be an Expert resource for `tensor_name`;
-    /// previously bound experts of that tensor not in the list are unbound in
-    /// the same commit. Any validation failure leaves all bindings unchanged.
-    pub(crate) fn bind_expert_group_replacing(
+    /// the returned plan can be committed atomically after a native group
+    /// transaction succeeds, or dropped with no state change on failure.
+    pub(crate) fn prepare_bind_expert_group_replacing(
         &self,
         tensor_name: &str,
         resources: &[NativeStreamingResourceRef],
         expected_binding_generation: u64,
-    ) -> Result<StreamingBindOutcome, StreamingError> {
+    ) -> Result<PreparedExpertBindGroup, StreamingError> {
         if tensor_name.is_empty() {
             return Err(StreamingError::InvalidArgument(
                 "expert binding group requires a tensor name".to_string(),
@@ -1135,7 +1159,7 @@ impl NativeStreamingRegistry {
             ));
         }
         self.ensure_not_quarantined()?;
-        let mut inner = self.inner.borrow_mut();
+        let inner = self.inner.borrow();
         if inner.shutdown {
             return Err(StreamingError::Busy);
         }
@@ -1146,7 +1170,7 @@ impl NativeStreamingRegistry {
         }
         let mut seen_resources = BTreeMap::new();
         let mut seen_experts = BTreeMap::new();
-        let mut prepared = Vec::with_capacity(resources.len());
+        let mut entries = Vec::with_capacity(resources.len());
         for resource in resources {
             if seen_resources
                 .insert(resource.resource_id, resource.resource_generation)
@@ -1184,7 +1208,7 @@ impl NativeStreamingRegistry {
                     "expert binding group contains expert {expert} more than once"
                 )));
             }
-            prepared.push((
+            entries.push((
                 Self::binding_key(
                     StreamingResourceKind::Expert,
                     tensor_name.to_string(),
@@ -1202,47 +1226,97 @@ impl NativeStreamingRegistry {
             .filter(|(key, _)| key.0 == prefix.0 && key.1 == prefix.1)
             .map(|(key, value)| (key.clone(), *value))
             .collect();
-        let new_generation = inner.binding_generation.saturating_add(1);
         let mut replaced_count = 0u64;
         let mut removed_count = 0u64;
         let mut new_bound = 0u32;
         for (key, (old_id, old_gen)) in &existing {
-            let same = prepared.iter().any(|(new_key, new_id, new_gen, _)| {
+            let same = entries.iter().any(|(new_key, new_id, new_gen, _)| {
                 new_key == key && new_id == old_id && new_gen == old_gen
             });
             if same {
                 continue;
             }
-            let same_expert_replacement = prepared.iter().any(|(new_key, _, _, _)| new_key == key);
-            if let Some(old_core) = inner.resources.get(old_id) {
-                let mut old_state = old_core.state.borrow_mut();
-                if old_state.descriptor.resource_generation == *old_gen && old_state.bound {
-                    old_state.bound = false;
-                }
-            }
+            let same_expert_replacement = entries.iter().any(|(new_key, _, _, _)| new_key == key);
             if same_expert_replacement {
                 replaced_count += 1;
             } else {
                 removed_count += 1;
             }
         }
-        for (key, resource_id, generation, core) in &prepared {
-            let previous = inner.bindings.get(key).copied();
-            let same = previous
-                .is_some_and(|(old_id, old_gen)| old_id == *resource_id && old_gen == *generation);
+        for (key, resource_id, generation, _) in &entries {
+            let same = inner
+                .bindings
+                .get(key)
+                .is_some_and(|(old_id, old_gen)| old_id == resource_id && old_gen == generation);
+            if !same {
+                new_bound += 1;
+            }
+        }
+        Ok(PreparedExpertBindGroup {
+            base_binding_generation: inner.binding_generation,
+            new_generation: inner.binding_generation.saturating_add(1),
+            tensor_name: tensor_name.to_string(),
+            entries,
+            replaced_count,
+            removed_count,
+            new_bound_count: new_bound,
+        })
+    }
+
+    /// Commit a previously staged expert group replacement. Fails closed with
+    /// no mutation if the registry generation changed, shut down or became
+    /// quarantined between staging and commit.
+    pub(crate) fn commit_bind_expert_group(
+        &self,
+        prepared: PreparedExpertBindGroup,
+    ) -> Result<StreamingBindOutcome, StreamingError> {
+        self.ensure_not_quarantined()?;
+        let mut inner = self.inner.borrow_mut();
+        if inner.shutdown {
+            return Err(StreamingError::Busy);
+        }
+        if inner.binding_generation != prepared.base_binding_generation {
+            return Err(StreamingError::StaleGeneration);
+        }
+        let prefix = (
+            StreamingResourceKindKey::Expert,
+            prepared.tensor_name.clone(),
+        );
+        let existing: Vec<(StreamingBindingKey, StreamingBindingRef)> = inner
+            .bindings
+            .iter()
+            .filter(|(key, _)| key.0 == prefix.0 && key.1 == prefix.1)
+            .map(|(key, value)| (key.clone(), *value))
+            .collect();
+        for (key, (old_id, old_gen)) in &existing {
+            let same = prepared
+                .entries
+                .iter()
+                .any(|(new_key, new_id, new_gen, _)| {
+                    new_key == key && new_id == old_id && new_gen == old_gen
+                });
+            if same {
+                continue;
+            }
+            if let Some(old_core) = inner.resources.get(old_id) {
+                let mut old_state = old_core.state.borrow_mut();
+                if old_state.descriptor.resource_generation == *old_gen && old_state.bound {
+                    old_state.bound = false;
+                }
+            }
+        }
+        for (key, resource_id, generation, core) in &prepared.entries {
             {
                 let mut state = core.state.borrow_mut();
                 state.bound = true;
-                state.binding_generation = new_generation;
-            }
-            if !same {
-                new_bound += 1;
+                state.binding_generation = prepared.new_generation;
             }
             inner
                 .bindings
                 .insert(key.clone(), (*resource_id, *generation));
         }
         let new_keys: BTreeMap<_, _> = prepared
+            .entries
             .iter()
             .map(|(key, _, _, _)| (key.clone(), ()))
             .collect();
@@ -1251,24 +1325,42 @@ impl NativeStreamingRegistry {
                 inner.bindings.remove(key);
             }
         }
-        inner.binding_generation = new_generation;
+        inner.binding_generation = prepared.new_generation;
         {
             let mut metrics = self.metrics.borrow_mut();
-            metrics.binding_generation = new_generation;
+            metrics.binding_generation = prepared.new_generation;
             metrics.bound_resources = metrics
                 .bound_resources
-                .saturating_sub(replaced_count as u32)
-                .saturating_sub(removed_count as u32)
-                .saturating_add(new_bound);
+                .saturating_sub(prepared.replaced_count as u32)
+                .saturating_sub(prepared.removed_count as u32)
+                .saturating_add(prepared.new_bound_count);
         }
         Ok(StreamingBindOutcome {
-            binding_generation: new_generation,
-            bound_count: prepared.len() as u64,
-            replaced_count,
-            removed_count,
+            binding_generation: prepared.new_generation,
+            bound_count: prepared.entries.len() as u64,
+            replaced_count: prepared.replaced_count,
+            removed_count: prepared.removed_count,
             copied_bytes: 0,
             released_bytes: 0,
         })
+    }
+
+    /// Atomically replace the complete bound expert group for one tensor.
+    /// Every listed resource must be an Expert resource for `tensor_name`;
+    /// previously bound experts of that tensor not in the list are unbound in
+    /// the same commit. Any validation failure leaves all bindings unchanged.
+    pub(crate) fn bind_expert_group_replacing(
+        &self,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, StreamingError> {
+        let prepared = self.prepare_bind_expert_group_replacing(
+            tensor_name,
+            resources,
+            expected_binding_generation,
+        )?;
+        self.commit_bind_expert_group(prepared)
     }
 
     pub(crate) fn unbind(
@@ -1283,20 +1375,21 @@ impl NativeStreamingRegistry {
         )
     }
 
-    /// Atomically validate and unbind a group of resources. Previous binding
-    /// state is untouched if any member is stale or not bound.
-    pub(crate) fn unbind_group(
+    /// Validate and stage an exact unbind group without mutating registry or
+    /// resource binding state. Any stale, duplicate or unbound member fails
+    /// validation and leaves the registry untouched.
+    pub(crate) fn prepare_unbind_group(
         &self,
         resources: &[NativeStreamingResourceRef],
         expected_binding_generation: u64,
-    ) -> Result<StreamingBindOutcome, StreamingError> {
+    ) -> Result<PreparedExpertUnbindGroup, StreamingError> {
         if resources.is_empty() {
             return Err(StreamingError::InvalidArgument(
                 "unbind group must not be empty".to_string(),
             ));
         }
         self.ensure_not_quarantined()?;
-        let mut inner = self.inner.borrow_mut();
+        let inner = self.inner.borrow();
         if inner.shutdown {
             return Err(StreamingError::Busy);
         }
@@ -1307,7 +1400,7 @@ impl NativeStreamingRegistry {
         }
         let mut seen_resources = BTreeMap::new();
         let mut seen_keys = BTreeMap::new();
-        let mut prepared = Vec::with_capacity(resources.len());
+        let mut entries = Vec::with_capacity(resources.len());
         for resource in resources {
             if seen_resources
                 .insert(resource.resource_id, resource.resource_generation)
@@ -1340,10 +1433,43 @@ impl NativeStreamingRegistry {
                     resource.resource_id
                 )));
             }
-            prepared.push((key, core));
+            entries.push((
+                key,
+                resource.resource_id,
+                resource.resource_generation,
+                core,
+            ));
         }
-        let new_generation = inner.binding_generation.saturating_add(1);
-        for (key, core) in &prepared {
+        Ok(PreparedExpertUnbindGroup {
+            base_binding_generation: inner.binding_generation,
+            new_generation: inner.binding_generation.saturating_add(1),
+            entries,
+        })
+    }
+
+    /// Commit a previously staged unbind group. Fails closed with no mutation
+    /// if the registry generation changed, shut down or became quarantined.
+    pub(crate) fn commit_unbind_group(
+        &self,
+        prepared: PreparedExpertUnbindGroup,
+    ) -> Result<StreamingBindOutcome, StreamingError> {
+        self.ensure_not_quarantined()?;
+        let mut inner = self.inner.borrow_mut();
+        if inner.shutdown {
+            return Err(StreamingError::Busy);
+        }
+        if inner.binding_generation != prepared.base_binding_generation {
+            return Err(StreamingError::StaleGeneration);
+        }
+        for (key, resource_id, generation, _) in &prepared.entries {
+            if inner.bindings.get(key) != Some(&(*resource_id, *generation)) {
+                return Err(StreamingError::NotBound(format!(
+                    "resource_id {resource_id}"
+                )));
+            }
+        }
+        let new_generation = prepared.new_generation;
+        for (key, _, _, core) in &prepared.entries {
             inner.bindings.remove(key);
             core.state.borrow_mut().bound = false;
         }
@@ -1353,16 +1479,27 @@ impl NativeStreamingRegistry {
             metrics.binding_generation = new_generation;
             metrics.bound_resources = metrics
                 .bound_resources
-                .saturating_sub(prepared.len() as u32);
+                .saturating_sub(prepared.entries.len() as u32);
         }
         Ok(StreamingBindOutcome {
             binding_generation: new_generation,
             bound_count: 0,
             replaced_count: 0,
-            removed_count: prepared.len() as u64,
+            removed_count: prepared.entries.len() as u64,
             copied_bytes: 0,
             released_bytes: 0,
         })
+    }
+
+    /// Atomically validate and unbind a group of resources. Previous binding
+    /// state is untouched if any member is stale or not bound.
+    pub(crate) fn unbind_group(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, StreamingError> {
+        let prepared = self.prepare_unbind_group(resources, expected_binding_generation)?;
+        self.commit_unbind_group(prepared)
     }
 
     pub(crate) fn acquire_lease(

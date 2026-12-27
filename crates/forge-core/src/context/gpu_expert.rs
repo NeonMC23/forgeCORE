@@ -230,9 +230,14 @@ impl Context {
     }
 
     /// Atomically replace the complete bound expert group of `tensor_name`
-    /// with the listed registered Expert resources. The native model slot
-    /// table is updated before return; failures roll back native and Rust
-    /// binding state.
+    /// with the listed registered Expert resources.
+    ///
+    /// Native model slot/table/binding state is updated by one native group
+    /// transaction (`llama_context_stream_bind_expert_group`) and Rust binding
+    /// state is committed only after native success. Validation or native
+    /// failure leaves both native and Rust binding state unchanged; a failed
+    /// post-native Rust commit or native/Rust outcome mismatch fails closed by
+    /// quarantining the expert registry.
     pub fn gpu_expert_bind_group(
         &mut self,
         tensor_name: &str,
@@ -244,7 +249,12 @@ impl Context {
         state.bind_expert_group(raw, tensor_name, resources, expected_binding_generation)
     }
 
-    /// Atomically unbind a group of model-level expert resources atomically.
+    /// Atomically unbind an exact group of model-level expert resources.
+    ///
+    /// Native removal is one native group transaction
+    /// (`llama_context_stream_unbind_expert_group`); all listed resources must
+    /// be the exact currently bound group members for `tensor_name`. Failure
+    /// leaves native and Rust bindings unchanged.
     pub fn gpu_expert_unbind_group(
         &mut self,
         tensor_name: &str,

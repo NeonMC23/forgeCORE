@@ -95,6 +95,7 @@ pub use gpu::backend::{
 pub use gpu::expert::{
     GpuExpertBufferDescriptor, GpuExpertStreaming, GpuExpertUploadReport,
     CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, CUDA_EXPERT_STREAMING_CONTRACT_VERSION,
+    NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
 };
 pub use gpu::expert_demand::{
     GpuExpertDemandExecution, GpuExpertDemandHandler, GpuExpertDemandTransferReport,

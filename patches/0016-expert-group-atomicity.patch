@@ -1,0 +1,481 @@
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1221,6 +1221,29 @@
+             const struct llama_stream_resource_ref * ref,
+             uint64_t expected_binding_generation,
+             struct llama_stream_bind_result * out);
++    // Atomic model-level expert group transactions. Bind/replace validates the
++    // complete replacement group for one routed tensor (identity, generation,
++    // ownership, uniqueness and absence of legacy conflicts) under one context
++    // execution gate and commits all slots/tables/bindings together. Unbind
++    // validates that every listed reference belongs to the exact current bound
++    // group for the tensor and removes the whole group together. Validation,
++    // allocation or status failure leaves all native and binding state
++    // unchanged; successful calls increment the model streaming binding
++    // generation exactly once. `out` receives the transaction counts/bytes.
++    LLAMA_API int32_t llama_context_stream_bind_expert_group(
++            struct llama_context * ctx,
++            const char * tensor_name,
++            const struct llama_stream_resource_ref * refs,
++            size_t n_refs,
++            uint64_t expected_binding_generation,
++            struct llama_stream_bind_result * out);
++    LLAMA_API int32_t llama_context_stream_unbind_expert_group(
++            struct llama_context * ctx,
++            const char * tensor_name,
++            const struct llama_stream_resource_ref * refs,
++            size_t n_refs,
++            uint64_t expected_binding_generation,
++            struct llama_stream_bind_result * out);
+     LLAMA_API int32_t llama_context_streaming_resource_count(
+             const struct llama_context * ctx,
+             uint32_t kind);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1813,6 +1813,32 @@
+     return mutate_stream_resource(ref->kind, [&]() {
+         return const_cast<llama_model &>(model).stream_unbind_resource(
+                 ref, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context::stream_bind_expert_group(const char * tensor_name,
++        const llama_stream_resource_ref * refs, size_t n_refs,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (tensor_name == nullptr || refs == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return mutate_stream_resource(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, [&]() {
++        return const_cast<llama_model &>(model).stream_bind_expert_group(
++                tensor_name, refs, n_refs, expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context::stream_unbind_expert_group(const char * tensor_name,
++        const llama_stream_resource_ref * refs, size_t n_refs,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (tensor_name == nullptr || refs == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return mutate_stream_resource(
++            llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT, [&]() {
++        return const_cast<llama_model &>(model).stream_unbind_expert_group(
++                tensor_name, refs, n_refs, expected_binding_generation, out);
+     });
+ }
+ 
+@@ -7351,6 +7377,38 @@
+     });
+ }
+ 
++int32_t llama_context_stream_bind_expert_group(
++        struct llama_context * ctx,
++        const char * tensor_name,
++        const struct llama_stream_resource_ref * refs,
++        size_t n_refs,
++        uint64_t expected_binding_generation,
++        struct llama_stream_bind_result * out) {
++    if (ctx == nullptr || tensor_name == nullptr || refs == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->stream_bind_expert_group(tensor_name, refs, n_refs,
++                expected_binding_generation, out);
++    });
++}
++
++int32_t llama_context_stream_unbind_expert_group(
++        struct llama_context * ctx,
++        const char * tensor_name,
++        const struct llama_stream_resource_ref * refs,
++        size_t n_refs,
++        uint64_t expected_binding_generation,
++        struct llama_stream_bind_result * out) {
++    if (ctx == nullptr || tensor_name == nullptr || refs == nullptr || out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    return llama_stream_ffi_guard([&]() {
++        return ctx->stream_unbind_expert_group(tensor_name, refs, n_refs,
++                expected_binding_generation, out);
++    });
++}
++
+ int32_t llama_context_streaming_resource_count(
+         const struct llama_context * ctx,
+         uint32_t kind) {
+diff --git a/src/llama-context.h b/src/llama-context.h
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -109,6 +109,12 @@
+     int32_t stream_bind_resource(const llama_stream_resource_ref * ref,
+             uint64_t expected_binding_generation, llama_stream_bind_result * out);
+     int32_t stream_unbind_resource(const llama_stream_resource_ref * ref,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_bind_expert_group(const char * tensor_name,
++            const llama_stream_resource_ref * refs, size_t n_refs,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_unbind_expert_group(const char * tensor_name,
++            const llama_stream_resource_ref * refs, size_t n_refs,
+             uint64_t expected_binding_generation, llama_stream_bind_result * out);
+     int32_t streaming_resource_count(uint32_t kind) const;
+     int32_t streaming_resource_info(uint32_t kind, uint32_t index,
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -5124,6 +5124,337 @@
+     return llama_stream_status::LLAMA_STREAM_OK;
+ }
+ 
++int32_t llama_model::stream_bind_expert_group(
++        const char * tensor_name, const llama_stream_resource_ref * refs, size_t n_refs,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    if (tensor_name == nullptr || tensor_name[0] == '\0' || refs == nullptr || n_refs == 0) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    if (n_refs > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    ggml_tensor * tensor = const_cast<ggml_tensor *>(this->get_tensor(tensor_name));
++    if (tensor == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    if (tensor->ne[2] <= 0 ||
++        tensor->ne[2] > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_binding_generation != 0 &&
++        expected_binding_generation != pimpl->streaming_binding_generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    struct group_entry {
++        llama_stream_resource_state * state = nullptr;
++        int32_t expert = -1;
++    };
++    std::vector<group_entry> group;
++    std::map<int32_t, std::pair<uint64_t, uint64_t>> staged_group_slots;
++    std::set<uint64_t> seen_resources;
++    try {
++        group.reserve(n_refs);
++        for (size_t i = 0; i < n_refs; ++i) {
++            const llama_stream_resource_ref & ref = refs[i];
++            const int32_t valid = llama_stream_validate_ref(&ref);
++            if (valid != llama_stream_status::LLAMA_STREAM_OK) {
++                return valid;
++            }
++            if (ref.kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++                return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++            }
++            if (!seen_resources.insert(ref.resource_id).second) {
++                return llama_stream_status::LLAMA_STREAM_DUPLICATE;
++            }
++            auto it = pimpl->stream_resources.find(ref.resource_id);
++            if (it == pimpl->stream_resources.end() || it->second == nullptr) {
++                return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++            }
++            llama_stream_resource_state & state = *it->second;
++            if (state.kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++                return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++            }
++            if (state.generation != ref.generation) {
++                return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++            }
++            if (state.tensor != tensor ||
++                state.expert < 0 ||
++                static_cast<int64_t>(state.expert) >= tensor->ne[2]) {
++                return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++            }
++            if (!staged_group_slots.emplace(
++                        state.expert,
++                        std::make_pair(state.resource_id, state.generation)).second) {
++                return llama_stream_status::LLAMA_STREAM_DUPLICATE;
++            }
++            if (state.bound) {
++                auto current = pimpl->stream_expert_bindings.find(
++                        std::make_pair(state.tensor, state.expert));
++                if (current == pimpl->stream_expert_bindings.end() ||
++                    current->second != state.resource_id) {
++                    return llama_stream_status::LLAMA_STREAM_CONFLICT;
++                }
++            }
++            for (const auto & legacy : pimpl->expert_bindings) {
++                if (legacy != nullptr && legacy->tensor == state.tensor &&
++                    legacy->expert == state.expert) {
++                    return llama_stream_status::LLAMA_STREAM_CONFLICT;
++                }
++            }
++            group.push_back(group_entry{ &state, state.expert });
++        }
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    // Stage the complete replacement binding map and optional slot table
++    // before any observable state changes. All fallible allocation ends here.
++    std::map<std::pair<ggml_tensor *, int32_t>, uint64_t> staged_bindings;
++    bool inserted_table = false;
++    try {
++        staged_bindings = pimpl->stream_expert_bindings;
++        for (auto it = staged_bindings.begin(); it != staged_bindings.end();) {
++            if (it->first.first == tensor) {
++                it = staged_bindings.erase(it);
++            } else {
++                ++it;
++            }
++        }
++        for (const auto & entry : group) {
++            staged_bindings.emplace(
++                    std::make_pair(tensor, entry.expert), entry.state->resource_id);
++        }
++        if (pimpl->expert_tables.find(tensor) == pimpl->expert_tables.end()) {
++            pimpl->expert_tables.emplace(tensor, llama_make_expert_slot_table(tensor));
++            inserted_table = true;
++        }
++    } catch (const std::bad_alloc &) {
++        if (inserted_table) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        if (inserted_table) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    auto table_it = pimpl->expert_tables.find(tensor);
++    if (table_it == pimpl->expert_tables.end() || table_it->second == nullptr) {
++        if (inserted_table) {
++            pimpl->expert_tables.erase(tensor);
++        }
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    llama_expert_slot_table_state & table = *table_it->second;
++    for (const auto & entry : group) {
++        if (static_cast<size_t>(entry.expert) >= table.slots.size()) {
++            if (inserted_table) {
++                pimpl->expert_tables.erase(tensor);
++            }
++            return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++        }
++    }
++    uint64_t replaced_count = 0;
++    uint64_t removed_count = 0;
++    for (const auto & old_entry : pimpl->stream_expert_bindings) {
++        if (old_entry.first.first != tensor) {
++            continue;
++        }
++        auto new_it = staged_group_slots.find(old_entry.first.second);
++        if (new_it == staged_group_slots.end()) {
++            ++removed_count;
++            continue;
++        }
++        auto old_res = pimpl->stream_resources.find(old_entry.second);
++        const uint64_t old_generation = old_res != pimpl->stream_resources.end() &&
++                        old_res->second != nullptr
++                ? old_res->second->generation : 0;
++        if (new_it->second.first != old_entry.second ||
++            new_it->second.second != old_generation) {
++            ++replaced_count;
++        }
++    }
++    // Commit phase: no fallible operations below this point.
++    for (const auto & old_entry : pimpl->stream_expert_bindings) {
++        if (old_entry.first.first != tensor) {
++            continue;
++        }
++        if (old_entry.first.second < 0 ||
++            static_cast<size_t>(old_entry.first.second) >= table.slots.size()) {
++            continue;
++        }
++        llama_expert_slot_clear(&table, static_cast<size_t>(old_entry.first.second));
++        auto old_res = pimpl->stream_resources.find(old_entry.second);
++        if (old_res != pimpl->stream_resources.end() && old_res->second != nullptr) {
++            llama_stream_resource_state & old_state = *old_res->second;
++            old_state.bound = false;
++            old_state.binding_generation = 0;
++            old_state.slot = { nullptr, nullptr };
++        }
++    }
++    const uint64_t new_generation = pimpl->streaming_binding_generation + 1;
++    pimpl->stream_expert_bindings.swap(staged_bindings);
++    tensor->expert_data = table.slots.data();
++    for (const auto & entry : group) {
++        llama_stream_resource_state & state = *entry.state;
++        state.bound = true;
++        state.binding_generation = new_generation;
++        state.slot = { nullptr, nullptr };
++        table.slots[static_cast<size_t>(entry.expert)].data = state.data;
++        table.slots[static_cast<size_t>(entry.expert)].consume_counter =
++                &state.consume_count;
++    }
++    pimpl->streaming_binding_generation = new_generation;
++    out->binding_generation = new_generation;
++    out->bound_count = static_cast<uint64_t>(n_refs);
++    out->replaced_count = replaced_count;
++    out->removed_count = removed_count;
++    out->copied_bytes = 0;
++    out->released_bytes = 0;
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
++int32_t llama_model::stream_unbind_expert_group(
++        const char * tensor_name, const llama_stream_resource_ref * refs, size_t n_refs,
++        uint64_t expected_binding_generation, llama_stream_bind_result * out) {
++    if (out == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    *out = {};
++    if (tensor_name == nullptr || tensor_name[0] == '\0' || refs == nullptr || n_refs == 0) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    if (n_refs > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
++        return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++    }
++    ggml_tensor * tensor = const_cast<ggml_tensor *>(this->get_tensor(tensor_name));
++    if (tensor == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++    }
++    if (tensor->ne[2] <= 0 ||
++        tensor->ne[2] > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
++        return llama_stream_status::LLAMA_STREAM_UNSUPPORTED_LAYOUT;
++    }
++    std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
++    if (expected_binding_generation != 0 &&
++        expected_binding_generation != pimpl->streaming_binding_generation) {
++        return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++    }
++    struct unbind_entry {
++        llama_stream_resource_state * state = nullptr;
++        int32_t expert = -1;
++    };
++    std::vector<unbind_entry> group;
++    std::set<uint64_t> seen_resources;
++    std::set<int32_t> seen_experts;
++    try {
++        group.reserve(n_refs);
++        for (size_t i = 0; i < n_refs; ++i) {
++            const llama_stream_resource_ref & ref = refs[i];
++            const int32_t valid = llama_stream_validate_ref(&ref);
++            if (valid != llama_stream_status::LLAMA_STREAM_OK) {
++                return valid;
++            }
++            if (ref.kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++                return llama_stream_status::LLAMA_STREAM_UNSUPPORTED;
++            }
++            if (!seen_resources.insert(ref.resource_id).second) {
++                return llama_stream_status::LLAMA_STREAM_DUPLICATE;
++            }
++            auto it = pimpl->stream_resources.find(ref.resource_id);
++            if (it == pimpl->stream_resources.end() || it->second == nullptr) {
++                return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++            }
++            llama_stream_resource_state & state = *it->second;
++            if (state.kind != llama_stream_resource_kind::LLAMA_STREAM_RESOURCE_EXPERT) {
++                return llama_stream_status::LLAMA_STREAM_NOT_FOUND;
++            }
++            if (state.generation != ref.generation) {
++                return llama_stream_status::LLAMA_STREAM_STALE_GENERATION;
++            }
++            if (state.tensor != tensor ||
++                state.expert < 0 ||
++                static_cast<int64_t>(state.expert) >= tensor->ne[2]) {
++                return llama_stream_status::LLAMA_STREAM_INVALID_ARGUMENT;
++            }
++            if (!seen_experts.insert(state.expert).second) {
++                return llama_stream_status::LLAMA_STREAM_DUPLICATE;
++            }
++            auto binding = pimpl->stream_expert_bindings.find(
++                    std::make_pair(tensor, state.expert));
++            if (binding == pimpl->stream_expert_bindings.end()) {
++                return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++            }
++            if (binding->second != state.resource_id) {
++                return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++            }
++            if (!state.bound) {
++                return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++            }
++            group.push_back(unbind_entry{ &state, state.expert });
++        }
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    auto table_it = pimpl->expert_tables.find(tensor);
++    if (table_it == pimpl->expert_tables.end() || table_it->second == nullptr) {
++        return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++    }
++    std::map<std::pair<ggml_tensor *, int32_t>, uint64_t> staged_bindings;
++    try {
++        staged_bindings = pimpl->stream_expert_bindings;
++        for (const auto & entry : group) {
++            auto it = staged_bindings.find(std::make_pair(tensor, entry.expert));
++            if (it == staged_bindings.end() ||
++                it->second != entry.state->resource_id) {
++                return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++            }
++        }
++        for (const auto & entry : group) {
++            staged_bindings.erase(std::make_pair(tensor, entry.expert));
++        }
++    } catch (const std::bad_alloc &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return llama_stream_status::LLAMA_STREAM_ALLOCATION_FAILED;
++    }
++    llama_expert_slot_table_state & table = *table_it->second;
++    for (const auto & entry : group) {
++        if (static_cast<size_t>(entry.expert) >= table.slots.size()) {
++            return llama_stream_status::LLAMA_STREAM_NOT_BOUND;
++        }
++    }
++    // Commit phase: no fallible operations below this point.
++    const uint64_t new_generation = pimpl->streaming_binding_generation + 1;
++    uint64_t released_bytes = 0;
++    for (const auto & entry : group) {
++        llama_expert_slot_clear(&table, static_cast<size_t>(entry.expert));
++        llama_stream_resource_state & state = *entry.state;
++        state.bound = false;
++        state.binding_generation = 0;
++        state.slot = { nullptr, nullptr };
++        released_bytes += state.bytes;
++    }
++    pimpl->stream_expert_bindings.swap(staged_bindings);
++    pimpl->streaming_binding_generation = new_generation;
++    out->binding_generation = new_generation;
++    out->bound_count = 0;
++    out->replaced_count = 0;
++    out->removed_count = static_cast<uint64_t>(n_refs);
++    out->copied_bytes = 0;
++    out->released_bytes = released_bytes;
++    return llama_stream_status::LLAMA_STREAM_OK;
++}
++
+ int32_t llama_model::stream_resource_count(uint32_t kind, bool bound_only) const {
+     std::lock_guard<std::mutex> lock(pimpl->expert_bind_mutex);
+     int32_t count = 0;
+diff --git a/src/llama-model.h b/src/llama-model.h
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -1100,6 +1100,12 @@
+             uint64_t expected_binding_generation, llama_stream_bind_result * out);
+     int32_t stream_unbind_resource(const llama_stream_resource_ref * ref,
+             uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_bind_expert_group(const char * tensor_name,
++            const llama_stream_resource_ref * refs, size_t n_refs,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
++    int32_t stream_unbind_expert_group(const char * tensor_name,
++            const llama_stream_resource_ref * refs, size_t n_refs,
++            uint64_t expected_binding_generation, llama_stream_bind_result * out);
+     int32_t stream_resource_count(uint32_t kind, bool bound_only) const;
+     int32_t stream_resource_info(uint32_t kind, uint32_t index,
+             llama_stream_resource_info * out) const;

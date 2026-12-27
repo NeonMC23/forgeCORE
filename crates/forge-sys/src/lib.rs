@@ -1527,6 +1527,22 @@ unsafe extern "C" {
         expected_binding_generation: u64,
         out: *mut llama_stream_bind_result,
     ) -> i32;
+    pub fn llama_context_stream_bind_expert_group(
+        ctx: *mut llama_context,
+        tensor_name: *const c_char,
+        refs: *const llama_stream_resource_ref,
+        n_refs: usize,
+        expected_binding_generation: u64,
+        out: *mut llama_stream_bind_result,
+    ) -> i32;
+    pub fn llama_context_stream_unbind_expert_group(
+        ctx: *mut llama_context,
+        tensor_name: *const c_char,
+        refs: *const llama_stream_resource_ref,
+        n_refs: usize,
+        expected_binding_generation: u64,
+        out: *mut llama_stream_bind_result,
+    ) -> i32;
     pub fn llama_context_streaming_resource_count(ctx: *const llama_context, kind: u32) -> i32;
     pub fn llama_context_streaming_resource_info(
         ctx: *const llama_context,
