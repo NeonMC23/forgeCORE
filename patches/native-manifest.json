@@ -191,6 +191,19 @@
         "ggml/src/ggml-cuda/ggml-cuda.cu"
       ],
       "summary": "Paged-KV CUDA metadata ordering/lifetime: stream-ordered cudaMallocAsync/cudaMemcpyAsync/cudaFreeAsync on ctx.stream() so metadata is visible and retained until completion."
+    },
+    {
+      "order": 15,
+      "path": "patches/0015-paged-kv-populated-sequence-fork.patch",
+      "sha256": "27ac810b422c37d1708c5ad89d28e77d1478e54f7a92faf79d8be8c3b4521b8e",
+      "files": [
+        "include/llama.h",
+        "src/llama-context.cpp",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h",
+        "src/llama-memory.h"
+      ],
+      "summary": "Atomic model-level populated GPU paged-KV sequence fork: native block-table/cell/refcount transaction with exact source/destination generation validation and strong allocation-failure rollback."
     }
   ],
   "applied_state": {
@@ -242,15 +255,15 @@
       "ggml/src/ggml-cuda/mm.cuh": "29fa82126c9cbb232604b20a4e24d697d94fbd5489b3253cdad4d9fab304d87a",
       "ggml/src/ggml-impl.h": "da5cea03c979df3268d46baa57462f2f5f1f93518125021eddb50f4ac02cc6dd",
       "ggml/src/ggml.c": "c73d5b4632be456a22a7d6a1fc8431b073c837dcf1995674f510ec75f8fb2fd4",
-      "include/llama.h": "5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714",
-      "src/llama-context.cpp": "210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79",
+      "include/llama.h": "69ecb11986d1119e33a6f683d69caf1d627c83b019f1aa9d2ad8391e9d30b265",
+      "src/llama-context.cpp": "6cfb3eec627257fc1895ebfe37c326dbd0a74aacc3f2a62f5f0e63183fcdcbe1",
       "src/llama-context.h": "fe80522b5b7b70d4811cdcc7d3809b13413500f74ec599f2159f328132ec8c24",
       "src/llama-cparams.h": "b3181f0f210948e65577e7b9d63880b2d34b5b354eadeeb246469795ac757fd8",
       "src/llama-graph.cpp": "ef22d534bb752aad240f4f540a86ebd5464bd14def51e1fa75e3d8802f53f9ab",
       "src/llama-graph.h": "9b4477b1a8f29ea506c4cb11162cd7660f839938be5e153bc878a28ac198784f",
-      "src/llama-kv-cache.cpp": "c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426",
-      "src/llama-kv-cache.h": "57afa109271ab143ea82d79d94f7807f3cbc2690c1a176333efd489dfbe92bd7",
-      "src/llama-memory.h": "88012facae5520ec54311ca18d2671f90a7dd6774c0a99b4459d78bc626e55fd",
+      "src/llama-kv-cache.cpp": "8a2efa0d90268ee1ad7f7b926ff4ed7cee2be35a21e4c3c66e10a2244c9a8ebd",
+      "src/llama-kv-cache.h": "4af784719a0b48bedc12c948a9c5cc144f5ef631ef0a7e3bc39c9febb1204408",
+      "src/llama-memory.h": "e5905fbfa5bb84808bd9cc6a5217c5ad6f386e98601c72cf1be9ec641a7946d1",
       "src/llama-mmap.cpp": "cd2a9b5b46260eb5da096a8892d9e73c098c3a60e36b5bd29a2a54141169f942",
       "src/llama-mmap.h": "b9fbd8c6f598cc0b22df35bc6d5ab6c527a6d90e4dfc7fda6ebee3f52d8d686d",
       "src/llama-model-loader.cpp": "b5c850a43f52ea7d85b3f84140bf9a2cad191797081ed346ffaadc8f31929393",

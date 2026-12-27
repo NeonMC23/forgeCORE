@@ -54,6 +54,12 @@ pub const CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION: u32 = 1;
 /// Version of the native paged-KV D2D copy, fork and COW contract.
 pub const CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION: u32 = 1;
 
+/// Version of the additive model-level populated paged-KV sequence fork
+/// capability. This contract adds atomic sharing of a populated source
+/// sequence's block table and cell membership into a destination sequence
+/// without changing `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION`.
+pub const CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION: u32 = 1;
+
 const PROC_STORE: &str = "ggml_backend_cuda_paged_kv_store";
 const PROC_ATTN: &str = "ggml_backend_cuda_paged_kv_attn";
 const GGML_CUDA_BUFFER_ALIGNMENT: u64 = 128;
@@ -1557,6 +1563,85 @@ impl PagedKvStore {
             committed_tokens,
             retentions,
         ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_fork_sequence_from_native(
+        &self,
+        source_sequence: SeqId,
+        source_generation: u64,
+        source_n_blocks: u32,
+        source_committed_tokens: u32,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<(Vec<u64>, u32, Vec<NativeStreamingRetention>), GpuError> {
+        if source_sequence == destination_sequence {
+            return Err(GpuError::InvalidArgument(
+                "paged KV fork source and destination sequences must differ".to_string(),
+            ));
+        }
+        let source = self.sequence_state(source_sequence)?;
+        if source.generation != source_generation {
+            return Err(GpuError::StaleGeneration(format!(
+                "paged KV source sequence {source_sequence} native generation {source_generation} does not match mirrored generation {}",
+                source.generation
+            )));
+        }
+        if source.block_ids.len() != source_n_blocks as usize {
+            return Err(GpuError::InvalidState(format!(
+                "paged KV source sequence {source_sequence} native block count {source_n_blocks} does not match mirrored {}",
+                source.block_ids.len()
+            )));
+        }
+        let capacity = (source.block_ids.len() as u64)
+            .checked_mul(self.layout.block_tokens as u64)
+            .ok_or_else(|| {
+                GpuError::InvalidArgument("paged KV fork capacity overflow".to_string())
+            })?;
+        if capacity > u32::MAX as u64 || source_committed_tokens as u64 > capacity {
+            return Err(GpuError::InvalidState(format!(
+                "paged KV source sequence {source_sequence} native committed_tokens {source_committed_tokens} exceed capacity {capacity}"
+            )));
+        }
+        if source_committed_tokens < source.committed_tokens {
+            return Err(GpuError::InvalidState(format!(
+                "paged KV source sequence {source_sequence} native committed_tokens {source_committed_tokens} is behind mirrored committed_tokens {}",
+                source.committed_tokens
+            )));
+        }
+        let block_ids = source.block_ids.clone();
+        let retentions = self.validate_sequence_binding(
+            destination_sequence,
+            destination_generation,
+            expected_destination_generation,
+            &block_ids,
+            source_committed_tokens,
+        )?;
+        Ok((block_ids, source_committed_tokens, retentions))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_fork_sequence(
+        &mut self,
+        source_sequence: SeqId,
+        source_committed_tokens: u32,
+        destination_sequence: SeqId,
+        destination_generation: u64,
+        block_ids: &[u64],
+        committed_tokens: u32,
+        retentions: Vec<NativeStreamingRetention>,
+    ) -> GpuPagedKvSequenceObservation {
+        if let Some(source) = self.sequences.get_mut(&source_sequence) {
+            source.committed_tokens = source_committed_tokens;
+        }
+        self.commit_sequence_binding(
+            destination_sequence,
+            destination_generation,
+            block_ids,
+            committed_tokens,
+            retentions,
+        )
     }
 
     pub(crate) fn plan_cow_write(

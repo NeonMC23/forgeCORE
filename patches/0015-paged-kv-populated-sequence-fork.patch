@@ -1,0 +1,227 @@
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -2644,6 +2644,20 @@
+             llama_seq_id seq_id,
+             uint64_t expected_generation);
+ 
++    // Atomically fork a source sequence's block table and cell membership into
++    // the destination sequence, sharing block references. expected_source_generation
++    // must match the source table; expected_destination_generation must match
++    // the current destination table generation (0 for a new sequence). On
++    // validation or allocation failure no table, cell or reference state changes.
++    // Shared mutable blocks remain protected by the caller's COW workflow.
++    LLAMA_API int32_t llama_context_paged_kv_fork_sequence(
++            struct llama_context * ctx,
++            llama_seq_id seq_id_src,
++            uint64_t expected_source_generation,
++            llama_seq_id seq_id_dst,
++            uint64_t generation,
++            uint64_t expected_destination_generation);
++
+     LLAMA_API int32_t llama_context_paged_kv_state(
+             const struct llama_context * ctx,
+             struct llama_paged_kv_state * out);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -7518,6 +7518,33 @@
+     });
+ }
+ 
++int32_t llama_context_paged_kv_fork_sequence(
++        struct llama_context * ctx,
++        llama_seq_id seq_id_src,
++        uint64_t expected_source_generation,
++        llama_seq_id seq_id_dst,
++        uint64_t generation,
++        uint64_t expected_destination_generation) {
++    if (ctx == nullptr) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    if (!ctx->get_cparams().paged_kv || ctx->get_memory() == nullptr) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (ctx->has_inflight_execution()) {
++        return LLAMA_PAGED_KV_BUSY;
++    }
++    const uint32_t max_seq = ctx->get_cparams().kv_unified ? LLAMA_MAX_SEQ : ctx->get_cparams().n_seq_max;
++    if (seq_id_src < 0 || (uint32_t) seq_id_src >= max_seq ||
++            seq_id_dst < 0 || (uint32_t) seq_id_dst >= max_seq) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    return llama_paged_kv_ffi_guard([&]() {
++        return ctx->get_memory()->paged_kv_fork_sequence(seq_id_src, expected_source_generation,
++                seq_id_dst, generation, expected_destination_generation);
++    });
++}
++
+ int32_t llama_context_paged_kv_remove_sequence(
+         struct llama_context * ctx,
+         llama_seq_id seq_id,
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -3611,6 +3611,134 @@
+                 return LLAMA_PAGED_KV_INVALID_STATE;
+             }
+         }
++        paged_block_refs.swap(new_refs);
++        if (generation > paged_last_table_generation) {
++            paged_last_table_generation = generation;
++        }
++    } catch (const std::bad_alloc &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    } catch (const std::length_error &) {
++        return LLAMA_PAGED_KV_ALLOCATION_FAILED;
++    }
++    return LLAMA_PAGED_KV_OK;
++}
++
++int32_t llama_kv_cache::paged_kv_fork_sequence(
++        llama_seq_id seq_id_src,
++        uint64_t expected_source_generation,
++        llama_seq_id seq_id_dst,
++        uint64_t generation,
++        uint64_t expected_destination_generation) {
++    if (!paged) {
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
++    if (!paged_configured) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    }
++    if (seq_id_src < 0 || seq_id_src >= LLAMA_MAX_SEQ ||
++            seq_id_dst < 0 || seq_id_dst >= LLAMA_MAX_SEQ ||
++            seq_id_src == seq_id_dst || generation == 0) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    auto src_it = paged_sequences.find(seq_id_src);
++    if (src_it == paged_sequences.end()) {
++        return LLAMA_PAGED_KV_MISSING_BLOCK;
++    }
++    if (src_it->second.generation != expected_source_generation) {
++        return LLAMA_PAGED_KV_STALE_GENERATION;
++    }
++    auto dst_it = paged_sequences.find(seq_id_dst);
++    const uint64_t current_dst_generation = dst_it == paged_sequences.end() ? 0 : dst_it->second.generation;
++    if (expected_destination_generation != current_dst_generation) {
++        return LLAMA_PAGED_KV_STALE_GENERATION;
++    }
++    const auto & src_blocks = src_it->second.block_ids;
++    if (src_blocks.size() > std::numeric_limits<uint32_t>::max() / paged_block_tokens) {
++        return LLAMA_PAGED_KV_INVALID_ARGUMENT;
++    }
++    const uint32_t capacity = (uint32_t) src_blocks.size() * paged_block_tokens;
++    const int64_t committed = (int64_t) seq_pos_max(seq_id_src) + 1;
++    if (committed < 0 || committed > (int64_t) capacity) {
++        return LLAMA_PAGED_KV_INVALID_STATE;
++    }
++    for (size_t i = 0; i < src_blocks.size(); ++i) {
++        if (paged_blocks.find(src_blocks[i]) == paged_blocks.end()) {
++            return LLAMA_PAGED_KV_MISSING_BLOCK;
++        }
++        for (size_t j = 0; j < i; ++j) {
++            if (src_blocks[i] == src_blocks[j]) {
++                return LLAMA_PAGED_KV_INVALID_STATE;
++            }
++        }
++    }
++    try {
++        std::vector<uint64_t> new_blocks(src_blocks.begin(), src_blocks.end());
++        // Stage all fallible table/ref bookkeeping before any native state is
++        // mutated; the commit below consists only of non-throwing swaps.
++        std::unordered_map<llama_seq_id, paged_sequence> new_sequences = paged_sequences;
++        paged_sequence & new_dst = new_sequences[seq_id_dst];
++        new_dst.generation = generation;
++        new_dst.block_ids = new_blocks;
++        std::unordered_map<uint64_t, uint32_t> new_refs = paged_block_refs;
++        if (dst_it != paged_sequences.end()) {
++            for (uint64_t block_id : dst_it->second.block_ids) {
++                auto rit = new_refs.find(block_id);
++                if (rit != new_refs.end()) {
++                    if (rit->second > 1) {
++                        --rit->second;
++                    } else {
++                        new_refs.erase(rit);
++                    }
++                }
++            }
++        }
++        for (uint64_t block_id : new_blocks) {
++            auto res = new_refs.try_emplace(block_id, 0);
++            res.first->second++;
++        }
++        // Snapshot cells/heads so an allocation failure while updating cell
++        // sequence membership leaves the native state exactly unchanged.
++        std::vector<llama_kv_cells> saved_cells = v_cells;
++        std::vector<uint32_t> saved_heads = v_heads;
++        const uint32_t s0 = seq_to_stream[seq_id_src];
++        const uint32_t s1 = seq_to_stream[seq_id_dst];
++        try {
++            if (s0 == s1) {
++                auto & cells = v_cells[s0];
++                const uint32_t new_head = cells.seq_rm(
++                        seq_id_dst,
++                        std::numeric_limits<llama_pos>::min(),
++                        std::numeric_limits<llama_pos>::max());
++                if (new_head != cells.size() && new_head < v_heads[s0]) {
++                    v_heads[s0] = new_head;
++                }
++                for (uint32_t i = 0; i < cells.size(); ++i) {
++                    if (cells.seq_has(i, seq_id_src)) {
++                        cells.seq_add(i, seq_id_dst);
++                    }
++                }
++            } else {
++                auto & dst_cells = v_cells[s1];
++                const auto & src_cells = v_cells[s0];
++                dst_cells.reset();
++                for (uint32_t i = 0; i < src_cells.size(); ++i) {
++                    if (!src_cells.seq_has(i, seq_id_src)) {
++                        continue;
++                    }
++                    const llama_pos pos = src_cells.pos_get(i);
++                    const llama_kv_cell_ext ext = src_cells.ext_get(i);
++                    dst_cells.pos_set(i, pos);
++                    dst_cells.seq_add(i, seq_id_dst);
++                    dst_cells.ext_set(i, ext);
++                }
++                v_heads[s1] = v_heads[s0];
++            }
++        } catch (...) {
++            v_cells = std::move(saved_cells);
++            v_heads = std::move(saved_heads);
++            throw;
++        }
++        paged_sequences.swap(new_sequences);
+         paged_block_refs.swap(new_refs);
+         if (generation > paged_last_table_generation) {
+             paged_last_table_generation = generation;
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -157,6 +157,8 @@
+     int32_t paged_kv_unregister_block(uint64_t id, uint64_t expected_generation) override;
+     int32_t paged_kv_set_sequence(llama_seq_id seq_id, const uint64_t * block_ids,
+             size_t n_blocks, uint32_t token_count, uint64_t generation, uint64_t expected_generation) override;
++    int32_t paged_kv_fork_sequence(llama_seq_id seq_id_src, uint64_t expected_source_generation,
++            llama_seq_id seq_id_dst, uint64_t generation, uint64_t expected_destination_generation) override;
+     int32_t paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) override;
+     int32_t paged_kv_get_state(llama_paged_kv_state * out) const override;
+     int32_t paged_kv_get_sequence_info(llama_seq_id seq_id, llama_paged_kv_sequence_info * out) const override;
+diff --git a/src/llama-memory.h b/src/llama-memory.h
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -172,6 +172,12 @@
+         GGML_UNUSED(token_count); GGML_UNUSED(generation); GGML_UNUSED(expected_generation);
+         return LLAMA_PAGED_KV_UNSUPPORTED;
+     }
++    virtual int32_t paged_kv_fork_sequence(llama_seq_id seq_id_src, uint64_t expected_source_generation,
++            llama_seq_id seq_id_dst, uint64_t generation, uint64_t expected_destination_generation) {
++        GGML_UNUSED(seq_id_src); GGML_UNUSED(expected_source_generation);
++        GGML_UNUSED(seq_id_dst); GGML_UNUSED(generation); GGML_UNUSED(expected_destination_generation);
++        return LLAMA_PAGED_KV_UNSUPPORTED;
++    }
+     virtual int32_t paged_kv_remove_sequence(llama_seq_id seq_id, uint64_t expected_generation) {
+         GGML_UNUSED(seq_id); GGML_UNUSED(expected_generation);
+         return LLAMA_PAGED_KV_UNSUPPORTED;

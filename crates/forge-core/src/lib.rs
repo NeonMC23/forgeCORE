@@ -112,7 +112,7 @@ pub use gpu::paged_kv::{
     GpuPagedKvCopyOperation, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvCowReport,
     GpuPagedKvLayout, GpuPagedKvLayoutDerived, GpuPagedKvOpObservation,
     GpuPagedKvSequenceObservation, GpuPagedKvState, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
-    CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
 };
 pub use gpu::safety::{
     process_safety_observation, GpuContextSafetyObservation, GpuDeviceSafetyObservation,

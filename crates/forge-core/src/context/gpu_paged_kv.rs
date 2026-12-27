@@ -361,21 +361,35 @@ impl ContextGpuPagedKv {
         if raw_ctx.is_null() {
             return Err(GpuError::InvalidArgument("null llama context".to_string()));
         }
-        let seq_id = i32::try_from(destination_sequence)
+        let source_id = i32::try_from(source_sequence)
             .map_err(|_| GpuError::InvalidArgument("paged KV sequence exceeds i32".to_string()))?;
-        let (block_ids, committed_tokens, retentions) = self.store.prepare_fork_sequence(
-            source_sequence,
-            destination_sequence,
-            destination_generation,
-            expected_destination_generation,
-        )?;
+        let destination_id = i32::try_from(destination_sequence)
+            .map_err(|_| GpuError::InvalidArgument("paged KV sequence exceeds i32".to_string()))?;
+        // Decode advances native committed positions without touching the Rust
+        // mirror, so read the exact native source facts before prevalidation.
+        let mut source_info = forge_sys::llama_paged_kv_sequence_info::default();
         let status = unsafe {
-            forge_sys::llama_context_paged_kv_set_sequence(
+            forge_sys::llama_context_paged_kv_sequence_info(raw_ctx, source_id, &mut source_info)
+        };
+        if status != forge_sys::paged_kv_status::OK {
+            return Err(map_paged_status("fork_source_info", status));
+        }
+        let (block_ids, committed_tokens, retentions) =
+            self.store.prepare_fork_sequence_from_native(
+                source_sequence,
+                source_info.generation,
+                source_info.n_blocks,
+                source_info.committed_tokens,
+                destination_sequence,
+                destination_generation,
+                expected_destination_generation,
+            )?;
+        let status = unsafe {
+            forge_sys::llama_context_paged_kv_fork_sequence(
                 raw_ctx,
-                seq_id,
-                block_ids.as_ptr(),
-                block_ids.len(),
-                committed_tokens,
+                source_id,
+                source_info.generation,
+                destination_id,
                 destination_generation,
                 expected_destination_generation,
             )
@@ -383,7 +397,9 @@ impl ContextGpuPagedKv {
         if status != forge_sys::paged_kv_status::OK {
             return Err(map_paged_status("fork_sequence", status));
         }
-        Ok(self.store.commit_sequence_binding(
+        Ok(self.store.commit_fork_sequence(
+            source_sequence,
+            committed_tokens,
             destination_sequence,
             destination_generation,
             &block_ids,
@@ -756,9 +772,14 @@ impl Context {
         state.release_completion(resource_id, generation)
     }
 
-    /// Atomically fork a model-level sequence's block table and committed
-    /// token count to a destination sequence, sharing block retentions and
-    /// preserving generations.
+    /// Atomically fork a model-level sequence's block table, committed token
+    /// count and cell membership to a destination sequence, sharing block
+    /// retentions and preserving generations. Populated and empty sources are
+    /// supported; a fresh destination (`expected_destination_generation == 0`)
+    /// or replacement of an existing destination generation is validated
+    /// before native mutation. The provider owns the native transaction, so
+    /// callers must not use the legacy placeholder + `Memory::copy_seq`
+    /// workaround to build populated forks.
     pub fn gpu_paged_kv_fork_sequence(
         &mut self,
         source_sequence: SeqId,

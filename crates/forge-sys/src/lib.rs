@@ -1569,6 +1569,14 @@ unsafe extern "C" {
         generation: u64,
         expected_generation: u64,
     ) -> i32;
+    pub fn llama_context_paged_kv_fork_sequence(
+        ctx: *mut llama_context,
+        seq_id_src: c_int,
+        expected_source_generation: u64,
+        seq_id_dst: c_int,
+        generation: u64,
+        expected_destination_generation: u64,
+    ) -> i32;
     pub fn llama_context_paged_kv_remove_sequence(
         ctx: *mut llama_context,
         seq_id: c_int,
