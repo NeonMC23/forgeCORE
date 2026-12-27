@@ -10,9 +10,10 @@ use forge_core::{
     GpuDeviceId, GpuError, GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess,
     GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvCopyState, GpuPagedKvCowDestination,
     GpuPagedKvLayout, GpuRuntime, GpuStream, GpuStreamKind, GpuTransferDirection,
-    GpuTransferRequest, Model, ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode,
-    Tensor, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
-    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
+    GpuTransferRequest, MemoryMutationPolicy, Model, ModelLoadMode, ModelOptions,
+    NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat, PagedKvLayout, SeqState, SplitMode,
+    State, Tensor, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -851,6 +852,238 @@ fn native_cuda_model_paged_kv_populated_fork() {
         v.release().unwrap();
     }
     stream.release().unwrap();
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_paged_kv_mutation_integrity_guards() {
+    assert_eq!(PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, 1);
+    set_log_quiet(true);
+    let (runtime, device) = mapped_cuda();
+    let gpu_info = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|info| {
+            matches!(
+                info.device_type,
+                forge_core::DeviceType::Gpu | forge_core::DeviceType::Igpu
+            )
+        })
+        .expect("gpu info");
+    let mut model_opts = ModelOptions::default().without_cpu_weight_repacking();
+    model_opts.load_mode = ModelLoadMode::MmapNoPrefetch;
+    model_opts.gpu_layers = forge_core::GpuLayers::All;
+    model_opts.split_mode = SplitMode::None;
+    model_opts.devices = Some(vec![gpu_info]);
+    let path = support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA);
+    let model = Model::load_with_options(&path, &model_opts).expect("load model");
+    let vocab = model.vocab_size().unwrap();
+    let mut opts = ContextOptions::default();
+    opts.n_ctx = 64;
+    opts.n_batch = 16;
+    opts.n_ubatch = 16;
+    opts.n_seq_max = 4;
+    opts.n_threads = 1;
+    opts.n_threads_batch = 1;
+    opts.flash_attn = FlashAttnType::Disabled;
+    opts.type_k = DType::F16;
+    opts.type_v = DType::F16;
+    opts.paged_kv = true;
+    let layout = GpuPagedKvLayout {
+        n_layer: model.n_layer().unwrap(),
+        n_head: model.n_head().unwrap(),
+        n_head_kv: model.n_head_kv().unwrap(),
+        head_dim_k: model.n_embd().unwrap() / model.n_head().unwrap(),
+        head_dim_v: model.n_embd().unwrap() / model.n_head().unwrap(),
+        block_tokens: 2,
+        dtype_k: DType::F16,
+        dtype_v: DType::F16,
+    };
+    let derived = layout.validate().unwrap();
+    let mut context = Context::open(&model, &opts).expect("open context");
+    context.gpu_paged_kv_open(&runtime, device, layout).unwrap();
+    let mut owners = Vec::new();
+    for (block_id, resource_id) in [(10u64, 3101u64), (20, 3102)] {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        context
+            .gpu_paged_kv_register_block(
+                view_k,
+                view_v,
+                GpuPagedKvBlockDescriptor::new(resource_id, 1, block_id, 1, false),
+            )
+            .unwrap();
+        owners.push((owner_k, owner_v));
+    }
+    context
+        .gpu_paged_kv_bind_sequence(0, 1, 0, &[10, 20], 0)
+        .expect("bind sequence 0");
+    let mut batch = BatchBuilder::new(vocab);
+    for (position, token) in [1u32, 2].into_iter().enumerate() {
+        batch
+            .push_on_sequences(token, position as u32, &[0], position == 1)
+            .expect("push paged token");
+    }
+    context
+        .decode(&batch.build().expect("paged batch"))
+        .expect("paged decode");
+    context.synchronize().unwrap();
+    let after_decode = context.gpu_paged_kv_sequence(0).unwrap();
+    assert_eq!(after_decode.committed_tokens, 2);
+    let integrity = context.gpu_paged_kv_mirror_integrity().unwrap();
+    assert!(integrity.is_coherent());
+    assert_eq!(
+        integrity.contract_version,
+        PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION
+    );
+    assert_eq!(integrity.mirrored_committed_tokens, 0);
+    assert_eq!(integrity.native_committed_tokens, 2);
+    assert_eq!(integrity.committed_lag_sequences, 1);
+
+    // Explicit mirror synchronization reconciles decode progress only after
+    // native/mirror coherence validation.
+    let synced = context.gpu_paged_kv_sync_mirror().unwrap();
+    assert!(synced.is_coherent());
+    assert_eq!(synced.mirrored_committed_tokens, 2);
+    assert_eq!(synced.committed_lag_sequences, 0);
+
+    let observation = context.memory_mutation_integrity();
+    assert_eq!(
+        observation.contract_version,
+        PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION
+    );
+    assert_eq!(
+        observation.policy,
+        MemoryMutationPolicy::ProviderOwnedPagedKv
+    );
+    assert!(!observation.direct_mutations_allowed);
+    assert!(observation.provider_owned_mutations_required);
+    assert!(observation.paged_kv_session_active);
+    assert_eq!(observation.rejected_generic_mutation_attempts, 0);
+
+    {
+        let mut memory = context.memory().expect("native memory remains observable");
+        assert_eq!(
+            memory.mutation_policy(),
+            MemoryMutationPolicy::ProviderOwnedPagedKv
+        );
+        assert_eq!(memory.pos_min(0).unwrap(), Some(0));
+        assert_eq!(memory.pos_max(0).unwrap(), Some(1));
+        for error in [
+            memory
+                .remove_range(0, 0, None)
+                .expect_err("remove_range blocked"),
+            memory.copy_seq(0, 1).expect_err("copy_seq blocked"),
+            memory.keep_seq(0).expect_err("keep_seq blocked"),
+            memory
+                .shift_positions(0, 0, None, 1)
+                .expect_err("shift blocked"),
+            memory
+                .scale_positions(0, 0, None, 2)
+                .expect_err("scale blocked"),
+            memory.try_clear(true).expect_err("try_clear blocked"),
+        ] {
+            assert!(error.to_string().contains("blocked"), "{error}");
+            assert!(error.to_string().starts_with("memory error: "), "{error}");
+        }
+        // Legacy clear() cannot report an error: it must perform no native
+        // mutation and record the rejected attempt.
+        memory.clear(true);
+        let after_attempts = memory.mutation_integrity();
+        assert_eq!(after_attempts.rejected_generic_mutation_attempts, 7);
+    }
+    let after_memory_attempts = context.memory_mutation_integrity();
+    assert_eq!(after_memory_attempts.rejected_generic_mutation_attempts, 7);
+
+    // Refused mutations left native/mirror state untouched and coherent.
+    let after_guards = context.gpu_paged_kv_sequence(0).unwrap();
+    assert_eq!(after_guards.generation, after_decode.generation);
+    assert_eq!(after_guards.block_ids, after_decode.block_ids);
+    assert_eq!(after_guards.committed_tokens, 2);
+    assert!(context
+        .gpu_paged_kv_mirror_integrity()
+        .unwrap()
+        .is_coherent());
+
+    // Generic state serialization/import and the legacy host paged-KV bridge
+    // are fail-closed while the model-level GPU session owns the tables.
+    assert!(context.state_size().is_err());
+    assert!(context.export_state().is_err());
+    assert!(context.import_state(&State::from_bytes(vec![])).is_err());
+    assert!(context.seq_state_size(0).is_err());
+    assert!(context.export_seq_state(0).is_err());
+    assert!(context
+        .import_seq_state(0, &SeqState::from_bytes(vec![]))
+        .is_err());
+    let paged_layout = PagedKvLayout::new(
+        PagedKvFormat::F16,
+        layout.n_layer,
+        layout.n_head_kv,
+        layout.head_dim_k,
+        layout.head_dim_v,
+        layout.block_tokens,
+    )
+    .unwrap();
+    assert!(context.paged_kv_configure(&paged_layout).is_err());
+    assert!(context.paged_kv_register_blocks(Vec::new()).is_err());
+    assert!(context
+        .paged_kv_unregister_block(PagedKvBlockId::new(10), 1)
+        .is_err());
+    assert!(context
+        .paged_kv_set_sequence(0, 2, 1, &[PagedKvBlockId::new(10)], 0)
+        .is_err());
+    assert!(context.paged_kv_remove_sequence(0, 1).is_err());
+    assert!(context.observe_paged_kv(0).is_err());
+    assert_eq!(context.gpu_paged_kv_sequence(0).unwrap().generation, 1);
+    assert!(context
+        .gpu_paged_kv_mirror_integrity()
+        .unwrap()
+        .is_coherent());
+
+    // Provider-owned decode remains usable after rejected legacy attempts.
+    let mut next = BatchBuilder::new(vocab);
+    next.push_on_sequences(3, 2, &[0], true).unwrap();
+    context
+        .decode(&next.build().expect("next paged batch"))
+        .expect("provider decode remains usable");
+    context.synchronize().unwrap();
+    assert_eq!(
+        context.gpu_paged_kv_sequence(0).unwrap().committed_tokens,
+        3
+    );
+
+    context.gpu_paged_kv_unbind_sequence(0, 1).unwrap();
+    for resource_id in [3101u64, 3102] {
+        let (_, completion) = context
+            .gpu_paged_kv_release_block_with_completion(resource_id, 1)
+            .unwrap();
+        assert!(
+            completion
+                .wait_timeout(Duration::from_secs(2))
+                .unwrap()
+                .destroyed
+        );
+    }
+    drop(context);
+    for (mut k, mut v) in owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().unwrap();
+        v.release().unwrap();
+    }
     let stats = runtime.stats().unwrap();
     assert_eq!(stats.current_owned_bytes, 0);
     assert_eq!(stats.inflight_operations, 0);

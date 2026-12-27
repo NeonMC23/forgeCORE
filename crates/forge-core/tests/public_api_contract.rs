@@ -12,15 +12,17 @@ use forge_core::{
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind, ExpertDemandHandler,
     ExpertDemandRequest, ExpertFallbackObservation, ExpertFallbackTensorObservation,
     ExpertLifecycleState, ExpertPlacement, ExpertReleaseRequest, ExpertSlice, ExpertSliceId,
-    ExpertTensorInfo, ExpertTensorKind, ExpertWindowOutcome, GpuExpertUploadReport, Model,
-    ModelExpertInfo, PagedKvBlockId, PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat,
-    PagedKvLayout, ResidencyError, Result, StreamingBindOutcome, StreamingError,
-    StreamingExecutionState, StreamingHostBuffer, StreamingPlacement, StreamingResourceKind,
-    StreamingResourceObservation, CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION,
-    CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
-    EXPERT_CONTRACT_VERSION, EXPERT_FALLBACK_CONTRACT_VERSION,
-    GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
-    PAGED_KV_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION, STREAMING_CONTRACT_VERSION,
+    ExpertTensorInfo, ExpertTensorKind, ExpertWindowOutcome, GpuExpertUploadReport,
+    GpuPagedKvMirrorCoherence, MemoryMutationPolicy, Model, ModelExpertInfo, PagedKvBlockId,
+    PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat, PagedKvLayout, ResidencyError, Result,
+    StreamingBindOutcome, StreamingError, StreamingExecutionState, StreamingHostBuffer,
+    StreamingPlacement, StreamingResourceKind, StreamingResourceObservation,
+    CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION, CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, EXPERT_CONTRACT_VERSION,
+    EXPERT_FALLBACK_CONTRACT_VERSION, GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION,
+    MAX_NODE_DISPATCH_EVENTS, PAGED_KV_CONTRACT_VERSION,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION,
+    STREAMING_CONTRACT_VERSION,
 };
 use std::path::PathBuf;
 
@@ -122,6 +124,15 @@ fn error_domains_and_contract_versions_are_stable() {
     assert_eq!(CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION, 1);
     assert_eq!(GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION, 1);
     assert_eq!(CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, 1);
+    assert_eq!(PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, 1);
+    assert_ne!(
+        MemoryMutationPolicy::Native,
+        MemoryMutationPolicy::ProviderOwnedPagedKv
+    );
+    assert_ne!(
+        GpuPagedKvMirrorCoherence::Coherent,
+        GpuPagedKvMirrorCoherence::Inconsistent
+    );
     assert_eq!(Model::residency_contract_version(), 1);
     assert_eq!(MAX_NODE_DISPATCH_EVENTS, 65_536);
 }
@@ -144,6 +155,15 @@ fn model_context_batch_and_buffer_contracts_work_from_root_exports() {
 
     let options = ContextOptions::default();
     let mut context = Context::open(&model, &options).expect("context");
+    let mutation_policy = context.memory_mutation_integrity();
+    assert_eq!(
+        mutation_policy.contract_version,
+        PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION
+    );
+    assert_eq!(mutation_policy.policy, MemoryMutationPolicy::Native);
+    assert!(mutation_policy.direct_mutations_allowed);
+    assert!(!mutation_policy.paged_kv_session_active);
+    assert_eq!(mutation_policy.rejected_generic_mutation_attempts, 0);
     assert!(context.memory().is_some());
     let mut batch = BatchBuilder::new(model.vocab_size().unwrap());
     batch.push(1, 0, true).expect("push token");
