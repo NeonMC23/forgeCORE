@@ -144,9 +144,13 @@ required or permitted for populated forks on this provider revision.
   `src/llama-context.cpp`, `src/llama-kv-cache.cpp`, `src/llama-kv-cache.h`,
   `src/llama-memory.h`); changed-file count remains 30 and the pinned upstream
   commit is unchanged.
-- **B2 remains open:** generic `Context::memory()` sequence mutations while GPU
-  paged-KV is active still do not update the Rust mirror; this campaign does
-  not add a fail-closed guard or mirror-aware generic `Memory` wrapper.
+- **B2:** implemented in source by the follow-up FC-PAGED-KV-B2 campaign
+  (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`): generic
+  `Context::memory()` mutations, legacy host paged-KV bridge and generic state
+  I/O fail closed while a model-level GPU paged-KV session is active, and
+  provider operations/observations validate native/mirror coherence with
+  explicit mirror committed-token sync. Validation deferred; see
+  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
 - **B3 remains open:** expert group mutations are still per-resource native
   calls; no single-call native group transaction is added.
 - **COW byte rollback (D08) remains open:** failed multi-block COW copies still

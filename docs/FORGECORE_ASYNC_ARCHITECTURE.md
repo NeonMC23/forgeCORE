@@ -16,6 +16,14 @@ Related design records:
 [`DESIGN_EVIDENCE_INDEX.md`](DESIGN_EVIDENCE_INDEX.md) and
 [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md).
 
+**Update (2026-12-27/28, FC-PAGED-FORK-01 / FC-PAGED-KV-B2):** model-level
+populated GPU paged-KV fork is now implemented in source via native patch 0015
+([`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)), and generic
+`Context::memory()` mutation / legacy host paged-KV bridge / generic state I/O
+now fail closed with native/mirror coherence validation
+([`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md)); both
+validations are deferred. B3, D08 and the design proposal's non-goals remain.
+
 **Implementation note (2026-12-23, FC-ASYNC-01/02):** the additive initial
 H2D async expert-transfer job primitive (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION =
 1`) is implemented locally in forgeCORE under `docs/FC_ASYNC_01_EXPERT_TRANSFER.md`

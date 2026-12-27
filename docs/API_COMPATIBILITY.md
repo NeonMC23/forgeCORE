@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validation deferred).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -395,7 +395,19 @@ lockstep.
   `Context::gpu_paged_kv_fork_sequence`/`GpuPagedKv::fork_sequence` semantics
   for populated model-level sources using native patch 0015 and additive C
   symbol `llama_context_paged_kv_fork_sequence`; signature and ownership/COW
-  rules unchanged, validation deferred. See
+  rules unchanged, validation deferred. **FC-PAGED-KV-B2 (additive, 2026-12-28,
+  no native change):** `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`,
+  `MemoryMutationPolicy`, `MemoryMutationIntegrityObservation`,
+  `Context::memory_mutation_integrity()`, `Memory::{mutation_policy,
+  mutation_integrity, try_clear}`, `GpuPagedKvMirrorCoherence`,
+  `GpuPagedKvMirrorIntegrityObservation`,
+  `Context::{gpu_paged_kv_mirror_integrity, gpu_paged_kv_sync_mirror}`. Under
+  an active model-level GPU paged-KV session generic `Memory` mutations,
+  legacy host paged-KV bridge mutations/state copy and generic context state
+  I/O fail closed with typed errors and no native side effects; existing
+  `Memory::clear` signature is preserved with documented no-op refusal, and
+  provider observations/mutations validate native/mirror coherence. Validation
+  deferred. See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
   [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
   and [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
 - **R15 native operation safety (contract version 1):**

@@ -205,6 +205,12 @@ expected_destination_generation)` and
   [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
   [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md);
   validation is deferred/NOT EXECUTED.
+- **Update (2026-12-28, FC-PAGED-KV-B2):** generic `Context::memory()` mutation
+  and legacy host paged-KV bridge/state I/O paths now fail closed while a
+  model-level GPU paged-KV session is active, and provider
+  operations/observations validate native/mirror coherence
+  (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred).
+  See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
 - Shared blocks cannot be mutated directly: `store_layer`/`store_layer_async`
   reject immutable blocks and blocks with `sequence_refs > 1` with
   `Unsupported`; releasing a mapped block returns `Busy`.

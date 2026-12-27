@@ -1,6 +1,6 @@
 # Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`, validation deferred). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; validation deferred). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -56,7 +56,14 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)), transactional
   COW write preparation (`cow_prepare_write`/`gpu_paged_kv_cow_prepare_write`),
   and shared-block observations (`shared_blocks`,
-  `GpuPagedKvBlockObservation::{shared, mutable_private}`).
+  `GpuPagedKvBlockObservation::{shared, mutable_private}`). **FC-PAGED-KV-B2
+  update:** while model-level GPU paged-KV is active, generic
+  `Context::memory()` mutations, legacy host paged-KV bridge mutations/state
+  copy and generic context state import/export fail closed; read-only Memory
+  queries and provider `gpu_paged_kv_*` APIs remain available. Provider
+  observations/mutations validate native/mirror coherence and
+  `gpu_paged_kv_sync_mirror()` reconciles decode committed-token lag; see
+  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,
@@ -759,8 +766,9 @@ transactional preparation call (targeted waits) and does not implement
 scheduling/overlap or async commit; no CUDA fault injection; no concurrent
 multi-thread scheduler (handles remain single-threaded); no claim of host-free
 copy for anything other than registered device-local blocks. Generic
-`Context::memory()` mutation while GPU paged-KV is active (B2), native group
-atomicity (B3) and COW byte rollback remain open.
+`Context::memory()` mutation while GPU paged-KV is active is now guarded and
+native/mirror coherence validated in source by FC-PAGED-KV-B2 (validation
+deferred); native group atomicity (B3) and COW byte rollback remain open.
 
 **10. RAMforge M3 integration and validation criteria.** Use only public
 `forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`

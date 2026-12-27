@@ -256,13 +256,17 @@ These were identified and are documented rather than silently weakened:
    source sequence's block table/cells using `paged_kv_set_sequence`; native
    requires destination committed cells to equal committed tokens. Empty
    sequence fork was tested; populated fork needed native paged cell/metadata
-   copy. Do not use the legacy generic `Memory` workaround; B2 remains open.
+   copy. Do not use the legacy generic `Memory` workaround; B2 is now guarded
+   in source by FC-PAGED-KV-B2 (validation deferred).
 2. **Generic `Memory` operations during active model-level GPU paged KV
-   (FC-STAB-D02):** `clear`/`copy_seq`/`keep_seq`/`remove_range`/`shift`
-   mutate native metadata without updating `PagedKvStore` mirror/refcounts.
-   Use `gpu_paged_kv_*` lifecycle methods; rejecting these mutations when GPU
-   paged KV is open (or mirroring them) requires an API-policy change and
-   focused tests.
+   (FC-STAB-D02):** *(Update 2026-12-28, FC-PAGED-KV-B2: implemented in source
+   as fail-closed generic `Memory`/legacy-bridge/state-IO guards plus
+   native/mirror coherence validation under
+   `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`; validation deferred/NOT
+   EXECUTED, see [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).)*
+   `clear`/`copy_seq`/`keep_seq`/`remove_range`/`shift` historically mutated
+   native metadata without updating `PagedKvStore` mirror/refcounts. Use only
+   `gpu_paged_kv_*` lifecycle methods on a GPU paged-KV context.
 3. **Group atomicity across native RPCs (FC-STAB-D03):** group bind/unbind
    currently issues one native resource call per member. Rollback is hardened
    for the safe single-thread paths, but raw FFI or future multi-thread

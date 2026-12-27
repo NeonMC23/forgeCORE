@@ -5,6 +5,44 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-KV-B2 Context memory mutation integrity (2026-12-28)
+
+### Added
+
+- **Mutation-integrity contract (additive version 1, no native patch/ABI
+  change):** `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`,
+  `MemoryMutationPolicy`, `MemoryMutationIntegrityObservation`,
+  `Context::memory_mutation_integrity()`, `Memory::{mutation_policy,
+  mutation_integrity, try_clear}`, `GpuPagedKvMirrorCoherence`,
+  `GpuPagedKvMirrorIntegrityObservation`,
+  `Context::gpu_paged_kv_mirror_integrity()` and
+  `Context::gpu_paged_kv_sync_mirror()`.
+- **Fail-closed guards:** while a model-level GPU paged-KV session is active,
+  generic `Context::memory()` mutations return typed `memory error` refusals
+  with zero native side effects and record rejected attempts; historical
+  `clear()` keeps its `()` signature but performs no native mutation. Legacy
+  host paged-KV bridge mutations/state copy/observe and generic context state
+  serialization/import fail closed before native calls. `gpu_paged_kv_open`
+  requires a clean native paged state.
+- **Native/mirror coherence:** provider observations and mutations validate
+  native/mirror registered-block and active-sequence counts, per-block resource
+  generation/refcount/bound/immutable/byte-size and per-sequence generation/
+  block count/capacity/committed-token bounds. Decode-owned committed-token lag
+  (`mirror <= native`) is reported and reconciled by provider operations or
+  `gpu_paged_kv_sync_mirror()`; structural disagreement fails with
+  `GpuError::InvalidState` before native mutation. Native series remains 15
+  patches / 30 changed files on `b13531` (manifest `5c5c61b4...`).
+
+### Validation
+
+- **NOT EXECUTED in this campaign (deferred):** compilation, native
+  replay/build, ABI probes, tests, benchmarks, hardware checks, GPU workloads
+  and verification scripts were not run; new ignored RTX guard test and public
+  contract assertions are unrun. Exact deferred commands and unresolved risks
+  are in
+  [`docs/evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](docs/evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
+  Manual validation **NOT TESTED**; B3/D08 remain open.
+
 ## Unreleased — FC-PAGED-FORK-01 populated GPU paged-KV sequence fork (2026-12-27)
 
 ### Added
@@ -22,8 +60,10 @@ and release policy.
   existing destination mapping are supported. Existing
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`,
   `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`, signatures, C struct layouts
-  and error prefixes are unchanged; B2 generic `Memory` mutation, B3 group
-  atomicity and COW byte rollback remain open. Native series is now **15
+  and error prefixes are unchanged; B2 generic `Memory` mutation was still
+  open at that publication (subsequently guarded in source by FC-PAGED-KV-B2,
+  validation deferred), while B3 group atomicity and COW byte rollback remain
+  open. Native series is now **15
   patches / 30 changed files**, manifest SHA-256
   `5c5c61b40f704689a19ca9deb3d26fb5c4d27011005d1883f3174cafda7ec0cf`,
   upstream pin unchanged (`b13531`).

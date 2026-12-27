@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -143,6 +143,35 @@ Native C ABI (contract version 1, `llama_paged_kv_contract_version()`):
 Status values: `OK=0`, `INVALID_ARGUMENT=-1`, `BUSY=-2`, `UNSUPPORTED=-3`,
 `STALE_GENERATION=-4`, `MISSING_BLOCK=-5`, `ALLOCATION_FAILED=-6`,
 `INVALID_STATE=-7`. Native structs are mirrored and ABI-probed by `forge-sys`.
+
+### Context memory mutation integrity (FC-PAGED-KV-B2, 2026-12-28)
+
+`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` adds
+`MemoryMutationPolicy`, `MemoryMutationIntegrityObservation`,
+`Context::memory_mutation_integrity()`, `Memory::{mutation_policy,
+mutation_integrity, try_clear}`, `GpuPagedKvMirrorCoherence`,
+`GpuPagedKvMirrorIntegrityObservation`,
+`Context::gpu_paged_kv_mirror_integrity()` and
+`Context::gpu_paged_kv_sync_mirror()`.
+
+While a model-level GPU paged-KV session is active:
+
+- Generic `Context::memory()` mutations fail closed with typed `memory error:`
+  refusals and zero native side effects (`clear` performs no native mutation
+  and records the rejected attempt; `try_clear` returns the typed error);
+  read-only `Memory` queries remain available.
+- Legacy host paged-KV bridge mutation/export/import/observe calls and generic
+  context state serialization/import fail closed before native calls.
+- Provider operations and observations validate native/mirror coherence
+  (registered-block/active-sequence counts, sequence generation/block count/
+  capacity/committed bound, block resource generation/refcount/bound/
+  immutable/size). Decode-owned committed-token lag (`mirror <= native`) is
+  explicitly reported and reconciled by provider operations or
+  `gpu_paged_kv_sync_mirror()`; structural disagreement fails closed with
+  `GpuError::InvalidState`.
+- Native provenance is unchanged (15 patches / 30 files, upstream `b13531`, no
+  new C ABI symbol). Validation is deferred/NOT EXECUTED; see
+  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
 
 ### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)
 

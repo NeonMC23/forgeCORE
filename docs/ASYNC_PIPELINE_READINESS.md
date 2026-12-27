@@ -11,9 +11,11 @@
 > and `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`
 > ([`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)). The native
 > replay/build/ABI/hardware validation is deferred/NOT EXECUTED; generic
-> `Context::memory()` mutation (B2), group atomicity (B3), COW byte rollback
-> and the remaining prerequisites below remain open. The readiness verdict
-> itself is unchanged.
+> `Context::memory()` mutation (B2) is now guarded and mirror coherence
+> validated in source by FC-PAGED-KV-B2
+> (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred);
+> group atomicity (B3), COW byte rollback and the remaining prerequisites
+> below remain open. The readiness verdict itself is unchanged.
 
 ## Verdict
 
@@ -197,7 +199,7 @@ native builds, workspace/focused CPU tests (544 passed / 0 failed / 78 ignored) 
 44 RTX 3050 CUDA tests across the documented suites. Audit-only scope: no async
 job/pipeline/scheduler implementation, no source/API/ABI/pin/native patch change,
 no RAMforge edits and no model access. Findings `FC-ASYNC-F01..F10` and blockers
-B1/B2/B3/COW/sequence limits remain open; hardware fault injection/device-loss,
+B1/B2 are now implemented in source pending validation (2026-12-27/28 updates); B3/COW/sequence limits remain open; hardware fault injection/device-loss,
 live cancellation, quarantine recovery and manual validation remain untested
 (**NOT TESTED**). Provider baseline adoption readiness for RAMforge's separate
 pin-adoption/native-rebuild milestone is **Go with prerequisites** (see

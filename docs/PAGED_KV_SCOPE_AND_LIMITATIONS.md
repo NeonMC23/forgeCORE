@@ -18,6 +18,18 @@
 > [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
 > (validation deferred/NOT EXECUTED).
 
+> **Update (2026-12-28, FC-PAGED-KV-B2):** B2 / `FC-STAB-D02` is now
+> implemented in source as a generic mutation-integrity contract
+> (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`): generic
+> `Context::memory()` mutations fail closed while a model-level GPU paged-KV
+> session is active, legacy host paged-KV bridge and native state I/O paths
+> reject while GPU paged-KV owns the native tables, and provider observations/
+> mutations validate native/mirror coherence with explicit mirror committed-token
+> synchronization (`gpu_paged_kv_mirror_integrity`, `gpu_paged_kv_sync_mirror`).
+> Validation is deferred/NOT EXECUTED; B3, D08 and raw-FFI limits remain open.
+> See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
+> [`evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
+
 The mandate requires three explicit decisions for the first asynchronous expert-transfer pipeline, each using one of: **Required before first pipeline**, **Explicitly excluded from first pipeline**, **Requires a separate prerequisite milestone**. For each item below we give current implementation state, evidence, failure/consistency implications, pipeline dependency analysis, initial-scope decision, follow-up and owner.
 
 ## B1. Populated model-level GPU paged-KV fork
@@ -60,6 +72,15 @@ The first asynchronous **expert-data** transfer pipeline loads expert weights/sl
 - **Future prerequisite milestone (not authorized now):** design and implement a native populated paged-KV fork/cell-copy-or-shared-cell contract with exact block/sequence generations, refcounts, cell visibility, OOM/rollback atomicity, integration with Rust mirror/retentions, failure/quarantine accounting and hardware validation (RTX 3050 tiny fixture and real model if feasible), plus removal/guard for generic `Memory` surgery. It must be separately prioritized/authorized; not part of the first async transfer contract.
 
 ## B2. Generic `Context::memory()` surgery while GPU paged-KV is active
+
+> **Resolution update (2026-12-28, FC-PAGED-KV-B2):** the guard/coherence
+> implementation described in
+> [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) now
+> prevents generic `Memory` mutations, legacy host paged-KV bridge mutations
+> and generic state import/export from bypassing an active model-level GPU
+> paged-KV mirror, and fails provider observations/mutations closed on
+> native/mirror disagreement. The text below preserves the 2026-12-19 blocker
+> description; its implementation/evidence statements are historical.
 
 ### Current implementation state
 
@@ -141,7 +162,7 @@ Initial pipeline scope is **single process, single device/context owner thread, 
 | Item | Initial-scope decision | Underlying blocker status | Owner | Follow-up |
 |---|---|---|---|---|
 | **B1** Populated model-level GPU paged-KV fork | **Explicitly excluded from first pipeline** | Blocked/unsupported (`FC-STAB-D01`; RAMforge workaround outside guarantee `XR-02`); exclusion does not resolve it | forgeCORE native/Rust; RAMforge consumer | Separate prerequisite milestone for native populated cell-copy/fork contract + tests; remove workaround reliance; document/guard |
-| **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** | Open blocker (`FC-STAB-D02`); generic methods mutate native state without mirror sync; exclusion does not resolve it | forgeCORE provider; RAMforge consumer | Separate provider prerequisite safety guard/mirror-aware API required before combining GPU paged-KV with async jobs; stop workaround reliance |
+| **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** (historical decision) | **Implemented in source pending validation** (`FC-PAGED-KV-B2`, 2026-12-28): generic mutations/legacy bridge/state I/O fail closed; provider coherence checks + mirror sync added; validation deferred | forgeCORE provider; RAMforge consumer | Validate on hardware, adopt provider revision, keep using provider-owned `gpu_paged_kv_*` lifecycle/forks/COW |
 | **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** | Native group calls per-resource; safe single-thread rollback hardened (`FC-STAB-D03`); no cross-thread atomicity | forgeCORE native/provider; RAMforge scheduler | Initial owner-thread serialization/publication contract; future separate prerequisite milestone for native atomic group transaction if concurrency widening |
 
 These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.

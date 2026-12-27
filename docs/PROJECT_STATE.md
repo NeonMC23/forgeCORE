@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-27 (FC-PAGED-FORK-01 native populated GPU paged-KV fork on public baseline `2c854f8c198dc3592b255174e7c53fe0011f611a`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 15-patch / 30-file series with additive patch 0015, manifest `5c5c61b4...`; earlier N2.3/N3.5 sections preserved below, FC-PAGED-FORK-01 validation deferred)<br>
+**As of:** 2026-12-28 (FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence on public baseline `5cf13040fe104dd3c5780559f5b56eafdd694cfc`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 15-patch / 30-file series unchanged, manifest `5c5c61b4...`; earlier FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-B2 validation deferred)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,36 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-PAGED-KV-B2 Context memory mutation integrity (2026-12-28; provider capability, validation deferred)
+
+- **Added:** additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`,
+  `MemoryMutationPolicy` (`Native`, `ProviderOwnedPagedKv`),
+  `MemoryMutationIntegrityObservation`,
+  `Context::memory_mutation_integrity()`,
+  `Memory::{mutation_policy, mutation_integrity, try_clear}`,
+  `GpuPagedKvMirrorCoherence`, `GpuPagedKvMirrorIntegrityObservation`,
+  `Context::gpu_paged_kv_mirror_integrity()` and
+  `Context::gpu_paged_kv_sync_mirror()`.
+- **Enforcement:** while a model-level GPU paged-KV session is active, generic
+  `Context::memory()` mutations return typed `memory error` refusals with no
+  native side effects (`clear` retains its `()` signature, performs no native
+  mutation and increments the rejected-attempt counter); read-only queries stay
+  available. Legacy host paged-KV bridge mutations/state copy and generic
+  context state serialization/import fail closed before native calls.
+  `gpu_paged_kv_open` requires a clean native paged state. Provider mutations
+  validate native/mirror coherence before native work; COW validates native
+  sequence facts before syncing committed tokens; observations fail closed on
+  structural drift; decode-owned committed-token lag is bounded
+  (`mirror <= native`), reported, and reconciled by provider ops or
+  `gpu_paged_kv_sync_mirror()`.
+- **Preserved:** existing public signatures/error prefixes, C ABI/layouts,
+  native `b13531` pin and **15-patch / 30-file** manifest
+  `5c5c61b4...` unchanged (no new native patch). B3 and D08 remain open.
+- **Validation status:** NOT EXECUTED in this campaign; new ignored GPU test and
+  public contract assertions are unrun; manual validation **NOT TESTED**. See
+  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
+  [`evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
 
 ## FC-PAGED-FORK-01 populated GPU paged-KV sequence fork (2026-12-27; native capability, validation deferred)
 
