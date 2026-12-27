@@ -89,6 +89,10 @@ pub enum GpuOperationSafetyState {
     InFlight,
     Completed,
     FailedRetained,
+    /// The operation failed, but every affected output was proven restored to
+    /// its exact pre-operation bytes and no native retention/quarantine is
+    /// required. Added by the transactional paged-KV byte contract.
+    FailedRolledBack,
 }
 
 /// Bounded safety observation for one asynchronous operation.

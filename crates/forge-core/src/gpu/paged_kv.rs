@@ -61,6 +61,19 @@ pub const CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION: u32 = 1;
 /// without changing `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION`.
 pub const CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION: u32 = 1;
 
+/// Version of the transactional paged-KV destination-byte contract (D08).
+///
+/// Direct paged-KV block copies and COW write preparation stage device-local
+/// pre-images of every destination K/V range before any destination write.
+/// Failures before commit leave destination bytes untouched; failures after
+/// writes began restore every possibly-modified range from its pre-image and
+/// prove restoration before returning the original error. If quiescence or
+/// restoration cannot be proven, the provider latches fail-closed
+/// (`GpuOperationSafetyState::FailedRetained` / registry quarantine) and does
+/// not claim rollback. Existing public signatures and
+/// `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` are preserved.
+pub const CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION: u32 = 1;
+
 const PROC_STORE: &str = "ggml_backend_cuda_paged_kv_store";
 const PROC_ATTN: &str = "ggml_backend_cuda_paged_kv_attn";
 const GGML_CUDA_BUFFER_ALIGNMENT: u64 = 128;
@@ -310,15 +323,24 @@ pub struct GpuPagedKvCopyObservation {
 }
 
 /// Native CUDA D2D copy operation between two registered paged-KV blocks.
+///
+/// The operation holds a device-local pre-image of the destination K/V ranges
+/// until commit completion is proven. On a commit failure whose completion can
+/// be proven, it restores from that pre-image before reporting `Failed` via a
+/// `GpuOperationSafetyState::FailedRolledBack` safety observation. If
+/// quiescence or restoration cannot be proven, it retains leases/pre-images
+/// fail-closed and reports `FailedRetained`.
 pub struct GpuPagedKvCopyOperation {
     observation: GpuPagedKvCopyObservation,
     k_transfer: GpuTransfer,
     v_transfer: GpuTransfer,
     completion_fence: Option<GpuResourceFence>,
-    operation_leases: Option<Vec<NativeStreamingOperationLease>>,
-    leases: Option<Vec<NativeStreamingLease>>,
+    operation_leases: RefCell<Option<Vec<NativeStreamingOperationLease>>>,
+    leases: RefCell<Option<Vec<NativeStreamingLease>>>,
+    preimages: RefCell<Option<PagedKvPreimages>>,
     state: Cell<GpuPagedKvCopyState>,
     failure: RefCell<Option<GpuFailure>>,
+    byte_restored: Cell<bool>,
 }
 
 impl std::fmt::Debug for GpuPagedKvCopyOperation {
@@ -350,12 +372,13 @@ impl GpuPagedKvCopyOperation {
         self.state.get()
     }
 
-    fn release_retentions(&mut self) {
-        let _ = self.operation_leases.take();
-        let _ = self.leases.take();
+    fn release_retentions(&self) {
+        let _ = self.operation_leases.replace(None);
+        let _ = self.leases.replace(None);
+        let _ = self.preimages.replace(None);
     }
 
-    fn mark_completed(&mut self) {
+    fn mark_completed(&self) {
         self.state.set(GpuPagedKvCopyState::Completed);
         self.release_retentions();
     }
@@ -368,28 +391,31 @@ impl GpuPagedKvCopyOperation {
         if self.failure.borrow().is_none() {
             *self.failure.borrow_mut() = Some(failure.clone());
         }
-        if let Some(operation_leases) = &self.operation_leases {
-            for lease in operation_leases {
+        let operation_leases = self.operation_leases.borrow();
+        if let Some(leases) = operation_leases.as_ref() {
+            for lease in leases {
                 lease.quarantine(failure.clone());
             }
         }
-        let retained_operations = self
-            .operation_leases
+        let retained_operations = operation_leases
             .as_ref()
             .map_or(1, |leases| leases.len().max(1) as u64);
         let mut resources = BTreeSet::new();
-        if let Some(leases) = &self.operation_leases {
+        if let Some(leases) = operation_leases.as_ref() {
             for lease in leases {
                 for reference in lease.resources() {
                     resources.insert(reference.resource_id);
                 }
             }
         }
-        if let Some(leases) = &self.leases {
+        let resource_leases = self.leases.borrow();
+        if let Some(leases) = resource_leases.as_ref() {
             for lease in leases {
                 resources.insert(lease.resource_id());
             }
         }
+        drop(resource_leases);
+        drop(operation_leases);
         safety::latch_process(&failure, retained_operations, resources.len() as u64);
     }
 
@@ -403,16 +429,77 @@ impl GpuPagedKvCopyOperation {
         self.mark_failed(failure);
     }
 
+    fn mark_failed_restored(&self, failure: GpuFailure) {
+        if self.state.get() == GpuPagedKvCopyState::Failed {
+            return;
+        }
+        self.state.set(GpuPagedKvCopyState::Failed);
+        self.byte_restored.set(true);
+        if self.failure.borrow().is_none() {
+            *self.failure.borrow_mut() = Some(failure);
+        }
+        self.release_retentions();
+    }
+
+    fn handle_commit_failure_with(&self, error: GpuError, failure: GpuFailure) -> GpuError {
+        if self.state.get() == GpuPagedKvCopyState::Failed {
+            return error;
+        }
+        let quiescent = wait_d2d_transfer_completed(&self.k_transfer, "copy K").is_ok()
+            && wait_d2d_transfer_completed(&self.v_transfer, "copy V").is_ok();
+        if quiescent {
+            let preimages = self.preimages.borrow_mut().take();
+            if let Some(preimages) = preimages {
+                let dirty = vec![(true, true); preimages.entries.len()];
+                let restore_result = match preimages.runtime.default_stream(preimages.device) {
+                    Ok(stream) => restore_paged_kv_preimages(&preimages, &stream, &dirty),
+                    Err(restore_error) => Err(restore_error),
+                };
+                match restore_result {
+                    Ok(()) => {
+                        self.mark_failed_restored(failure);
+                        return error;
+                    }
+                    Err(restore_error) => {
+                        let message = format!(
+                            "paged KV copy failed ({error}) and destination-byte restoration could not be guaranteed: {restore_error}"
+                        );
+                        let quarantine_failure = safety::new_failure(
+                            GpuFailureCause::Unknown,
+                            GpuFailureSource::StagingRuntime,
+                            &message,
+                        );
+                        self.preimages.replace(Some(preimages));
+                        self.mark_failed(quarantine_failure);
+                        return GpuError::Internal(message);
+                    }
+                }
+            }
+        }
+        self.mark_failed(failure);
+        error
+    }
+
+    fn handle_commit_failure(&self, error: GpuError) -> GpuError {
+        let code = unsafe { raw::fgpu_last_cuda_result() };
+        let failure = safety::failure_from_error(
+            &error,
+            GpuFailureSource::StagingRuntime,
+            (code != 0).then_some(code),
+        );
+        self.handle_commit_failure_with(error, failure)
+    }
+
     fn affected_resources(&self) -> u32 {
         let mut resources = BTreeSet::new();
-        if let Some(leases) = &self.operation_leases {
+        if let Some(leases) = self.operation_leases.borrow().as_ref() {
             for lease in leases {
                 for reference in lease.resources() {
                     resources.insert(reference.resource_id);
                 }
             }
         }
-        if let Some(leases) = &self.leases {
+        if let Some(leases) = self.leases.borrow().as_ref() {
             for lease in leases {
                 resources.insert(lease.resource_id());
             }
@@ -422,10 +509,12 @@ impl GpuPagedKvCopyOperation {
 
     /// Bounded safety observation for this paged-KV copy operation.
     pub fn safety(&self) -> GpuOperationObservation {
-        let operation_leases = self.operation_leases.as_ref().map_or(0, Vec::len);
+        let operation_leases = self.operation_leases.borrow();
+        let resource_leases = self.leases.borrow();
+        let operation_count = operation_leases.as_ref().map_or(0, Vec::len);
         let mut read_leases = 0u32;
         let mut write_leases = 0u32;
-        if let Some(leases) = &self.leases {
+        if let Some(leases) = resource_leases.as_ref() {
             for lease in leases {
                 match lease.mode() {
                     NativeStreamingLeaseMode::SharedRead => read_leases += 1,
@@ -433,24 +522,31 @@ impl GpuPagedKvCopyOperation {
                 }
             }
         }
-        let state = match self.state.get() {
-            GpuPagedKvCopyState::Pending => GpuOperationSafetyState::InFlight,
-            GpuPagedKvCopyState::Completed => GpuOperationSafetyState::Completed,
-            GpuPagedKvCopyState::Failed => GpuOperationSafetyState::FailedRetained,
+        let restored = self.byte_restored.get();
+        let state = match (self.state.get(), restored) {
+            (GpuPagedKvCopyState::Pending, _) => GpuOperationSafetyState::InFlight,
+            (GpuPagedKvCopyState::Completed, _) => GpuOperationSafetyState::Completed,
+            (GpuPagedKvCopyState::Failed, true) => GpuOperationSafetyState::FailedRolledBack,
+            (GpuPagedKvCopyState::Failed, false) => GpuOperationSafetyState::FailedRetained,
         };
-        let failed = self.state.get() == GpuPagedKvCopyState::Failed;
-        let completed = self.state.get() == GpuPagedKvCopyState::Completed;
+        let failed_retained = state == GpuOperationSafetyState::FailedRetained;
+        let terminal_clean = matches!(
+            state,
+            GpuOperationSafetyState::Completed | GpuOperationSafetyState::FailedRolledBack
+        );
+        drop(resource_leases);
+        drop(operation_leases);
         GpuOperationObservation {
             contract_version: safety::GPU_SAFETY_CONTRACT_VERSION,
             state,
             failure: self.failure.borrow().clone(),
             affected_resources: self.affected_resources(),
-            retained_operation_leases: operation_leases.min(u32::MAX as usize) as u32,
+            retained_operation_leases: operation_count.min(u32::MAX as usize) as u32,
             retained_read_leases: read_leases,
             retained_write_leases: write_leases,
             retained_tensors: 0,
-            retained_transfer_operations: if completed { 0 } else { 2 },
-            recovery: if failed {
+            retained_transfer_operations: if terminal_clean { 0 } else { 2 },
+            recovery: if failed_retained {
                 GpuRecoveryRequirement::ProcessRestart
             } else {
                 GpuRecoveryRequirement::None
@@ -474,17 +570,11 @@ impl GpuPagedKvCopyOperation {
         }
         let k_report = match self.k_transfer.query() {
             Ok(report) => report,
-            Err(error) => {
-                self.mark_failed_from_error(&error);
-                return Err(error);
-            }
+            Err(error) => return Err(self.handle_commit_failure(error)),
         };
         let v_report = match self.v_transfer.query() {
             Ok(report) => report,
-            Err(error) => {
-                self.mark_failed_from_error(&error);
-                return Err(error);
-            }
+            Err(error) => return Err(self.handle_commit_failure(error)),
         };
         let fence_state = match self
             .completion_fence
@@ -493,10 +583,7 @@ impl GpuPagedKvCopyOperation {
             .query()
         {
             Ok(state) => state,
-            Err(error) => {
-                self.mark_failed_from_error(&error);
-                return Err(error);
-            }
+            Err(error) => return Err(self.handle_commit_failure(error)),
         };
         match fence_state {
             GpuEventState::Complete => {
@@ -514,15 +601,15 @@ impl GpuPagedKvCopyOperation {
             }
             GpuEventState::Pending => Ok(GpuPagedKvCopyState::Pending),
             GpuEventState::NeverRecorded => {
+                let error = GpuError::InvalidState(
+                    "paged KV copy completion event was not recorded".to_string(),
+                );
                 let failure = safety::new_failure(
                     GpuFailureCause::EventNotRecorded,
                     GpuFailureSource::StagingRuntime,
                     "paged KV copy completion event was not recorded",
                 );
-                self.mark_failed(failure);
-                Err(GpuError::InvalidState(
-                    "paged KV copy completion event was not recorded".to_string(),
-                ))
+                Err(self.handle_commit_failure_with(error, failure))
             }
         }
     }
@@ -539,8 +626,7 @@ impl GpuPagedKvCopyOperation {
             .expect("pending copy retains completion fence")
             .wait();
         if let Err(error) = wait_result {
-            self.mark_failed_from_error(&error);
-            return Err(error);
+            return Err(self.handle_commit_failure(error));
         }
         self.query()
     }
@@ -572,18 +658,12 @@ impl GpuPagedKvCopyOperation {
         let k = match self.k_transfer.query() {
             Ok(report) => report
                 .ok_or_else(|| GpuError::NotReady("K D2D copy is still pending".to_string()))?,
-            Err(error) => {
-                self.mark_failed_from_error(&error);
-                return Err(error);
-            }
+            Err(error) => return Err(self.handle_commit_failure(error)),
         };
         let v = match self.v_transfer.query() {
             Ok(report) => report
                 .ok_or_else(|| GpuError::NotReady("V D2D copy is still pending".to_string()))?,
-            Err(error) => {
-                self.mark_failed_from_error(&error);
-                return Err(error);
-            }
+            Err(error) => return Err(self.handle_commit_failure(error)),
         };
         Ok((k, v))
     }
@@ -605,19 +685,25 @@ impl Drop for GpuPagedKvCopyOperation {
                 self.mark_failed(failure);
             }
         }
-        if self.state.get() == GpuPagedKvCopyState::Completed {
+        if self.state.get() == GpuPagedKvCopyState::Completed
+            || (self.state.get() == GpuPagedKvCopyState::Failed && self.byte_restored.get())
+        {
             self.release_retentions();
             return;
         }
-        // Failed: never drop the fence or retained lease vectors.
+        // Failed fail-closed: never drop the fence, retained leases or
+        // pre-image backups.
         if let Some(fence) = self.completion_fence.take() {
             std::mem::forget(fence);
         }
-        if let Some(leases) = self.operation_leases.take() {
+        if let Some(leases) = self.operation_leases.get_mut().take() {
             std::mem::forget(leases);
         }
-        if let Some(leases) = self.leases.take() {
+        if let Some(leases) = self.leases.get_mut().take() {
             std::mem::forget(leases);
+        }
+        if let Some(preimages) = self.preimages.get_mut().take() {
+            std::mem::forget(preimages);
         }
     }
 }
@@ -1845,10 +1931,84 @@ impl PagedKvStore {
     }
 }
 
-fn abort_submitted_copy(
+struct PagedKvPreimage {
+    destination: PagedKvBlockMeta,
+    backup_k: GpuBuffer,
+    backup_v: GpuBuffer,
+}
+
+struct PagedKvPreimages {
+    runtime: GpuRuntime,
+    device: GpuDeviceId,
+    entries: Vec<PagedKvPreimage>,
+}
+
+struct PagedKvSubmittedCopy {
+    k_transfer: GpuTransfer,
+    v_transfer: GpuTransfer,
+    completion_fence: GpuResourceFence,
+}
+
+struct PagedKvCommitSubmitFailure {
+    error: GpuError,
+    commit_transfers_quiescent: bool,
+    k_may_have_written: bool,
+    v_may_have_written: bool,
+}
+
+fn release_byte_transaction_resources(
+    operation_leases: &mut Option<Vec<NativeStreamingOperationLease>>,
+    leases: &mut Option<Vec<NativeStreamingLease>>,
+    preimages: &mut Option<PagedKvPreimages>,
+) {
+    let _ = operation_leases.take();
+    let _ = leases.take();
+    let _ = preimages.take();
+}
+
+fn fail_closed_byte_transaction(
+    operation_leases: &mut Option<Vec<NativeStreamingOperationLease>>,
+    leases: &mut Option<Vec<NativeStreamingLease>>,
+    preimages: &mut Option<PagedKvPreimages>,
+    message: String,
+) -> GpuError {
+    let failure = safety::new_failure(
+        GpuFailureCause::Unknown,
+        GpuFailureSource::StagingRuntime,
+        &message,
+    );
+    let mut resources = BTreeSet::new();
+    if let Some(operations) = operation_leases.as_ref() {
+        for operation in operations {
+            operation.quarantine(failure.clone());
+            for reference in operation.resources() {
+                resources.insert(reference.resource_id);
+            }
+        }
+    }
+    if let Some(resource_leases) = leases.as_ref() {
+        for lease in resource_leases {
+            resources.insert(lease.resource_id());
+        }
+    }
+    safety::latch_process(&failure, 1, resources.len() as u64);
+    if let Some(operations) = operation_leases.take() {
+        std::mem::forget(operations);
+    }
+    if let Some(resource_leases) = leases.take() {
+        std::mem::forget(resource_leases);
+    }
+    if let Some(preimages) = preimages.take() {
+        std::mem::forget(preimages);
+    }
+    GpuError::Internal(message)
+}
+
+fn abort_submitted_byte_transaction(
     transfers: &[&GpuTransfer],
-    operation_lease: Option<NativeStreamingOperationLease>,
-    leases: Vec<NativeStreamingLease>,
+    operation_leases: &mut Option<Vec<NativeStreamingOperationLease>>,
+    leases: &mut Option<Vec<NativeStreamingLease>>,
+    preimages: &mut Option<PagedKvPreimages>,
     error: GpuError,
 ) -> GpuError {
     let mut wait_failure: Option<GpuError> = None;
@@ -1857,7 +2017,7 @@ fn abort_submitted_copy(
             Ok(report) if report.completed => {}
             Ok(_) => {
                 wait_failure = Some(GpuError::Internal(
-                    "paged KV copy wait returned an incomplete report".to_string(),
+                    "paged KV byte transaction wait returned an incomplete report".to_string(),
                 ));
                 break;
             }
@@ -1868,34 +2028,415 @@ fn abort_submitted_copy(
         }
     }
     if let Some(wait_error) = wait_failure {
-        let message =
-            format!("paged KV D2D copy failed and completion could not be proven: {wait_error}");
-        let failure = safety::new_failure(
-            GpuFailureCause::Unknown,
-            GpuFailureSource::StagingRuntime,
-            &message,
+        let message = format!(
+            "paged KV byte transaction failed and completion could not be proven: {wait_error}"
         );
-        if let Some(operation) = &operation_lease {
-            operation.quarantine(failure.clone());
-        }
-        let mut resources = BTreeSet::new();
-        if let Some(operation) = &operation_lease {
-            for reference in operation.resources() {
-                resources.insert(reference.resource_id);
+        return fail_closed_byte_transaction(operation_leases, leases, preimages, message);
+    }
+    release_byte_transaction_resources(operation_leases, leases, preimages);
+    error
+}
+
+fn verify_async_d2d_submission(transfer: &GpuTransfer, label: &str) -> Result<(), GpuError> {
+    if transfer.direction() != GpuTransferDirection::DeviceToDevice
+        || !transfer.initial_report().asynchronous
+        || transfer.initial_report().pinned_host
+    {
+        return Err(GpuError::Unsupported(format!(
+            "paged KV {label} did not submit an asynchronous CUDA D2D transfer"
+        )));
+    }
+    Ok(())
+}
+
+fn wait_d2d_transfer_completed(transfer: &GpuTransfer, label: &str) -> Result<(), GpuError> {
+    let report = transfer.wait()?;
+    if !report.completed {
+        return Err(GpuError::Internal(format!(
+            "paged KV {label} did not complete"
+        )));
+    }
+    Ok(())
+}
+
+fn stage_paged_kv_preimages(
+    runtime: &GpuRuntime,
+    stream: &GpuStream,
+    destinations: &[PagedKvBlockMeta],
+    operation_leases: &mut Option<Vec<NativeStreamingOperationLease>>,
+    leases: &mut Option<Vec<NativeStreamingLease>>,
+    preimages: &mut Option<PagedKvPreimages>,
+) -> Result<(), GpuError> {
+    if destinations.is_empty() {
+        return Ok(());
+    }
+    let owner = runtime.owner_inner();
+    let mut device: Option<GpuDeviceId> = None;
+    for destination in destinations {
+        let k_info = match destination.k_buffer.info() {
+            Ok(info) => info,
+            Err(error) => {
+                release_byte_transaction_resources(operation_leases, leases, preimages);
+                return Err(error);
+            }
+        };
+        let v_info = match destination.v_buffer.info() {
+            Ok(info) => info,
+            Err(error) => {
+                release_byte_transaction_resources(operation_leases, leases, preimages);
+                return Err(error);
+            }
+        };
+        let validation = if k_info.placement != GpuMemoryPlacement::DeviceLocal
+            || v_info.placement != GpuMemoryPlacement::DeviceLocal
+            || k_info.device != v_info.device
+        {
+            Err(GpuError::InvalidArgument(
+                "paged KV byte transaction requires device-local K/V blocks on one device"
+                    .to_string(),
+            ))
+        } else if !destination.k_buffer.belongs_to_runtime(&owner)
+            || !destination.v_buffer.belongs_to_runtime(&owner)
+        {
+            Err(GpuError::InvalidArgument(
+                "paged KV byte transaction blocks belong to a different R12.0 GPU runtime"
+                    .to_string(),
+            ))
+        } else if device.is_some_and(|expected| expected != k_info.device) {
+            Err(GpuError::InvalidArgument(
+                "paged KV byte transaction blocks belong to different devices".to_string(),
+            ))
+        } else {
+            Ok(k_info.device)
+        };
+        match validation {
+            Ok(current) => {
+                if device.is_none() {
+                    device = Some(current);
+                }
+            }
+            Err(error) => {
+                release_byte_transaction_resources(operation_leases, leases, preimages);
+                return Err(error);
             }
         }
-        for lease in &leases {
-            resources.insert(lease.resource_id());
+    }
+    let device = device.expect("nonempty destinations");
+    *preimages = Some(PagedKvPreimages {
+        runtime: GpuRuntime::from_inner(owner),
+        device,
+        entries: Vec::with_capacity(destinations.len()),
+    });
+    for destination in destinations {
+        let backup_k = match runtime.allocate_device(device, destination.k_bytes) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                release_byte_transaction_resources(operation_leases, leases, preimages);
+                return Err(error);
+            }
+        };
+        let backup_v = match runtime.allocate_device(device, destination.v_bytes) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                drop(backup_k);
+                release_byte_transaction_resources(operation_leases, leases, preimages);
+                return Err(error);
+            }
+        };
+        preimages
+            .as_mut()
+            .expect("preimages initialized")
+            .entries
+            .push(PagedKvPreimage {
+                destination: destination.clone(),
+                backup_k,
+                backup_v,
+            });
+        let k_submission = {
+            let preimages_ref = preimages.as_ref().expect("preimages initialized");
+            let entry = preimages_ref
+                .entries
+                .last()
+                .expect("preimage entry was inserted");
+            runtime.submit_transfer(
+                stream,
+                GpuTransferRequest::between(
+                    &entry.destination.k_buffer,
+                    entry.destination.k_byte_offset,
+                    &entry.backup_k,
+                    0,
+                    entry.destination.k_bytes,
+                ),
+            )
+        };
+        let k_transfer = match k_submission {
+            Ok(transfer) => transfer,
+            Err(error) => {
+                let error = abort_submitted_byte_transaction(
+                    &[],
+                    operation_leases,
+                    leases,
+                    preimages,
+                    error,
+                );
+                return Err(error);
+            }
+        };
+        if let Err(error) = verify_async_d2d_submission(&k_transfer, "pre-image K copy") {
+            let error = abort_submitted_byte_transaction(
+                &[&k_transfer],
+                operation_leases,
+                leases,
+                preimages,
+                error,
+            );
+            return Err(error);
         }
-        safety::latch_process(&failure, 1, resources.len() as u64);
-        if let Some(operation) = operation_lease {
-            std::mem::forget(operation);
+        let v_submission = {
+            let preimages_ref = preimages.as_ref().expect("preimages initialized");
+            let entry = preimages_ref
+                .entries
+                .last()
+                .expect("preimage entry was inserted");
+            runtime.submit_transfer(
+                stream,
+                GpuTransferRequest::between(
+                    &entry.destination.v_buffer,
+                    entry.destination.v_byte_offset,
+                    &entry.backup_v,
+                    0,
+                    entry.destination.v_bytes,
+                ),
+            )
+        };
+        let v_transfer = match v_submission {
+            Ok(transfer) => transfer,
+            Err(error) => {
+                let error = abort_submitted_byte_transaction(
+                    &[&k_transfer],
+                    operation_leases,
+                    leases,
+                    preimages,
+                    error,
+                );
+                return Err(error);
+            }
+        };
+        if let Err(error) = verify_async_d2d_submission(&v_transfer, "pre-image V copy") {
+            let error = abort_submitted_byte_transaction(
+                &[&k_transfer, &v_transfer],
+                operation_leases,
+                leases,
+                preimages,
+                error,
+            );
+            return Err(error);
         }
-        for lease in leases {
-            std::mem::forget(lease);
+        if let Err(error) = wait_d2d_transfer_completed(&k_transfer, "pre-image K copy")
+            .and_then(|_| wait_d2d_transfer_completed(&v_transfer, "pre-image V copy"))
+        {
+            let error = abort_submitted_byte_transaction(
+                &[&k_transfer, &v_transfer],
+                operation_leases,
+                leases,
+                preimages,
+                error,
+            );
+            return Err(error);
         }
     }
-    error
+    Ok(())
+}
+
+fn restore_paged_kv_preimages(
+    preimages: &PagedKvPreimages,
+    stream: &GpuStream,
+    dirty: &[(bool, bool)],
+) -> Result<(), GpuError> {
+    if dirty.len() != preimages.entries.len() {
+        return Err(GpuError::Internal(
+            "paged KV byte transaction dirty-range count mismatch".to_string(),
+        ));
+    }
+    for (entry, (restore_k, restore_v)) in preimages.entries.iter().zip(dirty.iter().copied()) {
+        if !restore_k && !restore_v {
+            continue;
+        }
+        let k_transfer = if restore_k {
+            let transfer = preimages.runtime.submit_transfer(
+                stream,
+                GpuTransferRequest::between(
+                    &entry.backup_k,
+                    0,
+                    &entry.destination.k_buffer,
+                    entry.destination.k_byte_offset,
+                    entry.destination.k_bytes,
+                ),
+            )?;
+            if let Err(error) = verify_async_d2d_submission(&transfer, "restore K copy") {
+                let _ = wait_d2d_transfer_completed(&transfer, "restore K copy");
+                return Err(error);
+            }
+            Some(transfer)
+        } else {
+            None
+        };
+        let v_transfer = if restore_v {
+            match preimages.runtime.submit_transfer(
+                stream,
+                GpuTransferRequest::between(
+                    &entry.backup_v,
+                    0,
+                    &entry.destination.v_buffer,
+                    entry.destination.v_byte_offset,
+                    entry.destination.v_bytes,
+                ),
+            ) {
+                Ok(transfer) => {
+                    if let Err(error) = verify_async_d2d_submission(&transfer, "restore V copy") {
+                        if let Some(k_transfer) = &k_transfer {
+                            let _ = wait_d2d_transfer_completed(k_transfer, "restore K copy");
+                        }
+                        let _ = wait_d2d_transfer_completed(&transfer, "restore V copy");
+                        return Err(error);
+                    }
+                    Some(transfer)
+                }
+                Err(error) => {
+                    let combined = if let Some(k_transfer) = &k_transfer {
+                        match wait_d2d_transfer_completed(k_transfer, "restore K copy") {
+                            Ok(()) => error,
+                            Err(wait_error) => GpuError::Internal(format!(
+                                "paged KV restore V submission failed ({error}) and K completion could not be proven ({wait_error})"
+                            )),
+                        }
+                    } else {
+                        error
+                    };
+                    return Err(combined);
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(transfer) = &k_transfer {
+            wait_d2d_transfer_completed(transfer, "restore K copy")?;
+        }
+        if let Some(transfer) = &v_transfer {
+            wait_d2d_transfer_completed(transfer, "restore V copy")?;
+        }
+    }
+    Ok(())
+}
+
+fn rollback_byte_transaction(
+    operation_leases: &mut Option<Vec<NativeStreamingOperationLease>>,
+    leases: &mut Option<Vec<NativeStreamingLease>>,
+    preimages: &mut Option<PagedKvPreimages>,
+    stream: &GpuStream,
+    dirty: &[(bool, bool)],
+    original_error: GpuError,
+    context: &str,
+) -> GpuError {
+    let restore_result = match preimages.as_ref() {
+        Some(preimages) => restore_paged_kv_preimages(preimages, stream, dirty),
+        None => Ok(()),
+    };
+    match restore_result {
+        Ok(()) => {
+            release_byte_transaction_resources(operation_leases, leases, preimages);
+            original_error
+        }
+        Err(restore_error) => {
+            let message = format!(
+                "paged KV {context} failed ({original_error}) and destination-byte restoration could not be guaranteed: {restore_error}"
+            );
+            fail_closed_byte_transaction(operation_leases, leases, preimages, message)
+        }
+    }
+}
+
+fn submit_commit_copy_pair(
+    runtime: &GpuRuntime,
+    stream: &GpuStream,
+    source: &PagedKvBlockMeta,
+    destination: &PagedKvBlockMeta,
+) -> Result<PagedKvSubmittedCopy, PagedKvCommitSubmitFailure> {
+    let k_request = GpuTransferRequest::between(
+        &source.k_buffer,
+        source.k_byte_offset,
+        &destination.k_buffer,
+        destination.k_byte_offset,
+        source.k_bytes,
+    );
+    let k_transfer = match runtime.submit_transfer(stream, k_request) {
+        Ok(transfer) => transfer,
+        Err(error) => {
+            let quiescent = !safety::process_safety_observation().restart_required;
+            return Err(PagedKvCommitSubmitFailure {
+                error,
+                commit_transfers_quiescent: quiescent,
+                k_may_have_written: false,
+                v_may_have_written: false,
+            });
+        }
+    };
+    if let Err(error) = verify_async_d2d_submission(&k_transfer, "copy K") {
+        let quiescent = wait_d2d_transfer_completed(&k_transfer, "copy K").is_ok();
+        return Err(PagedKvCommitSubmitFailure {
+            error,
+            commit_transfers_quiescent: quiescent,
+            k_may_have_written: true,
+            v_may_have_written: false,
+        });
+    }
+    let v_request = GpuTransferRequest::between(
+        &source.v_buffer,
+        source.v_byte_offset,
+        &destination.v_buffer,
+        destination.v_byte_offset,
+        source.v_bytes,
+    );
+    let v_transfer = match runtime.submit_transfer(stream, v_request) {
+        Ok(transfer) => transfer,
+        Err(error) => {
+            let quiescent = wait_d2d_transfer_completed(&k_transfer, "copy K").is_ok();
+            return Err(PagedKvCommitSubmitFailure {
+                error,
+                commit_transfers_quiescent: quiescent,
+                k_may_have_written: true,
+                v_may_have_written: false,
+            });
+        }
+    };
+    if let Err(error) = verify_async_d2d_submission(&v_transfer, "copy V") {
+        let k_quiescent = wait_d2d_transfer_completed(&k_transfer, "copy K").is_ok();
+        let v_quiescent = wait_d2d_transfer_completed(&v_transfer, "copy V").is_ok();
+        return Err(PagedKvCommitSubmitFailure {
+            error,
+            commit_transfers_quiescent: k_quiescent && v_quiescent,
+            k_may_have_written: true,
+            v_may_have_written: true,
+        });
+    }
+    let completion_fence = match stream.record_fence() {
+        Ok(fence) => fence,
+        Err(error) => {
+            let k_quiescent = wait_d2d_transfer_completed(&k_transfer, "copy K").is_ok();
+            let v_quiescent = wait_d2d_transfer_completed(&v_transfer, "copy V").is_ok();
+            return Err(PagedKvCommitSubmitFailure {
+                error,
+                commit_transfers_quiescent: k_quiescent && v_quiescent,
+                k_may_have_written: true,
+                v_may_have_written: true,
+            });
+        }
+    };
+    Ok(PagedKvSubmittedCopy {
+        k_transfer,
+        v_transfer,
+        completion_fence,
+    })
 }
 
 pub(crate) fn submit_paged_kv_block_copy(
@@ -1913,14 +2454,24 @@ pub(crate) fn submit_paged_kv_block_copy(
         .registry
         .begin_operation(&[source_ref, destination_ref])
         .map_err(map_streaming_error)?;
+    let mut operation_leases = Some(vec![operation_lease]);
+    let mut leases = Some(Vec::new());
+    let mut preimages = None;
     let read_lease = match store.registry.acquire_lease(
         source.resource_id,
         source.resource_generation,
         NativeStreamingLeaseMode::SharedRead,
     ) {
         Ok(lease) => lease,
-        Err(error) => return Err(map_streaming_error(error)),
+        Err(error) => {
+            release_byte_transaction_resources(&mut operation_leases, &mut leases, &mut preimages);
+            return Err(map_streaming_error(error));
+        }
     };
+    leases
+        .as_mut()
+        .expect("leases initialized")
+        .push(read_lease);
     let write_lease = match store.registry.acquire_lease(
         destination.resource_id,
         destination.resource_generation,
@@ -1928,80 +2479,51 @@ pub(crate) fn submit_paged_kv_block_copy(
     ) {
         Ok(lease) => lease,
         Err(_) => {
-            drop(read_lease);
+            release_byte_transaction_resources(&mut operation_leases, &mut leases, &mut preimages);
             return Err(GpuError::Busy(
                 "paged KV COW destination is immutable or has conflicting leases".to_string(),
             ));
         }
     };
-    let leases = vec![read_lease, write_lease];
-
-    let k_request = GpuTransferRequest::between(
-        &source.k_buffer,
-        source.k_byte_offset,
-        &destination.k_buffer,
-        destination.k_byte_offset,
-        source.k_bytes,
-    );
-    let k_transfer = match runtime.submit_transfer(stream, k_request) {
-        Ok(transfer) => transfer,
-        Err(error) => {
-            drop(leases);
-            return Err(error);
-        }
-    };
-    if k_transfer.direction() != GpuTransferDirection::DeviceToDevice
-        || !k_transfer.initial_report().asynchronous
-        || k_transfer.initial_report().pinned_host
-    {
-        return Err(abort_submitted_copy(
-            &[&k_transfer],
-            Some(operation_lease),
-            leases,
-            GpuError::Unsupported(
-                "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
-            ),
-        ));
+    leases
+        .as_mut()
+        .expect("leases initialized")
+        .push(write_lease);
+    let destinations = vec![destination.clone()];
+    if let Err(error) = stage_paged_kv_preimages(
+        runtime,
+        stream,
+        &destinations,
+        &mut operation_leases,
+        &mut leases,
+        &mut preimages,
+    ) {
+        return Err(error);
     }
-    let v_request = GpuTransferRequest::between(
-        &source.v_buffer,
-        source.v_byte_offset,
-        &destination.v_buffer,
-        destination.v_byte_offset,
-        source.v_bytes,
-    );
-    let v_transfer = match runtime.submit_transfer(stream, v_request) {
-        Ok(transfer) => transfer,
-        Err(error) => {
-            return Err(abort_submitted_copy(
-                &[&k_transfer],
-                Some(operation_lease),
-                leases,
-                error,
-            ));
-        }
-    };
-    if v_transfer.direction() != GpuTransferDirection::DeviceToDevice
-        || !v_transfer.initial_report().asynchronous
-        || v_transfer.initial_report().pinned_host
-    {
-        return Err(abort_submitted_copy(
-            &[&k_transfer, &v_transfer],
-            Some(operation_lease),
-            leases,
-            GpuError::Unsupported(
-                "paged KV copy did not submit an asynchronous CUDA D2D transfer".to_string(),
-            ),
-        ));
-    }
-    let completion_fence = match stream.record_fence() {
-        Ok(fence) => fence,
-        Err(error) => {
-            return Err(abort_submitted_copy(
-                &[&k_transfer, &v_transfer],
-                Some(operation_lease),
-                leases,
-                error,
+    let submitted = match submit_commit_copy_pair(runtime, stream, source, destination) {
+        Ok(submitted) => submitted,
+        Err(failure) => {
+            if !failure.commit_transfers_quiescent {
+                let message = format!(
+                    "paged KV copy submission failed and commit completion could not be proven: {}",
+                    failure.error
+                );
+                return Err(fail_closed_byte_transaction(
+                    &mut operation_leases,
+                    &mut leases,
+                    &mut preimages,
+                    message,
+                ));
+            }
+            let dirty = [(failure.k_may_have_written, failure.v_may_have_written)];
+            return Err(rollback_byte_transaction(
+                &mut operation_leases,
+                &mut leases,
+                &mut preimages,
+                stream,
+                &dirty,
+                failure.error,
+                "copy submission",
             ));
         }
     };
@@ -2025,13 +2547,15 @@ pub(crate) fn submit_paged_kv_block_copy(
     };
     Ok(GpuPagedKvCopyOperation {
         observation,
-        k_transfer,
-        v_transfer,
-        completion_fence: Some(completion_fence),
-        operation_leases: Some(vec![operation_lease]),
-        leases: Some(leases),
+        k_transfer: submitted.k_transfer,
+        v_transfer: submitted.v_transfer,
+        completion_fence: Some(submitted.completion_fence),
+        operation_leases: RefCell::new(operation_leases),
+        leases: RefCell::new(leases),
+        preimages: RefCell::new(preimages),
         state: Cell::new(GpuPagedKvCopyState::Pending),
         failure: RefCell::new(None),
+        byte_restored: Cell::new(false),
     })
 }
 
@@ -2066,29 +2590,166 @@ where
             host_staging_bytes: 0,
         });
     }
+    let mut refs = BTreeMap::new();
+    for (source, destination) in &plan.copies {
+        refs.insert(
+            source.resource_id,
+            NativeStreamingResourceRef::new(source.resource_id, source.resource_generation),
+        );
+        refs.insert(
+            destination.resource_id,
+            NativeStreamingResourceRef::new(
+                destination.resource_id,
+                destination.resource_generation,
+            ),
+        );
+    }
+    let refs: Vec<NativeStreamingResourceRef> = refs.into_values().collect();
+    let operation_lease = store
+        .registry
+        .begin_operation(&refs)
+        .map_err(map_streaming_error)?;
+    let mut operation_leases = Some(vec![operation_lease]);
+    let mut leases = Some(Vec::new());
+    let mut preimages: Option<PagedKvPreimages> = None;
+    for (source, destination) in &plan.copies {
+        let read_lease = match store.registry.acquire_lease(
+            source.resource_id,
+            source.resource_generation,
+            NativeStreamingLeaseMode::SharedRead,
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                release_byte_transaction_resources(
+                    &mut operation_leases,
+                    &mut leases,
+                    &mut preimages,
+                );
+                return Err(map_streaming_error(error));
+            }
+        };
+        leases
+            .as_mut()
+            .expect("leases initialized")
+            .push(read_lease);
+        let write_lease = match store.registry.acquire_lease(
+            destination.resource_id,
+            destination.resource_generation,
+            NativeStreamingLeaseMode::ExclusiveWrite,
+        ) {
+            Ok(lease) => lease,
+            Err(_) => {
+                release_byte_transaction_resources(
+                    &mut operation_leases,
+                    &mut leases,
+                    &mut preimages,
+                );
+                return Err(GpuError::Busy(
+                    "paged KV COW destination is immutable or has conflicting leases".to_string(),
+                ));
+            }
+        };
+        leases
+            .as_mut()
+            .expect("leases initialized")
+            .push(write_lease);
+    }
+    let destination_blocks: Vec<PagedKvBlockMeta> = plan
+        .copies
+        .iter()
+        .map(|(_, destination)| destination.clone())
+        .collect();
+    if let Err(error) = stage_paged_kv_preimages(
+        runtime,
+        stream,
+        &destination_blocks,
+        &mut operation_leases,
+        &mut leases,
+        &mut preimages,
+    ) {
+        return Err(error);
+    }
+    let mut dirty = vec![(false, false); plan.copies.len()];
     let mut copied_blocks = Vec::with_capacity(plan.copies.len());
     let mut bytes_copied = 0u64;
-    for (source, destination) in &plan.copies {
-        let mut operation =
-            submit_paged_kv_block_copy(store, runtime, source, destination, stream)?;
-        match operation.wait() {
-            Ok(GpuPagedKvCopyState::Completed) => {
-                bytes_copied = bytes_copied.saturating_add(operation.observation().total_bytes);
-                copied_blocks.push(operation.observation().clone());
+    for (index, (source, destination)) in plan.copies.iter().enumerate() {
+        let submitted = match submit_commit_copy_pair(runtime, stream, source, destination) {
+            Ok(submitted) => submitted,
+            Err(failure) => {
+                dirty[index].0 |= failure.k_may_have_written;
+                dirty[index].1 |= failure.v_may_have_written;
+                if !failure.commit_transfers_quiescent {
+                    let message = format!(
+                        "paged KV COW copy submission failed and commit completion could not be proven: {}",
+                        failure.error
+                    );
+                    return Err(fail_closed_byte_transaction(
+                        &mut operation_leases,
+                        &mut leases,
+                        &mut preimages,
+                        message,
+                    ));
+                }
+                return Err(rollback_byte_transaction(
+                    &mut operation_leases,
+                    &mut leases,
+                    &mut preimages,
+                    stream,
+                    &dirty,
+                    failure.error,
+                    "COW copy submission",
+                ));
             }
-            Ok(other) => {
-                return Err(GpuError::InvalidState(format!(
-                    "paged KV COW copy ended in unexpected state {other:?}"
-                )))
-            }
-            Err(error) => return Err(error),
+        };
+        if let Err(error) = wait_d2d_transfer_completed(&submitted.k_transfer, "COW copy K")
+            .and_then(|_| wait_d2d_transfer_completed(&submitted.v_transfer, "COW copy V"))
+        {
+            let message = format!(
+                "paged KV COW copy completion failed and destination-byte restoration could not be guaranteed: {error}"
+            );
+            return Err(fail_closed_byte_transaction(
+                &mut operation_leases,
+                &mut leases,
+                &mut preimages,
+                message,
+            ));
         }
+        dirty[index] = (true, true);
+        bytes_copied = bytes_copied.saturating_add(source.k_bytes + source.v_bytes);
+        copied_blocks.push(GpuPagedKvCopyObservation {
+            contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+            source_resource_id: source.resource_id,
+            source_resource_generation: source.resource_generation,
+            source_block_id: source.block_id,
+            source_block_generation: source.block_generation,
+            destination_resource_id: destination.resource_id,
+            destination_resource_generation: destination.resource_generation,
+            destination_block_id: destination.block_id,
+            destination_block_generation: destination.block_generation,
+            k_bytes: source.k_bytes,
+            v_bytes: source.v_bytes,
+            total_bytes: source.k_bytes + source.v_bytes,
+            async_d2d: true,
+            k_direction: GpuTransferDirection::DeviceToDevice,
+            v_direction: GpuTransferDirection::DeviceToDevice,
+            host_staging_bytes: 0,
+        });
     }
-    native_commit(
+    if let Err(error) = native_commit(
         &plan.new_block_ids,
         plan.new_generation,
         plan.expected_generation,
-    )?;
+    ) {
+        return Err(rollback_byte_transaction(
+            &mut operation_leases,
+            &mut leases,
+            &mut preimages,
+            stream,
+            &dirty,
+            error,
+            "COW metadata commit",
+        ));
+    }
     let observation = store.commit_sequence_binding(
         plan.sequence,
         plan.new_generation,
@@ -2096,6 +2757,7 @@ where
         plan.committed_tokens,
         plan.retentions,
     );
+    release_byte_transaction_resources(&mut operation_leases, &mut leases, &mut preimages);
     Ok(GpuPagedKvCowReport {
         contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
         changed: true,
@@ -3639,10 +4301,12 @@ mod tests {
             k_transfer,
             v_transfer,
             completion_fence,
-            operation_leases: Some(vec![lease]),
-            leases: None,
+            operation_leases: RefCell::new(Some(vec![lease])),
+            leases: RefCell::new(None),
+            preimages: RefCell::new(None),
             state: Cell::new(GpuPagedKvCopyState::Pending),
             failure: RefCell::new(None),
+            byte_restored: Cell::new(false),
         }
     }
 
@@ -3693,5 +4357,49 @@ mod tests {
         assert_eq!(process_safety_observation().counters.failures_observed, 1);
         // The retained operation lease was quarantined exactly once.
         assert_eq!(failed.retained_operation_leases, 1);
+    }
+
+    #[test]
+    fn restored_copy_failure_releases_resources_without_quarantine() {
+        if std::env::var_os("FORGE_D08_RESTORED_COPY_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::paged_kv::tests::restored_copy_failure_releases_resources_without_quarantine",
+                    "--nocapture",
+                ])
+                .env("FORGE_D08_RESTORED_COPY_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child restored copy test failed: {status}"
+            );
+            return;
+        }
+        let op = build_copy_operation();
+        let failure = safety::new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::StagingRuntime,
+            "paged copy rolled back in test",
+        );
+        op.mark_failed_restored(failure.clone());
+        assert_eq!(op.state(), GpuPagedKvCopyState::Failed);
+        let observation = op.safety();
+        assert_eq!(observation.state, GpuOperationSafetyState::FailedRolledBack);
+        assert_eq!(observation.recovery, GpuRecoveryRequirement::None);
+        assert_eq!(observation.retained_operation_leases, 0);
+        assert_eq!(observation.retained_read_leases, 0);
+        assert_eq!(observation.retained_write_leases, 0);
+        assert_eq!(observation.retained_transfer_operations, 0);
+        assert_eq!(observation.failure.as_ref(), Some(&failure));
+        assert!(
+            !safety::process_safety_observation().restart_required,
+            "proven byte restoration must not latch process quarantine"
+        );
+        let _ = op
+            .transfer_reports()
+            .expect_err("restored failure still reports failure on transfer_reports");
     }
 }
