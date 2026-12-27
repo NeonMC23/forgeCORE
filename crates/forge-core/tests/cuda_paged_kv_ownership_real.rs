@@ -9,11 +9,12 @@ use forge_core::{
     BatchBuilder, Context, ContextOptions, DType, FlashAttnType, GpuBackend, GpuBuffer,
     GpuDeviceId, GpuError, GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess,
     GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvCopyState, GpuPagedKvCowDestination,
-    GpuPagedKvLayout, GpuRuntime, GpuStream, GpuStreamKind, GpuTransferDirection,
+    GpuPagedKvLayout, GpuRuntime, GpuScopeHealth, GpuStream, GpuStreamKind, GpuTransferDirection,
     GpuTransferRequest, MemoryMutationPolicy, Model, ModelLoadMode, ModelOptions,
     NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat, PagedKvLayout, SeqState, SplitMode,
-    State, Tensor, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
-    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+    State, Tensor, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
+    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -38,6 +39,21 @@ fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
         .expect("init CUDA");
     assert!(initialized.available);
     (runtime, mapping.gpu_device)
+}
+
+fn upload(runtime: &GpuRuntime, stream: &GpuStream, device: &GpuBuffer, bytes: &[u8]) {
+    let mut host = runtime
+        .allocate_host_pinned(device.device(), bytes.len() as u64)
+        .expect("pinned upload");
+    host.write_host(0, bytes).expect("host write");
+    let transfer = runtime
+        .submit_transfer(
+            stream,
+            GpuTransferRequest::between(&host, 0, device, 0, bytes.len() as u64),
+        )
+        .expect("submit H2D");
+    assert!(transfer.wait().expect("wait H2D").completed);
+    host.release().expect("release upload host");
 }
 
 fn download(runtime: &GpuRuntime, stream: &GpuStream, device: &GpuBuffer, bytes: usize) -> Vec<u8> {
@@ -209,7 +225,7 @@ fn native_cuda_paged_kv_d2d_copy_and_stream_ordering() {
     assert_eq!(stats_after.h2h_bytes, stats_before.h2h_bytes);
     assert_eq!(
         stats_after.d2d_bytes,
-        stats_before.d2d_bytes + derived.block_bytes_k + derived.block_bytes_v
+        stats_before.d2d_bytes + 2 * (derived.block_bytes_k + derived.block_bytes_v)
     );
     println!(
         "D2D copy evidence: bytes={} d2d_delta={} h2d_delta={} d2h_delta={} host_staging_bytes={} stream_ordering=event_fence",
@@ -464,7 +480,7 @@ fn native_cuda_paged_kv_fork_cow_transaction_and_ownership() {
     assert_eq!(stats_after.d2h_bytes, stats_before.d2h_bytes);
     assert_eq!(
         stats_after.d2d_bytes,
-        stats_before.d2d_bytes + cow.bytes_copied
+        stats_before.d2d_bytes + 2 * cow.bytes_copied
     );
     println!(
         "Fork/COW evidence: fork_shared_refs={} cow_copied_blocks={} cow_bytes={} cow_d2d_delta={} host_staging_bytes={} seq1_gen_after={} subsequent_private_noop={}",
@@ -1220,6 +1236,241 @@ fn native_cuda_model_paged_kv_fork_copy_cow() {
         v.release().unwrap();
     }
     let mut stream = stream;
+    stream.release().unwrap();
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_paged_kv_byte_transaction_restores_destinations() {
+    assert_eq!(CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, 1);
+    let (runtime, device) = mapped_cuda();
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: 2,
+        n_head_kv: 1,
+        head_dim_k: 8,
+        head_dim_v: 8,
+        block_tokens: 2,
+        dtype_k: DType::F32,
+        dtype_v: DType::F32,
+    };
+    let derived = layout.validate().unwrap();
+    let mut gpu = GpuPagedKv::open(&runtime, device, layout).expect("open paged");
+    let mut stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("transfer stream");
+    let mut owners = Vec::new();
+    for (block_id, resource_id) in [
+        (10u64, 4001u64),
+        (20u64, 4002u64),
+        (30u64, 4003u64),
+        (40u64, 4004u64),
+    ] {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        owners.push((owner_k, owner_v, block_id, resource_id));
+    }
+    let sentinel_k: Vec<u8> = (0..derived.block_bytes_k)
+        .map(|index| ((index * 37 + 11) % 251) as u8)
+        .collect();
+    let sentinel_v: Vec<u8> = (0..derived.block_bytes_v)
+        .map(|index| ((index * 53 + 7) % 241) as u8)
+        .collect();
+    for (owner_k, owner_v, _, _) in owners.iter().skip(2) {
+        upload(&runtime, &stream, owner_k, &sentinel_k);
+        upload(&runtime, &stream, owner_v, &sentinel_v);
+    }
+    let mut registered_owners = Vec::new();
+    for (index, (owner_k, owner_v, block_id, resource_id)) in owners.iter().enumerate() {
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        // Destination block 40 has a read-only V view so V submission fails
+        // after K was submitted/completed, exercising byte rollback.
+        let v_access = if index == 3 {
+            GpuMemoryAccess::ReadOnly
+        } else {
+            GpuMemoryAccess::ReadWrite
+        };
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, v_access)
+            .unwrap();
+        gpu.register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(*resource_id, 1, *block_id, 1, false),
+        )
+        .unwrap();
+        registered_owners.push((*resource_id, 1u64));
+    }
+    let backend = gpu.session().backend().clone();
+    gpu.bind_sequence(0, 1, 0, &[10, 20], 4).unwrap();
+    let positions = [0i32, 1, 2, 3];
+    let k_values: Vec<f32> = (0..4u32)
+        .flat_map(|t| (0..8u32).map(move |d| f32_value(0, t, 0, d, 0)))
+        .collect();
+    let v_values: Vec<f32> = (0..4u32)
+        .flat_map(|t| (0..8u32).map(move |d| f32_value(0, t, 0, d, 7)))
+        .collect();
+    let k_tensor = Tensor::from_f32(&backend, &[8, 1, 4], &k_values).unwrap();
+    let v_tensor = Tensor::from_f32(&backend, &[8, 1, 4], &v_values).unwrap();
+    gpu.store_layer(0, 0, &positions, &k_tensor, &v_tensor)
+        .unwrap();
+    gpu.synchronize().unwrap();
+    let fork = gpu.fork_sequence(0, 1, 1, 0).expect("populated fork");
+    assert_eq!(fork.block_ids, vec![10, 20]);
+    let source_k_before = download(
+        &runtime,
+        &stream,
+        &owners[0].0,
+        derived.block_bytes_k as usize,
+    );
+    let source_v_before = download(
+        &runtime,
+        &stream,
+        &owners[0].1,
+        derived.block_bytes_v as usize,
+    );
+
+    // Multi-copy COW: copy 10->30 succeeds, copy 20->40 fails on V because the
+    // destination V view is read-only. Both destinations must be restored to
+    // their exact sentinel bytes and metadata/refcounts left unchanged.
+    let destinations = [
+        GpuPagedKvCowDestination::new(10, 4003, 1),
+        GpuPagedKvCowDestination::new(20, 4004, 1),
+    ];
+    let cow_error = gpu
+        .cow_prepare_write(1, &[0, 2], &destinations, 1, &stream)
+        .expect_err("V read-only destination must fail the COW transaction");
+    assert!(
+        matches!(cow_error, GpuError::InvalidArgument(_)),
+        "{cow_error:?}"
+    );
+    assert_eq!(
+        gpu.safety_observation().health,
+        GpuScopeHealth::Healthy,
+        "proven byte restoration must not quarantine the session"
+    );
+    let seq1 = gpu.sequence(1).expect("sequence 1");
+    assert_eq!(seq1.block_ids, vec![10, 20]);
+    assert_eq!(seq1.generation, 1);
+    assert_eq!(gpu.sequence(0).unwrap().block_ids, vec![10, 20]);
+    assert!(gpu
+        .shared_blocks()
+        .expect("shared blocks")
+        .iter()
+        .all(|block| block.sequence_refs == 2));
+    assert_eq!(gpu.block_observation(4003, 1).unwrap().sequence_refs, 0);
+    assert_eq!(gpu.block_observation(4004, 1).unwrap().sequence_refs, 0);
+    for index in 2..4 {
+        assert_eq!(
+            download(
+                &runtime,
+                &stream,
+                &owners[index].0,
+                derived.block_bytes_k as usize
+            ),
+            sentinel_k,
+            "destination K bytes must be restored for block index {index}"
+        );
+        assert_eq!(
+            download(
+                &runtime,
+                &stream,
+                &owners[index].1,
+                derived.block_bytes_v as usize
+            ),
+            sentinel_v,
+            "destination V bytes must be restored for block index {index}"
+        );
+    }
+    assert_eq!(
+        download(
+            &runtime,
+            &stream,
+            &owners[0].0,
+            derived.block_bytes_k as usize
+        ),
+        source_k_before
+    );
+    assert_eq!(
+        download(
+            &runtime,
+            &stream,
+            &owners[0].1,
+            derived.block_bytes_v as usize
+        ),
+        source_v_before
+    );
+
+    // Direct copy: K submission succeeds and V submission fails on the
+    // read-only V view; K must be restored from its pre-image.
+    let copy_error = gpu
+        .copy_block(4001, 1, 4004, 1, &stream)
+        .expect_err("direct copy with read-only V destination must fail");
+    assert!(
+        matches!(copy_error, GpuError::InvalidArgument(_)),
+        "{copy_error:?}"
+    );
+    assert_eq!(
+        gpu.safety_observation().health,
+        GpuScopeHealth::Healthy,
+        "direct-copy byte restoration must not quarantine the session"
+    );
+    assert_eq!(
+        gpu.sequence(0).unwrap().block_ids,
+        vec![10, 20],
+        "failed direct copy must not alter sequence metadata"
+    );
+    assert_eq!(
+        download(
+            &runtime,
+            &stream,
+            &owners[3].0,
+            derived.block_bytes_k as usize
+        ),
+        sentinel_k,
+        "direct-copy K destination must be restored"
+    );
+    assert_eq!(
+        download(
+            &runtime,
+            &stream,
+            &owners[3].1,
+            derived.block_bytes_v as usize
+        ),
+        sentinel_v,
+        "direct-copy V destination must remain untouched"
+    );
+
+    gpu.unbind_sequence(0, 1).unwrap();
+    gpu.unbind_sequence(1, 1).unwrap();
+    for (resource_id, generation) in registered_owners {
+        let (_, completion) = gpu
+            .release_block_with_completion(resource_id, generation)
+            .unwrap();
+        assert!(
+            completion
+                .wait_timeout(Duration::from_secs(2))
+                .unwrap()
+                .destroyed
+        );
+    }
+    drop(gpu);
+    for (mut owner_k, mut owner_v, _, _) in owners {
+        assert_eq!(owner_k.info().unwrap().view_count, 0);
+        assert_eq!(owner_v.info().unwrap().view_count, 0);
+        owner_k.release().unwrap();
+        owner_v.release().unwrap();
+    }
     stream.release().unwrap();
     let stats = runtime.stats().unwrap();
     assert_eq!(stats.current_owned_bytes, 0);
