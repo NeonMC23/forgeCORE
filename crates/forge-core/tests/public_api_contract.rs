@@ -16,9 +16,11 @@ use forge_core::{
     ModelExpertInfo, PagedKvBlockId, PagedKvBlockTable, PagedKvCapabilities, PagedKvFormat,
     PagedKvLayout, ResidencyError, Result, StreamingBindOutcome, StreamingError,
     StreamingExecutionState, StreamingHostBuffer, StreamingPlacement, StreamingResourceKind,
-    StreamingResourceObservation, CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
-    EXPERT_CONTRACT_VERSION, EXPERT_FALLBACK_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
-    PAGED_KV_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION, STREAMING_CONTRACT_VERSION,
+    StreamingResourceObservation, CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION,
+    CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION, EXPERT_CONTRACT_VERSION,
+    EXPERT_FALLBACK_CONTRACT_VERSION, GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION,
+    MAX_NODE_DISPATCH_EVENTS, PAGED_KV_CONTRACT_VERSION, RESIDENCY_CONTRACT_VERSION,
+    STREAMING_CONTRACT_VERSION,
 };
 use std::path::PathBuf;
 
@@ -117,6 +119,8 @@ fn error_domains_and_contract_versions_are_stable() {
     assert!(converted.to_string().starts_with("model error: "));
     assert_eq!(RESIDENCY_CONTRACT_VERSION, 1);
     assert_eq!(EXPERT_CONTRACT_VERSION, 1);
+    assert_eq!(CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION, 1);
+    assert_eq!(GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION, 1);
     assert_eq!(Model::residency_contract_version(), 1);
     assert_eq!(MAX_NODE_DISPATCH_EVENTS, 65_536);
 }
