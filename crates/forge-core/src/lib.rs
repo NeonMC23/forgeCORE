@@ -56,12 +56,14 @@ pub use backend::Backend;
 pub use batch::{Batch, BatchBuilder, SeqId, TokenId};
 pub use buffer::{Buffer, BufferType};
 pub use context::{
-    AttentionType, BufferMemory, Context, ContextOptions, ContextTraceOptions, Embeddings,
-    ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary, FlashAttnType,
-    GraphPhase, Logits, NodeDispatchBackend, NodeDispatchEvent, NodeDispatchOptions,
-    NodeDispatchSource, NodeDispatchSummary, NodeSamplingStrategy, PoolingType, StagedLayerInfo,
-    StagedTensorInfo, StagingLifecycleState, TraceCompletion, TraceEvent, TracePhase, TraceSummary,
-    MAX_NODE_DISPATCH_CACHE, MAX_NODE_DISPATCH_EVENTS, MAX_NODE_DISPATCH_SAMPLE_PAGES,
+    AttentionType, BufferMemory, Context, ContextOptions, ContextTimingSource, ContextTraceOptions,
+    DecodeFailure, DecodeObservation, DecodeTiming, Embeddings, ExpertRoutingObservation,
+    ExpertRoutingOptions, ExpertRoutingSummary, FlashAttnType, GraphPhase, Logits,
+    NodeDispatchBackend, NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSource,
+    NodeDispatchSummary, NodeSamplingStrategy, PoolingType, StagedLayerInfo, StagedTensorInfo,
+    StagingLifecycleState, SynchronizeObservation, TraceCompletion, TraceEvent, TracePhase,
+    TraceSummary, CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION, MAX_NODE_DISPATCH_CACHE,
+    MAX_NODE_DISPATCH_EVENTS, MAX_NODE_DISPATCH_SAMPLE_PAGES,
 };
 pub use device::{
     enumerate_devices, max_devices, registered_backends, supports_gpu_offload, supports_mlock,
@@ -100,8 +102,10 @@ pub use gpu::expert_demand::{
 };
 pub use gpu::expert_transfer::{
     GpuExpertTransferCapabilities, GpuExpertTransferJob, GpuExpertTransferJobId,
+    GpuExpertTransferLifetimeObservation, GpuExpertTransferPhaseObservation,
     GpuExpertTransferSnapshot, GpuExpertTransferState, GpuExpertTransferStats,
-    GPU_EXPERT_TRANSFER_CONTRACT_VERSION, MAX_EXPERT_TRANSFER_HISTORY,
+    GPU_EXPERT_TRANSFER_CONTRACT_VERSION, GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION,
+    MAX_EXPERT_TRANSFER_HISTORY,
 };
 pub use gpu::paged_kv::{
     GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvCopyObservation,

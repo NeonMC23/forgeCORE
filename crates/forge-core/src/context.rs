@@ -48,6 +48,7 @@ use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::rc::Rc;
+use std::time::Instant;
 
 mod dispatch;
 mod expert;
@@ -362,6 +363,113 @@ impl Embeddings {
     pub fn width(&self) -> usize {
         self.width
     }
+}
+
+/// Version of the additive provider operation observation contract used by
+/// [`Context::decode_observed`] and [`Context::synchronize_observed`].
+pub const CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION: u32 = 1;
+
+/// Source of a measured context-operation timing field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ContextTimingSource {
+    /// Measured with forgeCORE's wrapper clock around the provider/native call.
+    /// This is not a CUDA event or kernel-level timer.
+    ForgeCoreWrapperClock,
+}
+
+/// Provider-observed timing for one [`Context::decode_observed`] call.
+///
+/// `decode_total_ns` spans the complete wrapper call: batch validation,
+/// preflight/safety checks, optional trace/observer setup, the native
+/// `llama_decode` call, error mapping and any quarantine bookkeeping.
+/// `native_decode_call_ns` is measured around the native call when it was
+/// actually invoked and is `None` when validation rejected the request before
+/// the native call. Fields the provider cannot isolate in this operation are
+/// explicitly `None`, never inferred or fabricated as zero:
+/// - `batch_build_ns`: batches are built separately with [`crate::BatchBuilder`];
+/// - `logits_copy_ns`: logits are copied by [`Context::logits`], not decode;
+/// - `native_synchronize_ns`: [`Context::decode`] does not synchronize; call
+///   [`Context::synchronize_observed`] for a separately observed sync.
+///
+/// Consequently, for every returned measurement,
+/// `native_decode_call_ns.unwrap_or(0) <= decode_total_ns`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodeTiming {
+    pub contract_version: u32,
+    /// Complete wrapper wall time for this decode call.
+    pub decode_total_ns: u64,
+    /// Native `llama_decode` call interval when the native call was invoked.
+    pub native_decode_call_ns: Option<u64>,
+    /// Always `None` here: decode does not invoke the native synchronize API.
+    pub native_synchronize_ns: Option<u64>,
+    /// Always `None` here: logits are copied by [`Context::logits`].
+    pub logits_copy_ns: Option<u64>,
+    /// Always `None` here: input batches are pre-built by [`crate::BatchBuilder`].
+    pub batch_build_ns: Option<u64>,
+    /// Measurement source for the populated fields.
+    pub source: ContextTimingSource,
+}
+
+/// Timing and immediate post-operation safety state for one
+/// [`Context::decode_observed`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodeObservation {
+    pub contract_version: u32,
+    pub timing: DecodeTiming,
+    /// Safety snapshot captured immediately after the call returns, including
+    /// any quarantine/failure caused by this decode.
+    pub safety: GpuContextSafetyObservation,
+    /// True when the decode succeeded; mirrors the `Ok`/`Err` result.
+    pub succeeded: bool,
+}
+
+/// Error returned by [`Context::decode_observed`] together with the structured
+/// observation captured at the same operation boundary. Consumers can decide
+/// quarantine/recovery from `observation.safety` without a second native call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodeFailure {
+    pub error: Error,
+    pub observation: DecodeObservation,
+}
+
+impl std::fmt::Display for DecodeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, formatter)
+    }
+}
+
+impl std::error::Error for DecodeFailure {}
+
+/// Observed result of [`Context::synchronize_observed`].
+///
+/// `synchronize_performed` is false when the context was already quarantined
+/// and the wrapper skipped the native void synchronize call. On a healthy
+/// context `native_synchronize_call_ns` is `Some`, `synchronize_total_ns`
+/// covers the complete wrapper call, and `safety` is captured immediately
+/// afterward. Native `llama_synchronize` returns no status; any failure is
+/// surfaced through the safety observation rather than being fabricated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SynchronizeObservation {
+    pub contract_version: u32,
+    pub synchronize_performed: bool,
+    pub synchronize_total_ns: u64,
+    pub native_synchronize_call_ns: Option<u64>,
+    pub source: ContextTimingSource,
+    pub safety: GpuContextSafetyObservation,
+}
+
+#[derive(Default)]
+struct DecodeTimingAccumulator {
+    native_call_ns: Option<u64>,
+}
+
+fn elapsed_wrapper_ns(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// One buffer-type entry from the native context memory breakdown.
@@ -1160,14 +1268,40 @@ impl Context {
     /// execution; required before reading device-side state directly
     /// on GPU execution. Safe to call any time.
     pub fn synchronize(&mut self) {
+        let _ = self.synchronize_inner(false);
+    }
+
+    /// Wait for in-flight work and return wrapper timing plus an immediate
+    /// post-call safety observation. Additive observation counterpart of
+    /// [`Context::synchronize`]: the same quarantine gate applies, the same
+    /// native call is made only on a healthy context, and no failure is
+    /// fabricated for the void native API.
+    pub fn synchronize_observed(&mut self) -> SynchronizeObservation {
+        let started = Instant::now();
+        let (synchronize_performed, native_synchronize_call_ns) = self.synchronize_inner(true);
+        let synchronize_total_ns = elapsed_wrapper_ns(started);
+        let safety = self.safety_observation();
+        SynchronizeObservation {
+            contract_version: CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION,
+            synchronize_performed,
+            synchronize_total_ns,
+            native_synchronize_call_ns,
+            source: ContextTimingSource::ForgeCoreWrapperClock,
+            safety,
+        }
+    }
+
+    fn synchronize_inner(&mut self, measure: bool) -> (bool, Option<u64>) {
         if self.is_destroy_quarantined() {
             // A void API cannot report failure; after quarantine native
             // synchronization could abort the process. Safety observation is
             // the authoritative status.
-            return;
+            return (false, None);
         }
+        let started = measure.then(Instant::now);
         // SAFETY: raw is a live context; safe on an idle context.
         unsafe { forge_sys::llama_synchronize(self.raw) };
+        (true, started.map(elapsed_wrapper_ns))
     }
 
     fn map_cuda_event_status(operation: &str, code: i32) -> std::result::Result<(), GpuError> {
@@ -1313,6 +1447,55 @@ impl Context {
     /// [`Error::decode`] with the code's meaning — nothing is hidden
     /// or retried.
     pub fn decode(&mut self, batch: &Batch) -> Result<()> {
+        self.decode_inner(batch, None)
+    }
+
+    /// Decode one [`Batch`] and return structured timing and immediate
+    /// post-operation safety state atomically. This is the observed
+    /// counterpart of [`Context::decode`] and preserves exactly the same
+    /// validation, native call, quarantine behavior and error mapping.
+    ///
+    /// On failure, the original [`Error`] is returned inside [`DecodeFailure`]
+    /// together with [`DecodeObservation`], so consumers do not need a second
+    /// safety query to decide whether the context/process is quarantined.
+    /// Timing fields that cannot be isolated are explicit `None` (see
+    /// [`DecodeTiming`]). `decode` itself remains the zero-extra-timing path.
+    pub fn decode_observed(
+        &mut self,
+        batch: &Batch,
+    ) -> std::result::Result<DecodeObservation, DecodeFailure> {
+        let started = Instant::now();
+        let mut accumulator = DecodeTimingAccumulator::default();
+        let result = self.decode_inner(batch, Some(&mut accumulator));
+        let decode_total_ns = elapsed_wrapper_ns(started);
+        let timing = DecodeTiming {
+            contract_version: CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION,
+            decode_total_ns,
+            native_decode_call_ns: accumulator.native_call_ns,
+            native_synchronize_ns: None,
+            logits_copy_ns: None,
+            batch_build_ns: None,
+            source: ContextTimingSource::ForgeCoreWrapperClock,
+        };
+        let safety = self.safety_observation();
+        let succeeded = result.is_ok();
+        let observation = DecodeObservation {
+            contract_version: CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION,
+            timing,
+            safety,
+            succeeded,
+        };
+        match result {
+            Ok(()) => Ok(observation),
+            Err(error) => Err(DecodeFailure { error, observation }),
+        }
+    }
+
+    fn decode_inner(
+        &mut self,
+        batch: &Batch,
+        timing: Option<&mut DecodeTimingAccumulator>,
+    ) -> Result<()> {
         if batch.n_tokens() == 0 {
             return Err(Error::invalid("decode: batch is empty"));
         }
@@ -1363,7 +1546,11 @@ impl Context {
         // is alive via our Rc. Upstream takes the batch by const
         // reference (`llama_context::decode(const llama_batch &)`) and
         // retains no pointers after the call returns.
+        let native_started = timing.is_some().then(Instant::now);
         let code = unsafe { forge_sys::llama_decode(self.raw, batch.as_sys()) };
+        if let (Some(started), Some(accumulator)) = (native_started, timing) {
+            accumulator.native_call_ns = Some(elapsed_wrapper_ns(started));
+        }
         let callback_abort = code == 2 && self.gpu_expert_observer.is_some();
         if code != 0 && self.uses_gpu() && code != -1 && code != 1 && !callback_abort {
             let failure = safety::new_failure(
@@ -1920,5 +2107,92 @@ mod tests {
         assert!(error.to_string().contains("moe_cache_size"), "{error}");
         assert_eq!(ContextOptions::default().moe_cache_size, 0);
         assert_eq!(ContextOptions::default().moe_cache_cpu_share, 0.0);
+    }
+
+    #[test]
+    fn observed_decode_and_synchronize_expose_atomic_safety_and_explicit_unavailable_phases() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gguf/tiny-llama.gguf");
+        let model = Model::load(&fixture).expect("tiny CPU model");
+        let options = ContextOptions {
+            n_ctx: 64,
+            n_threads: 1,
+            n_batch: 16,
+            n_ubatch: 16,
+            n_seq_max: 1,
+            type_k: DType::F32,
+            type_v: DType::F32,
+            ..Default::default()
+        };
+        let mut context = Context::open(&model, &options).expect("CPU context");
+        let mut builder = crate::BatchBuilder::new(32);
+        builder.push(1, 0, true).expect("batch push");
+        let batch = builder.build().expect("batch build");
+        let observation = context.decode_observed(&batch).expect("observed decode");
+        assert!(observation.succeeded);
+        assert_eq!(
+            observation.contract_version,
+            CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION
+        );
+        assert_eq!(
+            observation.timing.contract_version,
+            CONTEXT_OPERATION_OBSERVATION_CONTRACT_VERSION
+        );
+        assert!(
+            observation.timing.decode_total_ns
+                >= observation.timing.native_decode_call_ns.unwrap_or(0)
+        );
+        assert!(observation.timing.native_decode_call_ns.is_some());
+        assert!(observation.timing.native_synchronize_ns.is_none());
+        assert!(observation.timing.logits_copy_ns.is_none());
+        assert!(observation.timing.batch_build_ns.is_none());
+        assert_eq!(
+            observation.timing.source,
+            ContextTimingSource::ForgeCoreWrapperClock
+        );
+        assert_eq!(observation.safety.health, GpuScopeHealth::Healthy);
+
+        let synchronize = context.synchronize_observed();
+        assert!(synchronize.synchronize_performed);
+        assert!(
+            synchronize.synchronize_total_ns >= synchronize.native_synchronize_call_ns.unwrap_or(0)
+        );
+        assert!(synchronize.native_synchronize_call_ns.is_some());
+        assert_eq!(
+            synchronize.source,
+            ContextTimingSource::ForgeCoreWrapperClock
+        );
+        assert_eq!(synchronize.safety.health, GpuScopeHealth::Healthy);
+
+        // Preflight-rejected decode returns a structured failure with the
+        // original error prefix, no native call timing, and an observation
+        // captured at the same boundary.
+        let mut oversized = crate::BatchBuilder::new(32);
+        for token in 0..17u32 {
+            oversized
+                .push(1, token, token == 16)
+                .expect("oversized batch push");
+        }
+        let oversized = oversized.build().expect("oversized batch build");
+        let failure = context
+            .decode_observed(&oversized)
+            .expect_err("batch above n_batch must fail before native decode");
+        assert!(!failure.observation.succeeded);
+        assert!(failure.error.to_string().starts_with("invalid: "));
+        assert!(failure.observation.timing.native_decode_call_ns.is_none());
+        assert!(
+            failure.observation.timing.decode_total_ns
+                >= failure
+                    .observation
+                    .timing
+                    .native_decode_call_ns
+                    .unwrap_or(0)
+        );
+        assert_eq!(failure.observation.safety.health, GpuScopeHealth::Healthy);
+        assert_eq!(
+            failure.observation.safety.contract_version,
+            crate::gpu::safety::GPU_SAFETY_CONTRACT_VERSION
+        );
+        assert_eq!(failure.to_string(), failure.error.to_string());
     }
 }

@@ -42,6 +42,10 @@ use crate::gpu::{
 /// Version of the additive FC-ASYNC-01 asynchronous expert-transfer contract.
 pub const GPU_EXPERT_TRANSFER_CONTRACT_VERSION: u32 = 1;
 
+/// Version of the additive provider observation contract for expert-transfer
+/// lifetime/phase accounting and retained-failure recovery (FC-N3.5-01).
+pub const GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION: u32 = 1;
+
 /// Maximum number of terminal transfer-job metadata records retained by a
 /// runtime. Retained records are metadata only and never own resources.
 pub const MAX_EXPERT_TRANSFER_HISTORY: usize = 64;
@@ -162,6 +166,89 @@ pub struct GpuExpertTransferStats {
     pub history_evictions: u64,
 }
 
+/// Lifetime accounting and retained-failure observation for one runtime's
+/// expert-transfer jobs.
+///
+/// Unlike [`GpuExpertTransferStats`], which is preserved unchanged for
+/// compatibility, this observation distinguishes lifetime provider-reported
+/// wait/duration totals from the sum over the bounded history window. Lifetime
+/// totals include terminal jobs whose history entry was later evicted and are
+/// monotonically accumulated (saturating) for the lifetime of this runtime
+/// epoch; they are never reset by history eviction or runtime observation.
+/// `history_*_total` values are computed from the current bounded history only
+/// and therefore decrease when entries are evicted.
+///
+/// `provider_wait_ns` and `provider_duration_ns` are the native provider
+/// report values already carried by each terminal snapshot (`wait_ns` and
+/// `duration_ns`); they are not wall-clock timestamps. `queue_ns`, `copy_ns`
+/// and `completion_wait_ns` splits that the native provider cannot isolate are
+/// exposed as explicit `None` on [`GpuExpertTransferPhaseObservation`], never
+/// inferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuExpertTransferLifetimeObservation {
+    pub contract_version: u32,
+    pub runtime_epoch: u64,
+    pub submitted_jobs: u64,
+    pub submitted_bytes: u64,
+    pub completed_jobs: u64,
+    pub completed_bytes: u64,
+    pub failed_jobs: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub inflight_jobs: u64,
+    pub unresolved_jobs: u64,
+    /// Failed jobs whose ownership is retained until process restart.
+    pub retained_failed_jobs: u64,
+    /// Recovery required for retained failed jobs (`ProcessRestart` when any
+    /// retained failure exists, otherwise `None`).
+    pub retained_failure_recovery: GpuRecoveryRequirement,
+    /// Always false under the current fail-closed contract: retained failed
+    /// jobs cannot be cleared or recovered without restarting the process.
+    pub retained_failure_cleanup_supported: bool,
+    /// Sum of provider-reported wait times over all terminal jobs in this
+    /// runtime epoch, including entries evicted from bounded history.
+    pub lifetime_wait_ns_total: u64,
+    /// Sum of provider-reported operation durations over all terminal jobs in
+    /// this runtime epoch, including entries evicted from bounded history.
+    pub lifetime_duration_ns_total: u64,
+    pub history_capacity: usize,
+    pub history_entries: usize,
+    pub history_evictions: u64,
+    /// Sum of wait times over currently retained bounded-history entries only.
+    pub history_wait_ns_total: u64,
+    /// Sum of durations over currently retained bounded-history entries only.
+    pub history_duration_ns_total: u64,
+}
+
+/// Per-job provider phase observation.
+///
+/// The native expert-transfer backend reports a wait duration (`wait_ns`) and
+/// an operation duration (`duration_ns`), but does not expose separate queue
+/// time or an independent completion-wait split. Those unavailable phases are
+/// explicit `None`; `copy_ns` is populated from the provider operation duration
+/// and `completion_wait_ns` from the provider wait duration only after completion
+/// is proven. A pending or failed-retained job exposes `None` for completion
+/// phases and retains its raw current snapshot values via
+/// [`GpuExpertTransferJob::snapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuExpertTransferPhaseObservation {
+    pub contract_version: u32,
+    pub job_id: GpuExpertTransferJobId,
+    pub state: GpuExpertTransferState,
+    /// Always `None`: native provider does not expose a queue-entry interval.
+    pub queue_ns: Option<u64>,
+    /// Provider operation elapsed interval for a completed job; `None` otherwise.
+    pub copy_ns: Option<u64>,
+    /// Provider completion-wait interval for a completed job; `None` otherwise.
+    pub completion_wait_ns: Option<u64>,
+    /// Raw provider wait value stored on the terminal snapshot.
+    pub provider_wait_ns: u64,
+    /// Raw provider duration value stored on the terminal snapshot.
+    pub provider_duration_ns: u64,
+}
+
 /// Internal runtime state shared by the job handles, history and shutdown gate.
 pub(crate) struct ExpertTransferRuntimeState {
     history: VecDeque<GpuExpertTransferSnapshot>,
@@ -175,6 +262,8 @@ pub(crate) struct ExpertTransferRuntimeState {
     inflight_jobs: u64,
     retained_failed_jobs: u64,
     history_evictions: u64,
+    lifetime_wait_ns_total: u64,
+    lifetime_duration_ns_total: u64,
 }
 
 impl ExpertTransferRuntimeState {
@@ -191,6 +280,8 @@ impl ExpertTransferRuntimeState {
             inflight_jobs: 0,
             retained_failed_jobs: 0,
             history_evictions: 0,
+            lifetime_wait_ns_total: 0,
+            lifetime_duration_ns_total: 0,
         }
     }
 
@@ -279,6 +370,8 @@ impl RuntimeInner {
         }
         saturating_add(&mut state.completed_jobs, 1);
         saturating_add(&mut state.completed_bytes, snapshot.completed_bytes);
+        saturating_add(&mut state.lifetime_wait_ns_total, snapshot.wait_ns);
+        saturating_add(&mut state.lifetime_duration_ns_total, snapshot.duration_ns);
         state.push_history(snapshot);
         let _ = self.decrement_unresolved_transfer_jobs();
     }
@@ -292,6 +385,8 @@ impl RuntimeInner {
         saturating_add(&mut state.failed_bytes, snapshot.failed_bytes);
         saturating_add(&mut state.unknown_bytes, snapshot.unknown_bytes);
         saturating_add(&mut state.retained_failed_jobs, 1);
+        saturating_add(&mut state.lifetime_wait_ns_total, snapshot.wait_ns);
+        saturating_add(&mut state.lifetime_duration_ns_total, snapshot.duration_ns);
         state.push_history(snapshot);
         // Deliberately do not decrement unresolved_transfer_jobs: a failed
         // job retains ownership and blocks shutdown until process restart.
@@ -479,6 +574,22 @@ impl GpuExpertTransferJob {
     /// observation never double-releases resources or counters.
     pub fn snapshot(&self) -> &GpuExpertTransferSnapshot {
         &self.snapshot
+    }
+
+    /// Additive provider phase observation for this job. Unavailable phase
+    /// splits are explicit `None`; see [`GpuExpertTransferPhaseObservation`].
+    pub fn phase_observation(&self) -> GpuExpertTransferPhaseObservation {
+        let completed = self.state == GpuExpertTransferState::Completed;
+        GpuExpertTransferPhaseObservation {
+            contract_version: GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION,
+            job_id: self.identity,
+            state: self.state,
+            queue_ns: None,
+            copy_ns: completed.then_some(self.snapshot.duration_ns),
+            completion_wait_ns: completed.then_some(self.snapshot.wait_ns),
+            provider_wait_ns: self.snapshot.wait_ns,
+            provider_duration_ns: self.snapshot.duration_ns,
+        }
     }
 
     /// Bounded failure record for a failed-retained job.
@@ -1172,6 +1283,50 @@ impl GpuRuntime {
         })
     }
 
+    /// Additive lifetime/phase/retained-failure observation for expert
+    /// transfers. Read-only and remains available after a safety latch.
+    pub fn expert_transfer_lifetime_observation(
+        &self,
+    ) -> Result<GpuExpertTransferLifetimeObservation, GpuError> {
+        self.inner.with_observation_raw(|_| (raw::FGPU_OK, ()))?;
+        let state = lock_job_state(&self.inner);
+        let history_wait_ns_total = state
+            .history
+            .iter()
+            .fold(0u64, |acc, snapshot| acc.saturating_add(snapshot.wait_ns));
+        let history_duration_ns_total = state.history.iter().fold(0u64, |acc, snapshot| {
+            acc.saturating_add(snapshot.duration_ns)
+        });
+        let retained_failed_jobs = state.retained_failed_jobs;
+        Ok(GpuExpertTransferLifetimeObservation {
+            contract_version: GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION,
+            runtime_epoch: self.inner.runtime_epoch(),
+            submitted_jobs: state.submitted_jobs,
+            submitted_bytes: state.submitted_bytes,
+            completed_jobs: state.completed_jobs,
+            completed_bytes: state.completed_bytes,
+            failed_jobs: state.failed_jobs,
+            failed_bytes: state.failed_bytes,
+            unknown_bytes: state.unknown_bytes,
+            inflight_jobs: state.inflight_jobs,
+            unresolved_jobs: self.inner.unresolved_transfer_jobs.load(Ordering::Acquire) as u64,
+            retained_failed_jobs,
+            retained_failure_recovery: if retained_failed_jobs > 0 {
+                GpuRecoveryRequirement::ProcessRestart
+            } else {
+                GpuRecoveryRequirement::None
+            },
+            retained_failure_cleanup_supported: false,
+            lifetime_wait_ns_total: state.lifetime_wait_ns_total,
+            lifetime_duration_ns_total: state.lifetime_duration_ns_total,
+            history_capacity: MAX_EXPERT_TRANSFER_HISTORY,
+            history_entries: state.history.len(),
+            history_evictions: state.history_evictions,
+            history_wait_ns_total,
+            history_duration_ns_total,
+        })
+    }
+
     /// Bounded terminal job history, oldest first. Entries are metadata-only
     /// snapshots and never retain resources.
     pub fn expert_transfer_history(&self) -> Result<Vec<GpuExpertTransferSnapshot>, GpuError> {
@@ -1566,6 +1721,81 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_lifetime_observation_distinguishes_lifetime_history_and_phase_splits() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 32);
+        let mut destination = cpu_pageable(&runtime, cpu, 32);
+        let mut first = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 32, true)
+            .expect("synthetic job");
+        let pending = first.phase_observation();
+        assert_eq!(
+            pending.contract_version,
+            GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION
+        );
+        assert_eq!(pending.state, GpuExpertTransferState::Pending);
+        assert!(pending.queue_ns.is_none());
+        assert!(pending.copy_ns.is_none());
+        assert!(pending.completion_wait_ns.is_none());
+        assert_eq!(pending.provider_wait_ns, 0);
+        assert_eq!(pending.provider_duration_ns, 0);
+        first.synthetic_mark_completed();
+        assert_eq!(
+            first.query().expect("complete first"),
+            GpuExpertTransferState::Completed
+        );
+        let completed = first.phase_observation();
+        assert_eq!(completed.state, GpuExpertTransferState::Completed);
+        assert!(completed.queue_ns.is_none());
+        assert_eq!(completed.copy_ns, Some(42));
+        assert_eq!(completed.completion_wait_ns, Some(0));
+        assert_eq!(completed.provider_duration_ns, 42);
+
+        for _ in 0..(MAX_EXPERT_TRANSFER_HISTORY + 2) {
+            let mut job = runtime
+                .submit_synthetic_expert_transfer(&source, &destination, 32, true)
+                .expect("synthetic job");
+            job.synthetic_mark_completed();
+            assert_eq!(
+                job.query().expect("complete"),
+                GpuExpertTransferState::Completed
+            );
+        }
+        let observation = runtime
+            .expert_transfer_lifetime_observation()
+            .expect("lifetime observation");
+        assert_eq!(
+            observation.contract_version,
+            GPU_EXPERT_TRANSFER_OBSERVATION_CONTRACT_VERSION
+        );
+        assert_eq!(observation.runtime_epoch, runtime.runtime_epoch());
+        assert_eq!(
+            observation.completed_jobs,
+            (MAX_EXPERT_TRANSFER_HISTORY + 3) as u64
+        );
+        assert_eq!(
+            observation.lifetime_duration_ns_total,
+            ((MAX_EXPERT_TRANSFER_HISTORY + 3) * 42) as u64
+        );
+        assert_eq!(
+            observation.history_duration_ns_total,
+            (MAX_EXPERT_TRANSFER_HISTORY * 42) as u64
+        );
+        assert_eq!(observation.lifetime_wait_ns_total, 0);
+        assert_eq!(observation.history_wait_ns_total, 0);
+        assert_eq!(observation.retained_failed_jobs, 0);
+        assert_eq!(
+            observation.retained_failure_recovery,
+            crate::gpu::safety::GpuRecoveryRequirement::None
+        );
+        assert!(!observation.retained_failure_cleanup_supported);
+        source.release().expect("release source");
+        destination.release().expect("release destination");
+        runtime.shutdown().expect("shutdown");
+        drop(first);
+    }
+
+    #[test]
     fn synthetic_failure_retains_and_latches_process_in_child() {
         if std::env::var_os("FORGE_ASYNC_FAILURE_CHILD").is_none() {
             let exe = std::env::current_exe().expect("test exe");
@@ -1610,6 +1840,17 @@ mod tests {
         assert_eq!(stats.unresolved_jobs, 1);
         assert_eq!(stats.retained_failed_jobs, 1);
         assert_eq!(stats.history_entries, 1);
+        let lifetime = runtime
+            .expert_transfer_lifetime_observation()
+            .expect("lifetime observation");
+        assert_eq!(lifetime.failed_jobs, 1);
+        assert_eq!(lifetime.failed_bytes, 128);
+        assert_eq!(lifetime.retained_failed_jobs, 1);
+        assert_eq!(
+            lifetime.retained_failure_recovery,
+            crate::gpu::safety::GpuRecoveryRequirement::ProcessRestart
+        );
+        assert!(!lifetime.retained_failure_cleanup_supported);
         let record = runtime.expert_transfer_record(identity).unwrap().unwrap();
         assert_eq!(record.state, GpuExpertTransferState::FailedRetained);
         assert_eq!(record.failed_bytes, 128);
