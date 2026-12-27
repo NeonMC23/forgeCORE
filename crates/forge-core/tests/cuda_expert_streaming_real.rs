@@ -1759,3 +1759,230 @@ fn native_cuda_model_expert_lifecycle_owner_release_and_cross_api_guard() {
         .shutdown()
         .expect("runtime shutdown after lifecycle ownership proof");
 }
+
+#[test]
+#[ignore = "requires R12.3 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_expert_group_atomicity() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    let gpu = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
+        .expect("CUDA GPU device");
+    let gpu_model = load_model(&path, Some(gpu));
+    let (runtime, device) = mapped_cuda();
+
+    let mut owner = Context::open(&gpu_model, &context_options()).expect("owner context");
+    owner
+        .gpu_expert_streaming_open(&runtime, device)
+        .expect("open owner model GPU expert streaming");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == ExpertTensorKind::Routed
+                && tensor.layer == Some(0)
+                && tensor.n_expert >= 3
+        })
+        .expect("routed expert tensor with at least three experts");
+    let layer = tensor.layer.expect("routed layer");
+    let dtype = DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes = tensor.slice_bytes;
+    let mut owners = Vec::new();
+    for expert in 0..3u32 {
+        let owner_buffer = runtime
+            .allocate_device(device, slice_bytes)
+            .expect("external expert owner");
+        let view = owner_buffer
+            .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
+            .expect("external expert view");
+        let id = 2100 + u64::from(expert);
+        owner
+            .gpu_expert_register_buffer(
+                view,
+                GpuExpertBufferDescriptor::new(
+                    id,
+                    1,
+                    &tensor.name,
+                    layer,
+                    expert,
+                    tensor.n_expert,
+                    dtype,
+                    shape,
+                ),
+            )
+            .expect("register model expert for atomic group");
+        owners.push(owner_buffer);
+    }
+    let refs: Vec<NativeStreamingResourceRef> = (2100u64..2103u64)
+        .map(|id| NativeStreamingResourceRef::new(id, 1))
+        .collect();
+    let initial_native_generation = owner
+        .streaming_state()
+        .expect("initial native streaming state")
+        .model_binding_generation;
+    let initial_rust_generation = owner
+        .gpu_expert_state()
+        .expect("initial Rust expert state")
+        .binding_generation;
+
+    let bind = owner
+        .gpu_expert_bind_group(&tensor.name, &[refs[0], refs[1]], 0)
+        .expect("atomic bind group [0, 1]");
+    assert_eq!(bind.bound_count, 2);
+    assert_eq!(bind.replaced_count, 0);
+    assert_eq!(bind.removed_count, 0);
+    assert_eq!(
+        owner
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids after bind"),
+        vec![0, 1]
+    );
+    let after_bind = owner.streaming_state().expect("native state after bind");
+    assert_eq!(after_bind.bound_expert_resources, 2);
+    assert_eq!(
+        after_bind.model_binding_generation,
+        initial_native_generation + 1
+    );
+    assert_eq!(
+        owner
+            .gpu_expert_state()
+            .expect("Rust state after bind")
+            .binding_generation,
+        initial_rust_generation + 1
+    );
+
+    // A stale member rejects the complete replacement before any native or
+    // Rust binding/generation mutation.
+    let error = owner
+        .gpu_expert_bind_group(
+            &tensor.name,
+            &[refs[2], NativeStreamingResourceRef::new(2101, 2)],
+            0,
+        )
+        .expect_err("stale member must reject complete group replacement");
+    assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+    assert_eq!(
+        owner
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids after rejected replacement"),
+        vec![0, 1]
+    );
+    let after_rejected_bind = owner
+        .streaming_state()
+        .expect("native state after rejected bind");
+    assert_eq!(after_rejected_bind.bound_expert_resources, 2);
+    assert_eq!(
+        after_rejected_bind.model_binding_generation,
+        after_bind.model_binding_generation
+    );
+    assert_eq!(
+        owner
+            .gpu_expert_state()
+            .expect("Rust state after rejected bind")
+            .binding_generation,
+        initial_rust_generation + 1
+    );
+
+    // A stale member rejects the complete unbind; both bound experts stay
+    // bound and both binding generations stay unchanged.
+    let error = owner
+        .gpu_expert_unbind_group(
+            &tensor.name,
+            &[refs[0], NativeStreamingResourceRef::new(2101, 2)],
+            0,
+        )
+        .expect_err("stale member must reject complete group unbind");
+    assert!(matches!(error, GpuError::StaleGeneration(_)), "{error:?}");
+    assert_eq!(
+        owner
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids after rejected unbind"),
+        vec![0, 1]
+    );
+    let after_rejected_unbind = owner
+        .streaming_state()
+        .expect("native state after rejected unbind");
+    assert_eq!(after_rejected_unbind.bound_expert_resources, 2);
+    assert_eq!(
+        after_rejected_unbind.model_binding_generation,
+        after_bind.model_binding_generation
+    );
+
+    // Replacement keeps expert 1, adds expert 2 and removes omitted expert 0
+    // in one native transaction and one binding-generation increment.
+    let replace = owner
+        .gpu_expert_bind_group(&tensor.name, &[refs[1], refs[2]], 0)
+        .expect("atomic replace group [1, 2]");
+    assert_eq!(replace.bound_count, 2);
+    assert_eq!(replace.replaced_count, 0);
+    assert_eq!(replace.removed_count, 1);
+    assert_eq!(
+        owner
+            .gpu_expert_bound_ids(&tensor.name)
+            .expect("bound ids after replacement"),
+        vec![1, 2]
+    );
+    let after_replace = owner
+        .streaming_state()
+        .expect("native state after replacement");
+    assert_eq!(after_replace.bound_expert_resources, 2);
+    assert_eq!(
+        after_replace.model_binding_generation,
+        after_bind.model_binding_generation + 1
+    );
+    assert_eq!(
+        owner
+            .gpu_expert_state()
+            .expect("Rust state after replacement")
+            .binding_generation,
+        initial_rust_generation + 2
+    );
+
+    let unbind = owner
+        .gpu_expert_unbind_group(&tensor.name, &[refs[1], refs[2]], 0)
+        .expect("atomic unbind group [1, 2]");
+    assert_eq!(unbind.bound_count, 0);
+    assert_eq!(unbind.removed_count, 2);
+    assert!(owner
+        .gpu_expert_bound_ids(&tensor.name)
+        .expect("bound ids after unbind")
+        .is_empty());
+    let after_unbind = owner.streaming_state().expect("native state after unbind");
+    assert_eq!(after_unbind.bound_expert_resources, 0);
+    assert_eq!(
+        after_unbind.model_binding_generation,
+        after_replace.model_binding_generation + 1
+    );
+    assert_eq!(
+        owner
+            .gpu_expert_state()
+            .expect("Rust state after unbind")
+            .binding_generation,
+        initial_rust_generation + 3
+    );
+
+    for reference in &refs {
+        let outcome = owner
+            .gpu_expert_release_buffer(reference.resource_id, reference.resource_generation)
+            .expect("release model expert after atomic group transaction");
+        assert!(!outcome.was_bound);
+    }
+    drop(owner);
+    for mut owner_buffer in owners {
+        assert_eq!(owner_buffer.info().unwrap().view_count, 0);
+        owner_buffer
+            .release()
+            .expect("release external expert owner");
+    }
+    drop(gpu_model);
+    let stats = runtime.stats().unwrap();
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime
+        .shutdown()
+        .expect("runtime shutdown after atomic group proof");
+}
