@@ -356,6 +356,11 @@ pub struct GpuPagedKvCopyObservation {
 /// `GpuOperationSafetyState::FailedRolledBack` safety observation. If
 /// quiescence or restoration cannot be proven, it retains leases/pre-images
 /// fail-closed and reports `FailedRetained`.
+///
+/// The handle is non-`Send`; pending work can be handed to an owner-thread
+/// [`GpuOwnerRetirementQueue`](crate::GpuOwnerRetirementQueue) so the caller
+/// can stop waiting while pre-images, leases and completion fences remain
+/// retained until an owner-thread drain proves completion/failure.
 pub struct GpuPagedKvCopyOperation {
     observation: GpuPagedKvCopyObservation,
     k_transfer: GpuTransfer,

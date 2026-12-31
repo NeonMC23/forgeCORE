@@ -12,6 +12,12 @@
 //! `GpuError::CancellationUnsupported` while the operation is pending and
 //! leaves it unchanged. Validation failures before submission do not create
 //! an operation and leave resources reusable.
+//!
+//! `GpuAsyncOperation` and `GpuAsyncTensor` own non-`Send` tensors/leases and
+//! must be drained on their owner thread. To stop waiting without blocking,
+//! transfer them to a [`GpuOwnerRetirementQueue`](crate::GpuOwnerRetirementQueue)
+//! created on that thread and call `drain()` there after native work completes.
+//! Drop without explicit retirement keeps its blocking/fail-closed behavior.
 
 use std::collections::BTreeSet;
 use std::fmt;
