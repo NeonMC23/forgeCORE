@@ -217,6 +217,15 @@
         "src/llama-model.h"
       ],
       "summary": "Atomic model-level expert group transactions: llama_context_stream_bind_expert_group and llama_context_stream_unbind_expert_group validate the complete group under one context execution gate/model mutex, stage map/table state before commit, apply all-or-nothing with strong allocation-failure rollback, and bump binding generation once per group."
+    },
+    {
+      "order": 17,
+      "path": "patches/0017-paged-kv-cpu-attention-baseline-parity.patch",
+      "sha256": "49622a060c4e6ffdd3ebf01edc44cb76929e262a5a8268c9408df2d95c607014",
+      "files": [
+        "src/llama-kv-cache.cpp"
+      ],
+      "summary": "R11.7 CPU paged-KV attention numeric parity with the current baseline kernels: keep F32 query vectors/softmax weights for F16 KV, preserve BF16 query conversion, emulate the graph F32-to-F16 K/V cast for flash attention, and accumulate flash V in F32 instead of the prior F16 accumulator; also honor the baseline mixed F16-storage x F32-query dot path instead of rounding queries to the storage type."
     }
   ],
   "applied_state": {
@@ -274,7 +283,7 @@
       "src/llama-cparams.h": "b3181f0f210948e65577e7b9d63880b2d34b5b354eadeeb246469795ac757fd8",
       "src/llama-graph.cpp": "ef22d534bb752aad240f4f540a86ebd5464bd14def51e1fa75e3d8802f53f9ab",
       "src/llama-graph.h": "9b4477b1a8f29ea506c4cb11162cd7660f839938be5e153bc878a28ac198784f",
-      "src/llama-kv-cache.cpp": "8a2efa0d90268ee1ad7f7b926ff4ed7cee2be35a21e4c3c66e10a2244c9a8ebd",
+      "src/llama-kv-cache.cpp": "9f5311871858aefe6c402aff9a56310e797cd22bf6ff40102312c677b73fb155",
       "src/llama-kv-cache.h": "4af784719a0b48bedc12c948a9c5cc144f5ef631ef0a7e3bc39c9febb1204408",
       "src/llama-memory.h": "e5905fbfa5bb84808bd9cc6a5217c5ad6f386e98601c72cf1be9ec641a7946d1",
       "src/llama-mmap.cpp": "cd2a9b5b46260eb5da096a8892d9e73c098c3a60e36b5bd29a2a54141169f942",

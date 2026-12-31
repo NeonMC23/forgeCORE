@@ -1,0 +1,344 @@
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -3960,121 +3960,13 @@
+ 
+ extern "C" {
+ void ggml_vec_dot_f32(int n, float * s, size_t bs, const float * x, size_t bx, const float * y, size_t by, int nrc);
+-void ggml_vec_dot_f16(int n, float * s, size_t bs, ggml_fp16_t * x, size_t bx, ggml_fp16_t * y, size_t by, int nrc);
++void ggml_vec_dot_f16_f32(int n, float * s, size_t bs, const ggml_fp16_t * x, size_t bx, const float * y, size_t by, int nrc);
+ void ggml_vec_dot_bf16(int n, float * s, size_t bs, ggml_bf16_t * x, size_t bx, ggml_bf16_t * y, size_t by, int nrc);
+ double ggml_vec_soft_max_f32(const int n, float * y, const float * x, float max);
+ void ggml_cpu_fp32_to_fp16(const float * x, ggml_fp16_t * y, int64_t n);
+ void ggml_cpu_fp32_to_bf16(const float * x, ggml_bf16_t * y, int64_t n);
+ }
+ 
+-static void llama_paged_vec_dot(ggml_type type, int n, const void * x, const void * y, float * out) {
+-    switch (type) {
+-        case GGML_TYPE_F32:
+-            ggml_vec_dot_f32(n, out, 0, (const float *) x, 0, (const float *) y, 0, 1);
+-            break;
+-        case GGML_TYPE_F16:
+-            ggml_vec_dot_f16(n, out, 0, const_cast<ggml_fp16_t *>((const ggml_fp16_t *) x), 0,
+-                    const_cast<ggml_fp16_t *>((const ggml_fp16_t *) y), 0, 1);
+-            break;
+-        case GGML_TYPE_BF16:
+-            ggml_vec_dot_bf16(n, out, 0, const_cast<ggml_bf16_t *>((const ggml_bf16_t *) x), 0,
+-                    const_cast<ggml_bf16_t *>((const ggml_bf16_t *) y), 0, 1);
+-            break;
+-        default:
+-            GGML_ABORT("unsupported paged KV dot type");
+-    }
+-}
+-
+-#if defined(__x86_64__) || defined(_M_X64)
+-__attribute__((target("avx512f,avx512dq,avx512bw,avx2,fma,f16c")))
+-static float llama_paged_tinyblas_dot_f16_avx512(int n, const ggml_fp16_t * x, const ggml_fp16_t * y) {
+-    __m512 acc = _mm512_setzero_ps();
+-    for (int i = 0; i < n; i += 16) {
+-        const __m512 vx = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *) (x + i)));
+-        const __m512 vy = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *) (y + i)));
+-        acc = _mm512_fmadd_ps(vx, vy, acc);
+-    }
+-    return _mm512_reduce_add_ps(acc);
+-}
+-
+-__attribute__((target("avx512f,avx512dq,avx512bw,avx2,fma")))
+-static float llama_paged_tinyblas_dot_bf16_avx512(int n, const ggml_bf16_t * x, const ggml_bf16_t * y) {
+-    __m512 acc = _mm512_setzero_ps();
+-    for (int i = 0; i < n; i += 16) {
+-        const __m512 vx = _mm512_castsi512_ps(_mm512_slli_epi32(
+-                _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i *) (x + i))), 16));
+-        const __m512 vy = _mm512_castsi512_ps(_mm512_slli_epi32(
+-                _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i *) (y + i))), 16));
+-        acc = _mm512_fmadd_ps(vx, vy, acc);
+-    }
+-    return _mm512_reduce_add_ps(acc);
+-}
+-
+-__attribute__((target("avx2,fma,f16c")))
+-static float llama_paged_tinyblas_dot_f16_avx2(int n, const ggml_fp16_t * x, const ggml_fp16_t * y) {
+-    __m256 acc = _mm256_setzero_ps();
+-    for (int i = 0; i < n; i += 8) {
+-        const __m256 vx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (x + i)));
+-        const __m256 vy = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (y + i)));
+-        acc = _mm256_fmadd_ps(vx, vy, acc);
+-    }
+-    __m128 x128 = _mm_add_ps(_mm256_extractf128_ps(acc, 1), _mm256_castps256_ps128(acc));
+-    x128 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));
+-    x128 = _mm_add_ss(x128, _mm_movehdup_ps(x128));
+-    return _mm_cvtss_f32(x128);
+-}
+-
+-__attribute__((target("avx2,fma")))
+-static float llama_paged_tinyblas_dot_bf16_avx2(int n, const ggml_bf16_t * x, const ggml_bf16_t * y) {
+-    __m256 acc = _mm256_setzero_ps();
+-    for (int i = 0; i < n; i += 8) {
+-        const __m256 vx = _mm256_castsi256_ps(_mm256_slli_epi32(
+-                _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *) (x + i))), 16));
+-        const __m256 vy = _mm256_castsi256_ps(_mm256_slli_epi32(
+-                _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *) (y + i))), 16));
+-        acc = _mm256_fmadd_ps(vx, vy, acc);
+-    }
+-    __m128 x128 = _mm_add_ps(_mm256_extractf128_ps(acc, 1), _mm256_castps256_ps128(acc));
+-    x128 = _mm_add_ps(x128, _mm_movehl_ps(x128, x128));
+-    x128 = _mm_add_ss(x128, _mm_movehdup_ps(x128));
+-    return _mm_cvtss_f32(x128);
+-}
+-
+-static bool llama_paged_tinyblas_dot(ggml_type type, int n, const void * x, const void * y, float * out) {
+-    static const bool has_avx512 = __builtin_cpu_supports("avx512f") != 0;
+-    static const bool has_avx2 = __builtin_cpu_supports("avx2") != 0 &&
+-            __builtin_cpu_supports("fma") != 0 && __builtin_cpu_supports("f16c") != 0;
+-    switch (type) {
+-        case GGML_TYPE_F16:
+-            if (has_avx512 && n % 16 == 0) {
+-                *out = llama_paged_tinyblas_dot_f16_avx512(n, (const ggml_fp16_t *) x, (const ggml_fp16_t *) y);
+-                return true;
+-            }
+-            if (has_avx2 && n % 8 == 0) {
+-                *out = llama_paged_tinyblas_dot_f16_avx2(n, (const ggml_fp16_t *) x, (const ggml_fp16_t *) y);
+-                return true;
+-            }
+-            return false;
+-        case GGML_TYPE_BF16:
+-            if (has_avx512 && n % 16 == 0) {
+-                *out = llama_paged_tinyblas_dot_bf16_avx512(n, (const ggml_bf16_t *) x, (const ggml_bf16_t *) y);
+-                return true;
+-            }
+-            if (has_avx2 && n % 8 == 0) {
+-                *out = llama_paged_tinyblas_dot_bf16_avx2(n, (const ggml_bf16_t *) x, (const ggml_bf16_t *) y);
+-                return true;
+-            }
+-            return false;
+-        default:
+-            return false;
+-    }
+-}
+-#else
+-static bool llama_paged_tinyblas_dot(ggml_type, int, const void *, const void *, float *) {
+-    return false;
+-}
+-#endif
+-
+ static size_t llama_paged_type_size(ggml_type type) {
+     switch (type) {
+         case GGML_TYPE_F32:  return sizeof(float);
+@@ -4084,22 +3976,6 @@
+     }
+ }
+ 
+-static void llama_paged_convert_to_type(ggml_type type, const float * src, void * dst, int n) {
+-    switch (type) {
+-        case GGML_TYPE_F32:
+-            std::memcpy(dst, src, (size_t) n * sizeof(float));
+-            break;
+-        case GGML_TYPE_F16:
+-            ggml_cpu_fp32_to_fp16(src, (ggml_fp16_t *) dst, n);
+-            break;
+-        case GGML_TYPE_BF16:
+-            ggml_cpu_fp32_to_bf16(src, (ggml_bf16_t *) dst, n);
+-            break;
+-        default:
+-            GGML_ABORT("unsupported paged KV type");
+-    }
+-}
+-
+ void llama_kv_cache::paged_kv_attn_layer(
+         int32_t il,
+         const ggml_tensor * q,
+@@ -4134,14 +4010,14 @@
+     };
+ 
+     std::vector<float> q_f32;
+-    std::vector<uint8_t> q_typed;
+-    std::vector<ggml_fp16_t> q_f16;
++    std::vector<ggml_bf16_t> q_bf16;
+     std::vector<float> scores;
+     std::vector<float> weights;
+-    std::vector<uint8_t> w_typed;
+-    std::vector<uint8_t> v_typed;
+-    std::vector<float> v_f16_f32;
++    std::vector<ggml_bf16_t> w_bf16;
++    std::vector<float> v_f32;
+     std::vector<ggml_fp16_t> v_f16;
++    std::vector<ggml_bf16_t> v_bf16;
++    std::vector<float> v_acc;
+     std::vector<ggml_fp16_t> k_f16;
+     std::vector<active_cell> active;
+ 
+@@ -4190,31 +4066,35 @@
+         }
+ 
+         if (flash) {
+-            // Match the flash-attention CPU path: K/V are cast to F16, Q is
+-            // converted to the K vector-dot type, online softmax uses expf,
+-            // and the V accumulator is F16.
+-            q_f16.resize(paged_head_dim_k);
+-            for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
+-                q_f16[d] = ggml_fp32_to_fp16(q_f32[d]);
++            // Match the current CPU flash-attention path: Q stays F32 (or is
++            // converted to BF16 for a BF16 K cache), F32 K/V are rounded to
++            // F16 as the graph cast does, and the V accumulator is F32.
++            if (paged_type_k == GGML_TYPE_BF16) {
++                q_bf16.resize(paged_head_dim_k);
++                ggml_cpu_fp32_to_bf16(q_f32.data(), q_bf16.data(), paged_head_dim_k);
+             }
+-            v_f16.assign(paged_head_dim_v, ggml_fp32_to_fp16(0.0f));
++            v_acc.assign(paged_head_dim_v, 0.0f);
+             float M = -INFINITY;
+             float S = 0.0f;
+             for (const auto & ac : active) {
+-                const uint8_t * kptr = ac.k_head;
+-                const ggml_fp16_t * k_use = nullptr;
+-                if (paged_type_k == GGML_TYPE_F16) {
+-                    k_use = (const ggml_fp16_t *) kptr;
++                float dot = 0.0f;
++                if (paged_type_k == GGML_TYPE_BF16) {
++                    ggml_vec_dot_bf16(paged_head_dim_k, &dot, 0,
++                            const_cast<ggml_bf16_t *>((const ggml_bf16_t *) ac.k_head), 0,
++                            q_bf16.data(), 0, 1);
+                 } else {
+-                    k_f16.resize(paged_head_dim_k);
+-                    for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
+-                        const float kv = llama_paged_kv_read_elem(kptr, d, paged_type_k);
+-                        k_f16[d] = ggml_fp32_to_fp16(kv);
++                    const ggml_fp16_t * k_use = nullptr;
++                    if (paged_type_k == GGML_TYPE_F16) {
++                        k_use = (const ggml_fp16_t *) ac.k_head;
++                    } else {
++                        k_f16.resize(paged_head_dim_k);
++                        for (uint32_t d = 0; d < paged_head_dim_k; ++d) {
++                            k_f16[d] = ggml_fp32_to_fp16(((const float *) ac.k_head)[d]);
++                        }
++                        k_use = k_f16.data();
+                     }
+-                    k_use = k_f16.data();
++                    ggml_vec_dot_f16_f32(paged_head_dim_k, &dot, 0, k_use, 0, q_f32.data(), 0, 1);
+                 }
+-                float dot = 0.0f;
+-                llama_paged_vec_dot(GGML_TYPE_F16, paged_head_dim_k, k_use, q_f16.data(), &dot);
+                 float s = dot * scale;
+                 if (logit_softcap != 0.0f) {
+                     s = logit_softcap * tanhf(s);
+@@ -4226,39 +4106,53 @@
+                     M = s;
+                     ms = expf(Mold - M);
+                     for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
+-                        v_f16[d] = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v_f16[d]) * ms);
++                        v_acc[d] *= ms;
+                     }
+                 } else {
+                     vs = expf(s - M);
+                 }
+-                for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
+-                    float vv = llama_paged_kv_read_elem(ac.v_head, d, paged_type_v);
+-                    const float vf16 = ggml_fp16_to_fp32(ggml_fp32_to_fp16(vv));
+-                    const float acc = std::fma(vf16, vs, ggml_fp16_to_fp32(v_f16[d]));
+-                    v_f16[d] = ggml_fp32_to_fp16(acc);
++                if (paged_type_v == GGML_TYPE_F32) {
++                    const float * vptr = (const float *) ac.v_head;
++                    for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                        const float vv = ggml_fp16_to_fp32(ggml_fp32_to_fp16(vptr[d]));
++                        v_acc[d] += vv * vs;
++                    }
++                } else if (paged_type_v == GGML_TYPE_F16) {
++                    const ggml_fp16_t * vptr = (const ggml_fp16_t *) ac.v_head;
++                    for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                        v_acc[d] += ggml_fp16_to_fp32(vptr[d]) * vs;
++                    }
++                } else {
++                    const ggml_bf16_t * vptr = (const ggml_bf16_t *) ac.v_head;
++                    for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
++                        v_acc[d] += ggml_bf16_to_fp32(vptr[d]) * vs;
++                    }
+                 }
+                 S = S * ms + vs;
+             }
+             const float S_inv = S == 0.0f ? 0.0f : 1.0f / S;
+             for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
+-                out_ptr[d] = ggml_fp16_to_fp32(v_f16[d]) * S_inv;
++                out_ptr[d] = v_acc[d] * S_inv;
+             }
+         } else {
+-            q_typed.resize((size_t) paged_head_dim_k * llama_paged_type_size(paged_type_k));
+-            llama_paged_convert_to_type(paged_type_k, q_f32.data(), q_typed.data(), (int) paged_head_dim_k);
++            if (paged_type_k == GGML_TYPE_BF16) {
++                q_bf16.resize(paged_head_dim_k);
++                ggml_cpu_fp32_to_bf16(q_f32.data(), q_bf16.data(), paged_head_dim_k);
++            }
+ 
+             scores.assign(n_cells, -INFINITY);
+-            const bool use_tinyblas_k = n_tokens >= 2 &&
+-                    (paged_type_k == GGML_TYPE_F16 || paged_type_k == GGML_TYPE_BF16);
+             for (const auto & ac : active) {
+                 float dot = 0.0f;
+-                bool tiny_done = false;
+-                if (use_tinyblas_k) {
+-                    tiny_done = llama_paged_tinyblas_dot(paged_type_k, paged_head_dim_k,
+-                            ac.k_head, q_typed.data(), &dot);
+-                }
+-                if (!tiny_done) {
+-                    llama_paged_vec_dot(paged_type_k, paged_head_dim_k, ac.k_head, q_typed.data(), &dot);
++                if (paged_type_k == GGML_TYPE_F32) {
++                    ggml_vec_dot_f32(paged_head_dim_k, &dot, 0,
++                            (const float *) ac.k_head, 0, q_f32.data(), 0, 1);
++                } else if (paged_type_k == GGML_TYPE_F16) {
++                    ggml_vec_dot_f16_f32(paged_head_dim_k, &dot, 0,
++                            (const ggml_fp16_t *) ac.k_head, 0, q_f32.data(), 0, 1);
++                } else {
++                    ggml_vec_dot_bf16(paged_head_dim_k, &dot, 0,
++                            const_cast<ggml_bf16_t *>((const ggml_bf16_t *) ac.k_head), 0,
++                            q_bf16.data(), 0, 1);
+                 }
+                 float s = dot * scale;
+                 if (logit_softcap != 0.0f) {
+@@ -4279,27 +4173,30 @@
+                 }
+             }
+ 
+-            w_typed.resize((size_t) n_cells * llama_paged_type_size(paged_type_v));
+-            v_typed.resize((size_t) n_cells * llama_paged_type_size(paged_type_v));
+-            llama_paged_convert_to_type(paged_type_v, weights.data(), w_typed.data(), (int) n_cells);
+-
+-            const size_t v_elem = llama_paged_type_size(paged_type_v);
+-            const bool use_tinyblas_v = n_tokens >= 2 &&
+-                    (paged_type_v == GGML_TYPE_F16 || paged_type_v == GGML_TYPE_BF16);
++            if (paged_type_v == GGML_TYPE_BF16) {
++                w_bf16.resize(n_cells);
++                ggml_cpu_fp32_to_bf16(weights.data(), w_bf16.data(), n_cells);
++            }
+             for (uint32_t d = 0; d < paged_head_dim_v; ++d) {
+-                std::memset(v_typed.data(), 0, (size_t) n_cells * v_elem);
+-                for (const auto & ac : active) {
+-                    const float vv = llama_paged_kv_read_elem(ac.v_head, d, paged_type_v);
+-                    llama_paged_kv_write_elem(v_typed.data(), (size_t) ac.j, paged_type_v, vv);
+-                }
+                 float out_val = 0.0f;
+-                bool tiny_done = false;
+-                if (use_tinyblas_v) {
+-                    tiny_done = llama_paged_tinyblas_dot(paged_type_v, (int) n_cells,
+-                            v_typed.data(), w_typed.data(), &out_val);
+-                }
+-                if (!tiny_done) {
+-                    llama_paged_vec_dot(paged_type_v, (int) n_cells, v_typed.data(), w_typed.data(), &out_val);
++                if (paged_type_v == GGML_TYPE_F32) {
++                    v_f32.assign(n_cells, 0.0f);
++                    for (const auto & ac : active) {
++                        v_f32[ac.j] = ((const float *) ac.v_head)[d];
++                    }
++                    ggml_vec_dot_f32(n_cells, &out_val, 0, v_f32.data(), 0, weights.data(), 0, 1);
++                } else if (paged_type_v == GGML_TYPE_F16) {
++                    v_f16.assign(n_cells, ggml_fp16_t(0));
++                    for (const auto & ac : active) {
++                        v_f16[ac.j] = ((const ggml_fp16_t *) ac.v_head)[d];
++                    }
++                    ggml_vec_dot_f16_f32(n_cells, &out_val, 0, v_f16.data(), 0, weights.data(), 0, 1);
++                } else {
++                    v_bf16.assign(n_cells, ggml_bf16_t(0));
++                    for (const auto & ac : active) {
++                        v_bf16[ac.j] = ((const ggml_bf16_t *) ac.v_head)[d];
++                    }
++                    ggml_vec_dot_bf16(n_cells, &out_val, 0, v_bf16.data(), 0, w_bf16.data(), 0, 1);
+                 }
+                 out_ptr[d] = out_val;
+             }
