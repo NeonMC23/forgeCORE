@@ -14,7 +14,7 @@ use forge_core::{
     NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat, PagedKvLayout, SeqState, SplitMode,
     State, Tensor, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
     CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
-    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+    CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -150,10 +150,25 @@ fn native_cuda_paged_kv_d2d_copy_and_stream_ordering() {
     // destination sequence to block 20 and queue attention on the ggml stream
     // waiting only on the copy completion fence.
     let stats_before = runtime.stats().unwrap();
+    let scratch_before = gpu.scratch_pool_observation();
+    assert_eq!(
+        scratch_before.contract_version,
+        CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION
+    );
+    assert_eq!(scratch_before.active_leases, 0);
+    assert_eq!(scratch_before.cached_buffers, 0);
     let mut copy = gpu
         .copy_block(1001, 1, 1002, 1, &stream)
         .expect("submit D2D copy");
     assert_eq!(copy.state(), GpuPagedKvCopyState::Pending);
+    let scratch_pending = gpu.scratch_pool_observation();
+    assert_eq!(scratch_pending.active_leases, 2);
+    assert_eq!(
+        scratch_pending.active_capacity_bytes,
+        derived.block_bytes_k + derived.block_bytes_v
+    );
+    assert_eq!(scratch_pending.cached_buffers, 0);
+    assert_eq!(scratch_pending.allocation_requests, 2);
     gpu.bind_sequence(1, 1, 0, &[20], 2).unwrap();
     let obs = copy.observation().clone();
     assert!(obs.async_d2d);
@@ -213,6 +228,15 @@ fn native_cuda_paged_kv_d2d_copy_and_stream_ordering() {
         copy.wait_timeout(Duration::from_secs(5)).unwrap(),
         GpuPagedKvCopyState::Completed
     );
+    let scratch_completed = gpu.scratch_pool_observation();
+    assert_eq!(scratch_completed.active_leases, 0);
+    assert_eq!(scratch_completed.cached_buffers, 2);
+    assert_eq!(
+        scratch_completed.cached_bytes,
+        derived.block_bytes_k + derived.block_bytes_v
+    );
+    assert_eq!(scratch_completed.allocation_requests, 2);
+    assert_eq!(scratch_completed.reuse_count, 0);
     let (k_report, v_report) = copy.transfer_reports().unwrap();
     assert!(k_report.completed && v_report.completed);
     assert_eq!(k_report.direction, GpuTransferDirection::DeviceToDevice);
@@ -284,6 +308,11 @@ fn native_cuda_paged_kv_d2d_copy_and_stream_ordering() {
     let mut pending = gpu
         .copy_block(1001, 1, 1002, 1, &stream)
         .expect("copy for release");
+    let scratch_reused = gpu.scratch_pool_observation();
+    assert_eq!(scratch_reused.active_leases, 2);
+    assert_eq!(scratch_reused.cached_buffers, 0);
+    assert_eq!(scratch_reused.allocation_requests, 2);
+    assert_eq!(scratch_reused.reuse_count, 2);
     let (_, release_completion) = gpu
         .release_block_with_completion(1002, 1)
         .expect("release destination while copy pending");
@@ -1260,6 +1289,14 @@ fn native_cuda_paged_kv_byte_transaction_restores_destinations() {
     };
     let derived = layout.validate().unwrap();
     let mut gpu = GpuPagedKv::open(&runtime, device, layout).expect("open paged");
+    let scratch_initial = gpu.scratch_pool_observation();
+    assert_eq!(
+        scratch_initial.contract_version,
+        CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION
+    );
+    assert_eq!(scratch_initial.active_leases, 0);
+    assert_eq!(scratch_initial.cached_buffers, 0);
+    assert_eq!(scratch_initial.allocation_requests, 0);
     let mut stream = runtime
         .create_stream(device, GpuStreamKind::Transfer)
         .expect("transfer stream");
@@ -1354,6 +1391,15 @@ fn native_cuda_paged_kv_byte_transaction_restores_destinations() {
         matches!(cow_error, GpuError::InvalidArgument(_)),
         "{cow_error:?}"
     );
+    let scratch_after_cow = gpu.scratch_pool_observation();
+    assert_eq!(scratch_after_cow.active_leases, 0);
+    assert_eq!(scratch_after_cow.cached_buffers, 4);
+    assert_eq!(
+        scratch_after_cow.cached_bytes,
+        2 * (derived.block_bytes_k + derived.block_bytes_v)
+    );
+    assert_eq!(scratch_after_cow.allocation_requests, 4);
+    assert_eq!(scratch_after_cow.reuse_count, 0);
     assert_eq!(
         gpu.safety_observation().health,
         GpuScopeHealth::Healthy,
@@ -1420,6 +1466,11 @@ fn native_cuda_paged_kv_byte_transaction_restores_destinations() {
         matches!(copy_error, GpuError::InvalidArgument(_)),
         "{copy_error:?}"
     );
+    let scratch_after_copy = gpu.scratch_pool_observation();
+    assert_eq!(scratch_after_copy.active_leases, 0);
+    assert_eq!(scratch_after_copy.cached_buffers, 4);
+    assert_eq!(scratch_after_copy.allocation_requests, 4);
+    assert_eq!(scratch_after_copy.reuse_count, 2);
     assert_eq!(
         gpu.safety_observation().health,
         GpuScopeHealth::Healthy,
@@ -1451,6 +1502,14 @@ fn native_cuda_paged_kv_byte_transaction_restores_destinations() {
         "direct-copy V destination must remain untouched"
     );
 
+    gpu.set_scratch_cache_limit(0, 0)
+        .expect("disable scratch cache");
+    let scratch_trimmed = gpu.scratch_pool_observation();
+    assert_eq!(scratch_trimmed.max_cached_bytes, 0);
+    assert_eq!(scratch_trimmed.max_cached_buffers, 0);
+    assert_eq!(scratch_trimmed.cached_buffers, 0);
+    assert_eq!(scratch_trimmed.cached_bytes, 0);
+    assert_eq!(scratch_trimmed.discard_count, 4);
     gpu.unbind_sequence(0, 1).unwrap();
     gpu.unbind_sequence(1, 1).unwrap();
     for (resource_id, generation) in registered_owners {

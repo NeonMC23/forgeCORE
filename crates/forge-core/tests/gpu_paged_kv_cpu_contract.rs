@@ -7,7 +7,7 @@ use forge_core::{
     Context, ContextOptions, DType, GpuBackend, GpuDeviceKind, GpuError, GpuOperationSafetyState,
     GpuPagedKv, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout, GpuRuntime, Model,
     CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
-    CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
+    CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
 };
 
 fn valid_layout() -> GpuPagedKvLayout {
@@ -27,6 +27,7 @@ fn valid_layout() -> GpuPagedKvLayout {
 fn gpu_paged_kv_ownership_contract_is_versioned_and_additive() {
     assert_eq!(CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, 1);
     assert_eq!(CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, 1);
+    assert_eq!(CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, 1);
     assert_ne!(
         GpuOperationSafetyState::FailedRetained,
         GpuOperationSafetyState::FailedRolledBack

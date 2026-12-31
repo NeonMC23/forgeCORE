@@ -33,6 +33,9 @@ use crate::gpu::safety::{
     GpuOperationSafetyState, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
     GpuStreamingSafetyObservation,
 };
+use crate::gpu::scratch::{
+    GpuScratchLease, GpuScratchPool, DEFAULT_SCRATCH_CACHE_BUFFERS, DEFAULT_SCRATCH_CACHE_BYTES,
+};
 use crate::gpu::{
     GpuBuffer, GpuDeviceId, GpuError, GpuEventState, GpuMemoryOwnership, GpuMemoryPlacement,
     GpuResourceFence, GpuRuntime, GpuStream, GpuTransfer, GpuTransferDirection, GpuTransferReport,
@@ -73,6 +76,17 @@ pub const CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION: u32 = 1;
 /// not claim rollback. Existing public signatures and
 /// `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` are preserved.
 pub const CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION: u32 = 1;
+
+/// Version of the additive paged-KV transactional scratch pool contract (D09).
+///
+/// Provider-owned pre-image scratch buffers are leased from a bounded
+/// per-session pool instead of being freshly allocated for every transaction.
+/// Active leases are exclusive, retained through async completion or verified
+/// restoration, and never recycled on fail-closed paths. Cached idle buffers
+/// are bounded by byte and buffer-count limits and remain counted as runtime
+/// owned device memory. Existing D08 byte-transaction guarantees and public
+/// copy/COW signatures are unchanged.
+pub const CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION: u32 = 1;
 
 const PROC_STORE: &str = "ggml_backend_cuda_paged_kv_store";
 const PROC_ATTN: &str = "ggml_backend_cuda_paged_kv_attn";
@@ -768,6 +782,30 @@ pub struct GpuPagedKvState {
     pub registry: NativeStreamingState,
 }
 
+/// Read-only accounting for the bounded transactional scratch pool (D09).
+///
+/// All byte fields report actual allocated scratch capacity, including a
+/// larger reused buffer leased for a smaller request. `cached_bytes` and
+/// `active_capacity_bytes` together are the scratch bytes currently owned by
+/// the paged-KV session; `peak_reserved_bytes` is their high-water mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GpuPagedKvScratchObservation {
+    pub contract_version: u32,
+    pub max_cached_bytes: u64,
+    pub max_cached_buffers: u32,
+    pub cached_bytes: u64,
+    pub cached_buffers: u32,
+    pub active_leases: u32,
+    pub active_capacity_bytes: u64,
+    pub peak_reserved_bytes: u64,
+    pub reuse_count: u64,
+    pub allocation_requests: u64,
+    pub allocation_failures: u64,
+    pub release_count: u64,
+    pub discard_count: u64,
+}
+
 /// Coherence verdict for the native model-level GPU paged-KV tables versus
 /// the Rust `PagedKvStore` mirror.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1011,11 +1049,12 @@ pub(crate) struct PagedKvStore {
     blocks: BTreeMap<u64, PagedKvBlockMeta>,
     by_resource: BTreeMap<(u64, u64), u64>,
     sequences: BTreeMap<SeqId, PagedKvSequenceState>,
+    scratch_pool: GpuScratchPool,
     pub(crate) metadata_transfer_bytes: Cell<u64>,
 }
 
 impl PagedKvStore {
-    pub(crate) fn new(layout: GpuPagedKvLayout) -> Result<Self, GpuError> {
+    pub(crate) fn new(layout: GpuPagedKvLayout, runtime: &GpuRuntime) -> Result<Self, GpuError> {
         let derived = layout.validate()?;
         Ok(Self {
             registry: NativeStreamingRegistry::new(),
@@ -1024,8 +1063,37 @@ impl PagedKvStore {
             blocks: BTreeMap::new(),
             by_resource: BTreeMap::new(),
             sequences: BTreeMap::new(),
+            scratch_pool: GpuScratchPool::new(
+                runtime,
+                DEFAULT_SCRATCH_CACHE_BYTES,
+                DEFAULT_SCRATCH_CACHE_BUFFERS,
+            ),
             metadata_transfer_bytes: Cell::new(0),
         })
+    }
+
+    pub(crate) fn scratch_pool_observation(&self) -> GpuPagedKvScratchObservation {
+        let snapshot = self.scratch_pool.snapshot();
+        GpuPagedKvScratchObservation {
+            contract_version: CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION,
+            max_cached_bytes: snapshot.max_cached_bytes,
+            max_cached_buffers: u32::try_from(snapshot.max_cached_buffers).unwrap_or(u32::MAX),
+            cached_bytes: snapshot.cached_bytes,
+            cached_buffers: u32::try_from(snapshot.cached_buffers).unwrap_or(u32::MAX),
+            active_leases: u32::try_from(snapshot.active_leases).unwrap_or(u32::MAX),
+            active_capacity_bytes: snapshot.active_capacity_bytes,
+            peak_reserved_bytes: snapshot.peak_reserved_bytes,
+            reuse_count: snapshot.reuse_count,
+            allocation_requests: snapshot.allocation_requests,
+            allocation_failures: snapshot.allocation_failures,
+            release_count: snapshot.release_count,
+            discard_count: snapshot.discard_count,
+        }
+    }
+
+    pub(crate) fn set_scratch_cache_limit(&self, max_cached_bytes: u64, max_cached_buffers: usize) {
+        self.scratch_pool
+            .set_cache_limit(max_cached_bytes, max_cached_buffers);
     }
 
     pub(crate) fn validate_block_registration(
@@ -1933,8 +2001,9 @@ impl PagedKvStore {
 
 struct PagedKvPreimage {
     destination: PagedKvBlockMeta,
-    backup_k: GpuBuffer,
-    backup_v: GpuBuffer,
+    backup_k: GpuScratchLease,
+    backup_v: GpuScratchLease,
+    staged: bool,
 }
 
 struct PagedKvPreimages {
@@ -2060,6 +2129,7 @@ fn wait_d2d_transfer_completed(transfer: &GpuTransfer, label: &str) -> Result<()
 }
 
 fn stage_paged_kv_preimages(
+    scratch_pool: &GpuScratchPool,
     runtime: &GpuRuntime,
     stream: &GpuStream,
     destinations: &[PagedKvBlockMeta],
@@ -2128,15 +2198,15 @@ fn stage_paged_kv_preimages(
         entries: Vec::with_capacity(destinations.len()),
     });
     for destination in destinations {
-        let backup_k = match runtime.allocate_device(device, destination.k_bytes) {
-            Ok(buffer) => buffer,
+        let backup_k = match scratch_pool.acquire_device(runtime, device, destination.k_bytes) {
+            Ok(lease) => lease,
             Err(error) => {
                 release_byte_transaction_resources(operation_leases, leases, preimages);
                 return Err(error);
             }
         };
-        let backup_v = match runtime.allocate_device(device, destination.v_bytes) {
-            Ok(buffer) => buffer,
+        let backup_v = match scratch_pool.acquire_device(runtime, device, destination.v_bytes) {
+            Ok(lease) => lease,
             Err(error) => {
                 drop(backup_k);
                 release_byte_transaction_resources(operation_leases, leases, preimages);
@@ -2151,6 +2221,7 @@ fn stage_paged_kv_preimages(
                 destination: destination.clone(),
                 backup_k,
                 backup_v,
+                staged: false,
             });
         let k_submission = {
             let preimages_ref = preimages.as_ref().expect("preimages initialized");
@@ -2163,7 +2234,7 @@ fn stage_paged_kv_preimages(
                 GpuTransferRequest::between(
                     &entry.destination.k_buffer,
                     entry.destination.k_byte_offset,
-                    &entry.backup_k,
+                    entry.backup_k.buffer(),
                     0,
                     entry.destination.k_bytes,
                 ),
@@ -2203,7 +2274,7 @@ fn stage_paged_kv_preimages(
                 GpuTransferRequest::between(
                     &entry.destination.v_buffer,
                     entry.destination.v_byte_offset,
-                    &entry.backup_v,
+                    entry.backup_v.buffer(),
                     0,
                     entry.destination.v_bytes,
                 ),
@@ -2244,6 +2315,13 @@ fn stage_paged_kv_preimages(
             );
             return Err(error);
         }
+        preimages
+            .as_mut()
+            .expect("preimages initialized")
+            .entries
+            .last_mut()
+            .expect("preimage entry was inserted")
+            .staged = true;
     }
     Ok(())
 }
@@ -2258,6 +2336,20 @@ fn restore_paged_kv_preimages(
             "paged KV byte transaction dirty-range count mismatch".to_string(),
         ));
     }
+    if preimages.entries.iter().any(|entry| !entry.staged) {
+        return Err(GpuError::Internal(
+            "paged KV byte transaction pre-image staging was not proven".to_string(),
+        ));
+    }
+    if preimages.entries.iter().any(|entry| {
+        entry.backup_k.capacity_bytes() < entry.destination.k_bytes
+            || entry.backup_v.capacity_bytes() < entry.destination.v_bytes
+    }) {
+        return Err(GpuError::Internal(
+            "paged KV byte transaction scratch capacity is smaller than its destination range"
+                .to_string(),
+        ));
+    }
     for (entry, (restore_k, restore_v)) in preimages.entries.iter().zip(dirty.iter().copied()) {
         if !restore_k && !restore_v {
             continue;
@@ -2266,7 +2358,7 @@ fn restore_paged_kv_preimages(
             let transfer = preimages.runtime.submit_transfer(
                 stream,
                 GpuTransferRequest::between(
-                    &entry.backup_k,
+                    entry.backup_k.buffer(),
                     0,
                     &entry.destination.k_buffer,
                     entry.destination.k_byte_offset,
@@ -2285,7 +2377,7 @@ fn restore_paged_kv_preimages(
             match preimages.runtime.submit_transfer(
                 stream,
                 GpuTransferRequest::between(
-                    &entry.backup_v,
+                    entry.backup_v.buffer(),
                     0,
                     &entry.destination.v_buffer,
                     entry.destination.v_byte_offset,
@@ -2491,6 +2583,7 @@ pub(crate) fn submit_paged_kv_block_copy(
         .push(write_lease);
     let destinations = vec![destination.clone()];
     if let Err(error) = stage_paged_kv_preimages(
+        &store.scratch_pool,
         runtime,
         stream,
         &destinations,
@@ -2573,6 +2666,7 @@ pub(crate) fn prepare_cow_write_transaction<F>(
 where
     F: FnOnce(&[u64], u64, u64) -> Result<(), GpuError>,
 {
+    let scratch_pool = store.scratch_pool.clone();
     let plan = store.plan_cow_write(
         sequence,
         positions,
@@ -2660,6 +2754,7 @@ where
         .map(|(_, destination)| destination.clone())
         .collect();
     if let Err(error) = stage_paged_kv_preimages(
+        &scratch_pool,
         runtime,
         stream,
         &destination_blocks,
@@ -3048,7 +3143,7 @@ impl GpuPagedKv {
             )));
         }
         let procs = resolve_procs_for_mapping(session.mapping())?;
-        let store = PagedKvStore::new(layout)?;
+        let store = PagedKvStore::new(layout, runtime)?;
         Ok(Self {
             session,
             store,
@@ -4102,6 +4197,26 @@ impl GpuPagedKv {
         self.last_metadata_transfer_bytes
     }
 
+    /// Read-only observation of this session's bounded transactional scratch
+    /// pool (D09). Does not submit native work.
+    pub fn scratch_pool_observation(&self) -> GpuPagedKvScratchObservation {
+        self.store.scratch_pool_observation()
+    }
+
+    /// Bound how many idle device-local scratch bytes/buffers this session may
+    /// retain for reuse. Excess cached buffers are released immediately; active
+    /// transactions keep their leases until proven completion or rollback.
+    pub fn set_scratch_cache_limit(
+        &mut self,
+        max_cached_bytes: u64,
+        max_cached_buffers: u32,
+    ) -> Result<(), GpuError> {
+        self.session.ensure_session_open()?;
+        self.store
+            .set_scratch_cache_limit(max_cached_bytes, max_cached_buffers as usize);
+        Ok(())
+    }
+
     /// Bounded safety observation for this paged-KV session.
     pub fn safety_observation(&self) -> GpuStreamingSafetyObservation {
         let mut observation = self.store.registry.safety_observation();
@@ -4401,5 +4516,74 @@ mod tests {
         let _ = op
             .transfer_reports()
             .expect_err("restored failure still reports failure on transfer_reports");
+    }
+
+    #[test]
+    fn preimage_restore_rejects_unstaged_scratch_and_release_recycles_leases() {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let device = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == crate::gpu::GpuBackend::Cpu)
+            .expect("cpu device")
+            .id;
+        let pool = GpuScratchPool::new(&runtime, 1024, 4);
+        let bytes = 16u64;
+        let dest_k = Rc::new(
+            runtime
+                .allocate_host_pageable(device, bytes)
+                .expect("destination K"),
+        );
+        let dest_v = Rc::new(
+            runtime
+                .allocate_host_pageable(device, bytes)
+                .expect("destination V"),
+        );
+        let backup_k = pool
+            .acquire(&runtime, device, GpuMemoryPlacement::HostPageable, bytes)
+            .expect("backup K");
+        let backup_v = pool
+            .acquire(&runtime, device, GpuMemoryPlacement::HostPageable, bytes)
+            .expect("backup V");
+        let destination = PagedKvBlockMeta {
+            block_id: 1,
+            block_generation: 1,
+            resource_id: 1,
+            resource_generation: 1,
+            k_ptr: 0,
+            v_ptr: 0,
+            k_bytes: bytes,
+            v_bytes: bytes,
+            k_byte_offset: 0,
+            v_byte_offset: 0,
+            immutable: false,
+            k_buffer: dest_k,
+            v_buffer: dest_v,
+        };
+        let preimages = PagedKvPreimages {
+            runtime: GpuRuntime::from_inner(runtime.owner_inner()),
+            device,
+            entries: vec![PagedKvPreimage {
+                destination,
+                backup_k,
+                backup_v,
+                staged: false,
+            }],
+        };
+        let stream = runtime.default_stream(device).expect("stream");
+        let error = restore_paged_kv_preimages(&preimages, &stream, &[(true, true)])
+            .expect_err("unstaged scratch must not be restored");
+        assert!(matches!(error, GpuError::Internal(_)), "{error:?}");
+
+        let mut operation_leases = None;
+        let mut leases = None;
+        let mut preimages = Some(preimages);
+        release_byte_transaction_resources(&mut operation_leases, &mut leases, &mut preimages);
+        assert!(preimages.is_none());
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.active_leases, 0);
+        assert_eq!(snapshot.cached_buffers, 2);
+        assert_eq!(snapshot.cached_bytes, 2 * bytes);
     }
 }

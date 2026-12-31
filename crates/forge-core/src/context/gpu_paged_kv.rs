@@ -14,8 +14,8 @@ use crate::gpu::paged_kv::{
     resolve_cuda_paged_kv_procs, submit_paged_kv_block_copy, GpuPagedKvBlockDescriptor,
     GpuPagedKvBlockObservation, GpuPagedKvCopyOperation, GpuPagedKvCowDestination,
     GpuPagedKvCowReport, GpuPagedKvLayout, GpuPagedKvMirrorCoherence,
-    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvSequenceObservation, GpuPagedKvState,
-    PagedKvStore,
+    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvScratchObservation,
+    GpuPagedKvSequenceObservation, GpuPagedKvState, PagedKvStore,
 };
 use crate::gpu::safety::{GpuResourceSafetyObservation, GpuStreamingSafetyObservation};
 use crate::gpu::{GpuBuffer, GpuDeviceId, GpuError, GpuRuntime, GpuStream, RuntimeInner};
@@ -491,7 +491,7 @@ impl ContextGpuPagedKv {
             return Err(GpuError::Shutdown);
         }
         let _ = resolve_cuda_paged_kv_procs(runtime, device)?;
-        let store = PagedKvStore::new(layout)?;
+        let store = PagedKvStore::new(layout, runtime)?;
         let backend_name = format!("CUDA{}", device.index());
         Ok(Self {
             store,
@@ -1279,6 +1279,31 @@ impl Context {
     ) -> Result<GpuPagedKvMirrorIntegrityObservation, GpuError> {
         let state = self.gpu_paged_kv_state_ref()?;
         state.mirror_integrity(self.raw)
+    }
+
+    /// Read-only observation of the active session's bounded transactional
+    /// scratch pool (D09). Does not submit native work.
+    pub fn gpu_paged_kv_scratch_pool_observation(
+        &self,
+    ) -> Result<GpuPagedKvScratchObservation, GpuError> {
+        let state = self.gpu_paged_kv_state_ref()?;
+        Ok(state.store.scratch_pool_observation())
+    }
+
+    /// Bound how many idle device-local scratch bytes/buffers the active
+    /// session may retain for reuse. Excess cached buffers are released
+    /// immediately; active transactions keep their leases until proven
+    /// completion or rollback.
+    pub fn set_gpu_paged_kv_scratch_cache_limit(
+        &mut self,
+        max_cached_bytes: u64,
+        max_cached_buffers: u32,
+    ) -> Result<(), GpuError> {
+        let state = self.gpu_paged_kv_state_mut()?;
+        state
+            .store
+            .set_scratch_cache_limit(max_cached_bytes, max_cached_buffers as usize);
+        Ok(())
     }
 
     /// Synchronize mirror `committed_tokens` from native sequence facts after

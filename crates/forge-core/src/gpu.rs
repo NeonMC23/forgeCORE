@@ -36,6 +36,7 @@ pub mod expert_demand;
 pub mod expert_transfer;
 pub mod paged_kv;
 pub mod safety;
+pub(crate) mod scratch;
 pub mod streaming;
 
 /// Version of the provider-neutral GPU runtime contract.
@@ -288,6 +289,14 @@ impl RuntimeInner {
 
     fn ensure_open(&self) -> Result<(), GpuError> {
         self.with_handle(|_| (raw::FGPU_OK, ()))
+    }
+
+    pub(crate) fn is_shutdown(&self) -> bool {
+        let guard = self
+            .alive
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !*guard
     }
 
     fn native_quarantine_snapshot(&self) -> Option<(u64, safety::GpuFailure, u64, u64)> {
@@ -1457,12 +1466,7 @@ impl GpuRuntime {
 
     /// Whether this runtime has been shut down.
     pub fn is_shutdown(&self) -> bool {
-        let guard = self
-            .inner
-            .alive
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        !*guard
+        self.inner.is_shutdown()
     }
 
     /// Driver availability and version reported by the runtime.
