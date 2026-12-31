@@ -125,7 +125,8 @@ pub use gpu::paged_kv::{
 };
 pub use gpu::retirement::{
     GpuOwnerRetirementObservation, GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue,
-    GPU_OWNER_RETIREMENT_CONTRACT_VERSION,
+    GpuSessionRetirementObservation, GPU_OWNER_RETIREMENT_CONTRACT_VERSION,
+    GPU_SESSION_RETIREMENT_CONTRACT_VERSION,
 };
 pub use gpu::safety::{
     process_safety_observation, GpuContextSafetyObservation, GpuDeviceSafetyObservation,

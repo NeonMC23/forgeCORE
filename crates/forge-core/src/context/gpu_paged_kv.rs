@@ -748,7 +748,7 @@ impl ContextGpuPagedKv {
             destination_resource_generation,
         )?;
         let runtime = self.runtime_handle()?;
-        submit_paged_kv_block_copy(&self.store, &runtime, &source, &destination, stream)
+        submit_paged_kv_block_copy(&self.store, &runtime, &source, &destination, stream, None)
     }
 
     fn fork_sequence(

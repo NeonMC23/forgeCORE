@@ -14,6 +14,7 @@ use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuA
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
 };
+use crate::gpu::retirement::{GpuSessionRetirement, GpuSessionRetirementObservation};
 use crate::gpu::safety::{
     self, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
     GpuStreamingSafetyObservation,
@@ -1108,6 +1109,8 @@ pub struct GpuExpertStreaming {
     store: ExpertStore,
     procs: CudaExpertProcs,
     cached_tensors: ManuallyDrop<BTreeMap<String, CachedExpertTensor>>,
+    retirement: GpuSessionRetirement,
+    shutdown_complete: bool,
 }
 
 impl std::fmt::Debug for GpuExpertStreaming {
@@ -1153,6 +1156,8 @@ impl GpuExpertStreaming {
             store: ExpertStore::new(),
             procs,
             cached_tensors: ManuallyDrop::new(BTreeMap::new()),
+            retirement: GpuSessionRetirement::new(),
+            shutdown_complete: false,
         })
     }
 
@@ -1655,7 +1660,8 @@ impl GpuExpertStreaming {
         // completion fence proves the kernel finished; there is no fallible
         // accounting step after the fence is established.
         let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained)
-            .with_completion_consumption();
+            .with_completion_consumption()
+            .with_retirement_association(Some(self.retirement.association()));
         Ok(GpuAsyncTensor::new(output, operation))
     }
 
@@ -1746,6 +1752,8 @@ impl GpuExpertStreaming {
                 .retained_operations
                 .saturating_add(session.quarantined_operations);
         }
+        observation.can_shutdown =
+            observation.can_shutdown && self.retirement.observation_unchecked().is_clear();
         observation
     }
 
@@ -1761,7 +1769,27 @@ impl GpuExpertStreaming {
             .map_err(map_streaming_error)
     }
 
-    pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+    /// Retirement state of handles created by this session and retired
+    /// through any owner-thread retirement queue. Fails on a foreign thread.
+    pub fn retirement_observation(&self) -> Result<GpuSessionRetirementObservation, GpuError> {
+        self.retirement.observation()
+    }
+
+    /// Try to shut down the expert session in place without consuming it.
+    ///
+    /// Returns `Busy` while associated handles remain pending retirement in an
+    /// owner-thread queue, and `DeviceUnavailable` after associated retired
+    /// work was retained fail-closed. On those errors the session is left
+    /// intact so the owner can drain and retry. On success the session enters
+    /// its shut-down state and the final registry observation is returned.
+    pub fn try_shutdown(&mut self) -> Result<NativeStreamingState, GpuError> {
+        self.retirement.ensure_owner_thread()?;
+        if self.shutdown_complete {
+            return Err(GpuError::InvalidState(
+                "expert streaming session is already shut down".to_string(),
+            ));
+        }
+        self.retirement.check_shutdown_gate()?;
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             return Err(GpuError::Busy(
                 "expert streaming session is quarantined; process restart required".to_string(),
@@ -1771,12 +1799,20 @@ impl GpuExpertStreaming {
         self.session.synchronize()?;
         let _ = self.store.request_shutdown();
         self.cached_tensors.clear();
+        self.shutdown_complete = true;
         Ok(self.store.state())
+    }
+
+    pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+        self.try_shutdown()
     }
 }
 
 impl Drop for GpuExpertStreaming {
     fn drop(&mut self) {
+        if self.shutdown_complete {
+            return;
+        }
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             return;
         }

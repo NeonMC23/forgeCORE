@@ -29,6 +29,9 @@ use crate::gpu::backend::{
     GpuGgmlSynchronization,
 };
 use crate::gpu::cancellation::GpuCancellationOutcome;
+use crate::gpu::retirement::{
+    GpuRetirementAssociation, GpuSessionRetirement, GpuSessionRetirementObservation,
+};
 use crate::gpu::safety::{
     self, GpuFailure, GpuFailureCause, GpuFailureSource, GpuOperationObservation,
     GpuOperationSafetyState, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
@@ -372,6 +375,7 @@ pub struct GpuPagedKvCopyOperation {
     state: Cell<GpuPagedKvCopyState>,
     failure: RefCell<Option<GpuFailure>>,
     byte_restored: Cell<bool>,
+    retirement: Option<GpuRetirementAssociation>,
 }
 
 impl std::fmt::Debug for GpuPagedKvCopyOperation {
@@ -401,6 +405,10 @@ impl GpuPagedKvCopyOperation {
 
     pub fn state(&self) -> GpuPagedKvCopyState {
         self.state.get()
+    }
+
+    pub(crate) fn retirement_association(&self) -> Option<&GpuRetirementAssociation> {
+        self.retirement.as_ref()
     }
 
     fn release_retentions(&self) {
@@ -2648,6 +2656,7 @@ pub(crate) fn submit_paged_kv_block_copy(
     source: &PagedKvBlockMeta,
     destination: &PagedKvBlockMeta,
     stream: &GpuStream,
+    retirement: Option<GpuRetirementAssociation>,
 ) -> Result<GpuPagedKvCopyOperation, GpuError> {
     let source_ref =
         NativeStreamingResourceRef::new(source.resource_id, source.resource_generation);
@@ -2760,6 +2769,7 @@ pub(crate) fn submit_paged_kv_block_copy(
         state: Cell::new(GpuPagedKvCopyState::Pending),
         failure: RefCell::new(None),
         byte_restored: Cell::new(false),
+        retirement,
     })
 }
 
@@ -3209,6 +3219,8 @@ pub struct GpuPagedKv {
     pending_tensors: ManuallyDrop<Vec<Tensor>>,
     pending_operations: ManuallyDrop<Vec<NativeStreamingOperationLease>>,
     last_metadata_transfer_bytes: u64,
+    retirement: GpuSessionRetirement,
+    shutdown_complete: bool,
 }
 
 impl std::fmt::Debug for GpuPagedKv {
@@ -3262,6 +3274,8 @@ impl GpuPagedKv {
             pending_tensors: ManuallyDrop::new(Vec::new()),
             pending_operations: ManuallyDrop::new(Vec::new()),
             last_metadata_transfer_bytes: 0,
+            retirement: GpuSessionRetirement::new(),
+            shutdown_complete: false,
         })
     }
 
@@ -3440,7 +3454,14 @@ impl GpuPagedKv {
             destination_resource_generation,
         )?;
         let runtime = self.session.runtime();
-        submit_paged_kv_block_copy(&self.store, &runtime, &source, &destination, stream)
+        submit_paged_kv_block_copy(
+            &self.store,
+            &runtime,
+            &source,
+            &destination,
+            stream,
+            Some(self.retirement.association()),
+        )
     }
 
     /// Transactional COW-aware write preparation for `positions`: every
@@ -4078,7 +4099,8 @@ impl GpuPagedKv {
         ];
         Ok(
             GpuAsyncOperation::new(fence, vec![operation_lease], write_leases, retained)
-                .with_completion_consumption(),
+                .with_completion_consumption()
+                .with_retirement_association(Some(self.retirement.association())),
         )
     }
 
@@ -4265,7 +4287,8 @@ impl GpuPagedKv {
             out.clone_handle(),
         ];
         let operation = GpuAsyncOperation::new(fence, vec![operation_lease], read_leases, retained)
-            .with_completion_consumption();
+            .with_completion_consumption()
+            .with_retirement_association(Some(self.retirement.association()));
         Ok(GpuAsyncTensor::new(out, operation))
     }
 
@@ -4345,6 +4368,8 @@ impl GpuPagedKv {
                 .retained_operations
                 .saturating_add(session.quarantined_operations);
         }
+        observation.can_shutdown =
+            observation.can_shutdown && self.retirement.observation_unchecked().is_clear();
         observation
     }
 
@@ -4360,7 +4385,27 @@ impl GpuPagedKv {
             .map_err(map_streaming_error)
     }
 
-    pub fn shutdown(mut self) -> Result<GpuPagedKvState, GpuError> {
+    /// Retirement state of handles created by this session and retired
+    /// through any owner-thread retirement queue. Fails on a foreign thread.
+    pub fn retirement_observation(&self) -> Result<GpuSessionRetirementObservation, GpuError> {
+        self.retirement.observation()
+    }
+
+    /// Try to shut down the paged-KV session in place without consuming it.
+    ///
+    /// Returns `Busy` while associated handles remain pending retirement in an
+    /// owner-thread queue, and `DeviceUnavailable` after associated retired
+    /// work was retained fail-closed. On those errors the session is left
+    /// intact so the owner can drain and retry. On success the session enters
+    /// its shut-down state and the final observation is returned.
+    pub fn try_shutdown(&mut self) -> Result<GpuPagedKvState, GpuError> {
+        self.retirement.ensure_owner_thread()?;
+        if self.shutdown_complete {
+            return Err(GpuError::InvalidState(
+                "paged KV session is already shut down".to_string(),
+            ));
+        }
+        self.retirement.check_shutdown_gate()?;
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             return Err(GpuError::Busy(
                 "paged KV session is quarantined; process restart required".to_string(),
@@ -4378,6 +4423,7 @@ impl GpuPagedKv {
         }
         let _ = self.store.registry.request_shutdown();
         let registry = self.store.state();
+        self.shutdown_complete = true;
         Ok(GpuPagedKvState {
             contract_version: CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
             layout: self.store.layout,
@@ -4392,10 +4438,17 @@ impl GpuPagedKv {
             registry,
         })
     }
+
+    pub fn shutdown(mut self) -> Result<GpuPagedKvState, GpuError> {
+        self.try_shutdown()
+    }
 }
 
 impl Drop for GpuPagedKv {
     fn drop(&mut self) {
+        if self.shutdown_complete {
+            return;
+        }
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             return;
         }
@@ -4534,6 +4587,7 @@ mod tests {
             state: Cell::new(GpuPagedKvCopyState::Pending),
             failure: RefCell::new(None),
             byte_restored: Cell::new(false),
+            retirement: None,
         }
     }
 

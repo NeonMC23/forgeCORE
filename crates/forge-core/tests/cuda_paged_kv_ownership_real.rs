@@ -10,11 +10,12 @@ use forge_core::{
     GpuDeviceId, GpuError, GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess,
     GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue, GpuPagedKv, GpuPagedKvBlockDescriptor,
     GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout, GpuRuntime, GpuScopeHealth,
-    GpuStream, GpuStreamKind, GpuTransferDirection, GpuTransferRequest, MemoryMutationPolicy,
-    Model, ModelLoadMode, ModelOptions, NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat,
-    PagedKvLayout, SeqState, SplitMode, State, Tensor,
-    CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
-    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION,
+    GpuSessionRetirementObservation, GpuStream, GpuStreamKind, GpuTransferDirection,
+    GpuTransferRequest, MemoryMutationPolicy, Model, ModelLoadMode, ModelOptions,
+    NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat, PagedKvLayout, SeqState, SplitMode,
+    State, Tensor, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
+    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
+    CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, GPU_SESSION_RETIREMENT_CONTRACT_VERSION,
     PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
@@ -1603,6 +1604,16 @@ fn native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases() {
         GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
     );
     assert_eq!(retirement.observation().unwrap().pending, 1);
+    let session_retirement: GpuSessionRetirementObservation = gpu
+        .retirement_observation()
+        .expect("paged session retirement observation");
+    assert_eq!(
+        session_retirement.contract_version,
+        GPU_SESSION_RETIREMENT_CONTRACT_VERSION
+    );
+    assert_eq!(session_retirement.pending, 1);
+    assert!(!session_retirement.is_clear());
+    assert!(!gpu.safety_observation().can_shutdown);
 
     // Release both endpoint resources while the retired copy is pending. The
     // operation/read/write leases must defer destruction and keep pre-images.
@@ -1619,9 +1630,13 @@ fn native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases() {
     assert_eq!(gpu.scratch_pool_observation().active_leases, 2);
     assert_eq!(gpu.scratch_pool_observation().cached_buffers, 0);
     assert_eq!(retirement.drain().unwrap().pending, 1);
+    for _ in 0..3 {
+        assert!(matches!(gpu.try_shutdown(), Err(GpuError::Busy(_))));
+        assert_eq!(gpu.retirement_observation().unwrap().pending, 1);
+        assert!(!src_completion.is_destroyed());
+        assert!(!dst_completion.is_destroyed());
+    }
     assert!(matches!(retirement.try_shutdown(), Err(GpuError::Busy(_))));
-    assert!(!src_completion.is_destroyed());
-    assert!(!dst_completion.is_destroyed());
 
     // Completing the stream does not itself retire the handle: the queue still
     // owns the operation, leases, fence and pre-image scratch until drained.
@@ -1630,17 +1645,10 @@ fn native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases() {
     assert!(!dst_completion.is_destroyed());
     assert_eq!(gpu.scratch_pool_observation().active_leases, 2);
     assert_eq!(gpu.scratch_pool_observation().cached_buffers, 0);
+    assert!(matches!(gpu.try_shutdown(), Err(GpuError::Busy(_))));
 
-    // Session shutdown observes the retired handle's retained resources and
-    // does not release pre-images/leases while the queue owns the handle.
-    let shutdown_state = gpu.shutdown().expect("shutdown paged session");
-    assert_eq!(shutdown_state.registry.live_resources, 2);
-    assert_eq!(shutdown_state.registry.destroyed_resources, 0);
-    assert_eq!(shutdown_state.registry.inflight_operations, 1);
-    assert!(shutdown_state.registry.shutdown);
-    assert!(!src_completion.is_destroyed());
-    assert!(!dst_completion.is_destroyed());
-
+    // Owner-thread drain releases pre-images/leases and clears the session
+    // retirement gate; only then may paged session shutdown succeed.
     let drained = retirement.drain().expect("drain completed retired copy");
     assert_eq!(drained.pending, 0);
     assert_eq!(drained.completed_and_released, 1);
@@ -1648,6 +1656,15 @@ fn native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases() {
     assert_eq!(drained.failed_retained, 0);
     assert!(src_completion.is_destroyed());
     assert!(dst_completion.is_destroyed());
+    let session_retirement = gpu.retirement_observation().unwrap();
+    assert_eq!(session_retirement.pending, 0);
+    assert_eq!(session_retirement.completed_and_released, 1);
+    assert!(session_retirement.is_clear());
+    let shutdown_state = gpu.try_shutdown().expect("shutdown paged session");
+    assert_eq!(shutdown_state.registry.live_resources, 0);
+    assert_eq!(shutdown_state.registry.destroyed_resources, 2);
+    assert_eq!(shutdown_state.registry.inflight_operations, 0);
+    assert!(shutdown_state.registry.shutdown);
     assert_eq!(
         retirement
             .try_shutdown()

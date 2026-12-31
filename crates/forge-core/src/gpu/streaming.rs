@@ -21,6 +21,7 @@ use crate::gpu::async_exec::{record_completion_or_drain, GpuAsyncOperation, GpuA
 use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlResourceContract, GpuGgmlSession, GpuGgmlSynchronization,
 };
+use crate::gpu::retirement::{GpuSessionRetirement, GpuSessionRetirementObservation};
 use crate::gpu::safety::{
     self, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
     GpuStreamingSafetyObservation,
@@ -191,6 +192,8 @@ pub struct GpuDenseStreaming {
     tensors: ManuallyDrop<BTreeMap<(u64, u64), Tensor>>,
     create_external_buffer: CreateExternalBufferFn,
     cuda_ordinal: c_int,
+    retirement: GpuSessionRetirement,
+    shutdown_complete: bool,
 }
 
 impl std::fmt::Debug for GpuDenseStreaming {
@@ -273,6 +276,8 @@ impl GpuDenseStreaming {
             tensors: ManuallyDrop::new(BTreeMap::new()),
             create_external_buffer,
             cuda_ordinal,
+            retirement: GpuSessionRetirement::new(),
+            shutdown_complete: false,
         })
     }
 
@@ -646,7 +651,8 @@ impl GpuDenseStreaming {
         // kernel finished; failed/timeout operations never increment counters.
         let operation =
             GpuAsyncOperation::new(fence, vec![operation_lease], vec![read_lease], retained)
-                .with_completion_consumption();
+                .with_completion_consumption()
+                .with_retirement_association(Some(self.retirement.association()));
         Ok(GpuAsyncTensor::new(output, operation))
     }
 
@@ -760,6 +766,8 @@ impl GpuDenseStreaming {
                 .retained_operations
                 .saturating_add(session.quarantined_operations);
         }
+        observation.can_shutdown =
+            observation.can_shutdown && self.retirement.observation_unchecked().is_clear();
         observation
     }
 
@@ -774,11 +782,27 @@ impl GpuDenseStreaming {
             .map_err(map_streaming_error)
     }
 
-    /// Synchronize the backend, request release of every live resource, clear
-    /// session tensor references and return the final registry state. External
-    /// leases/tensor histories can still defer destruction; their count is
-    /// visible in the returned state's `deferred_releases` / `live_resources`.
-    pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+    /// Retirement state of handles created by this session and retired
+    /// through any owner-thread retirement queue. Fails on a foreign thread.
+    pub fn retirement_observation(&self) -> Result<GpuSessionRetirementObservation, GpuError> {
+        self.retirement.observation()
+    }
+
+    /// Try to shut down the dense session in place without consuming it.
+    ///
+    /// Returns `Busy` while associated handles remain pending retirement in an
+    /// owner-thread queue, and `DeviceUnavailable` after associated retired
+    /// work was retained fail-closed. On those errors the session is left
+    /// intact so the owner can drain and retry. On success the session enters
+    /// its shut-down state and the final registry observation is returned.
+    pub fn try_shutdown(&mut self) -> Result<NativeStreamingState, GpuError> {
+        self.retirement.ensure_owner_thread()?;
+        if self.shutdown_complete {
+            return Err(GpuError::InvalidState(
+                "dense streaming session is already shut down".to_string(),
+            ));
+        }
+        self.retirement.check_shutdown_gate()?;
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             return Err(GpuError::Busy(
                 "dense streaming session is quarantined; process restart required".to_string(),
@@ -788,12 +812,27 @@ impl GpuDenseStreaming {
         self.session.synchronize()?;
         let _ = self.registry.request_shutdown();
         self.tensors.clear();
+        self.shutdown_complete = true;
         Ok(self.registry.state())
+    }
+
+    /// Synchronize the backend, request release of every live resource, clear
+    /// session tensor references and return the final registry state. External
+    /// leases/tensor histories can still defer destruction; their count is
+    /// visible in the returned state's `deferred_releases` / `live_resources`.
+    /// Fails with `Busy` while associated retired handles remain pending
+    /// owner-thread draining; use [`Self::try_shutdown`] for a retryable
+    /// in-place attempt.
+    pub fn shutdown(mut self) -> Result<NativeStreamingState, GpuError> {
+        self.try_shutdown()
     }
 }
 
 impl Drop for GpuDenseStreaming {
     fn drop(&mut self) {
+        if self.shutdown_complete {
+            return;
+        }
         if self.safety_observation().health != GpuScopeHealth::Healthy {
             // Leave tensors and session/registry ownership allocated until
             // process exit. Field destructors are guarded: session/registry

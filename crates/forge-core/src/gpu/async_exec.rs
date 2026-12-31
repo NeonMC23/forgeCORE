@@ -27,6 +27,7 @@ use forge_staging::gpu_driver as raw;
 
 use crate::gpu::backend::GpuGgmlSession;
 use crate::gpu::cancellation::GpuCancellationOutcome;
+use crate::gpu::retirement::GpuRetirementAssociation;
 use crate::gpu::safety::{
     self, GpuFailure, GpuFailureCause, GpuFailureSource, GpuOperationObservation,
     GpuOperationSafetyState, GpuRecoveryRequirement,
@@ -76,6 +77,7 @@ pub struct GpuAsyncOperation {
     failure: Option<GpuFailure>,
     submitted_ns: u64,
     completion_consumption: bool,
+    retirement: Option<GpuRetirementAssociation>,
 }
 
 impl fmt::Debug for GpuAsyncOperation {
@@ -119,7 +121,22 @@ impl GpuAsyncOperation {
             failure: None,
             submitted_ns: now_unix_ns(),
             completion_consumption: false,
+            retirement: None,
         }
+    }
+
+    /// Attach the owning GPU session's retirement association so retirement
+    /// queues can update that session's shutdown gate.
+    pub(crate) fn with_retirement_association(
+        mut self,
+        association: Option<GpuRetirementAssociation>,
+    ) -> Self {
+        self.retirement = association;
+        self
+    }
+
+    pub(crate) fn retirement_association(&self) -> Option<&GpuRetirementAssociation> {
+        self.retirement.as_ref()
     }
 
     /// Defer consumption accounting for the operation's resource leases until
