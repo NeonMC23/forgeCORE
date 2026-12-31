@@ -134,11 +134,11 @@ pub(crate) struct SyntheticRetirable {
 }
 
 enum RetirableWork {
-    AsyncOperation(GpuAsyncOperation),
-    AsyncTensor(GpuAsyncTensor),
-    PagedKvCopy(GpuPagedKvCopyOperation),
+    AsyncOperation(Box<GpuAsyncOperation>),
+    AsyncTensor(Box<GpuAsyncTensor>),
+    PagedKvCopy(Box<GpuPagedKvCopyOperation>),
     #[cfg(test)]
-    Synthetic(SyntheticRetirable),
+    Synthetic(Box<SyntheticRetirable>),
 }
 
 impl RetirableWork {
@@ -327,7 +327,7 @@ impl GpuOwnerRetirementQueue {
         &mut self,
         operation: GpuAsyncOperation,
     ) -> Result<GpuOwnerRetirementOutcome, GpuError> {
-        self.retire_work(RetirableWork::AsyncOperation(operation))
+        self.retire_work(RetirableWork::AsyncOperation(Box::new(operation)))
     }
 
     /// Retire an asynchronous operation paired with its output tensor.
@@ -339,7 +339,7 @@ impl GpuOwnerRetirementQueue {
         &mut self,
         tensor: GpuAsyncTensor,
     ) -> Result<GpuOwnerRetirementOutcome, GpuError> {
-        self.retire_work(RetirableWork::AsyncTensor(tensor))
+        self.retire_work(RetirableWork::AsyncTensor(Box::new(tensor)))
     }
 
     /// Retire a transactional paged-KV D2D copy operation.
@@ -351,7 +351,7 @@ impl GpuOwnerRetirementQueue {
         &mut self,
         operation: GpuPagedKvCopyOperation,
     ) -> Result<GpuOwnerRetirementOutcome, GpuError> {
-        self.retire_work(RetirableWork::PagedKvCopy(operation))
+        self.retire_work(RetirableWork::PagedKvCopy(Box::new(operation)))
     }
 
     fn observation_unchecked(&self) -> GpuOwnerRetirementObservation {
@@ -430,7 +430,7 @@ impl GpuOwnerRetirementQueue {
         &mut self,
         synthetic: SyntheticRetirable,
     ) -> Result<GpuOwnerRetirementOutcome, GpuError> {
-        self.retire_work(RetirableWork::Synthetic(synthetic))
+        self.retire_work(RetirableWork::Synthetic(Box::new(synthetic)))
     }
 }
 
