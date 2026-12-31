@@ -1138,7 +1138,7 @@ impl GpuRuntime {
             destination_offset,
             byte_length,
         };
-        let transfer = match self.submit_transfer(
+        let transfer = match self.submit_transfer_reserved(
             &stream,
             GpuTransferRequest::between(
                 &source_retained,
@@ -1480,6 +1480,104 @@ mod tests {
         drop(retained);
         let released_info = source.info().expect("released info");
         assert!(released_info.release_eligible);
+    }
+
+    #[test]
+    fn job_reservation_is_exclusive_and_blocks_mutation_binding_leases_and_generic_transfer() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 256);
+        let mut destination = cpu_pageable(&runtime, cpu, 256);
+        source.write_host(0, &[0x5au8; 256]).expect("seed source");
+        destination
+            .write_host(0, &[0u8; 256])
+            .expect("seed destination");
+
+        let retained_source = source.retain_for_job().expect("reserve source");
+        let retained_destination = destination.retain_for_job().expect("reserve destination");
+
+        // Reservation is exclusive and atomically rejects a second owner even
+        // before any native transfer operation is submitted.
+        assert!(matches!(source.retain_for_job(), Err(GpuError::Busy(_))));
+        assert!(matches!(
+            destination.retain_for_job(),
+            Err(GpuError::Busy(_))
+        ));
+        assert!(!source.info().unwrap().release_eligible);
+        assert!(!destination.info().unwrap().release_eligible);
+
+        // Host mutation, explicit leases, binding/publication and strict
+        // release all refuse a job-reserved endpoint.
+        assert!(matches!(
+            source.write_host(0, &[0xa5u8; 16]),
+            Err(GpuError::Busy(_))
+        ));
+        assert!(matches!(
+            source.read_host(0, &mut [0u8; 16]),
+            Err(GpuError::Busy(_))
+        ));
+        assert!(matches!(source.lease_read(), Err(GpuError::Busy(_))));
+        assert!(matches!(source.lease_write(), Err(GpuError::Busy(_))));
+        assert!(matches!(
+            runtime
+                .bind_streaming_resource(&source, crate::streaming::StreamingResourceKind::Expert),
+            Err(GpuError::Busy(_))
+        ));
+        assert!(matches!(
+            runtime.bind_streaming_resource(
+                &destination,
+                crate::streaming::StreamingResourceKind::Expert
+            ),
+            Err(GpuError::Busy(_))
+        ));
+        assert!(matches!(source.release(), Err(GpuError::Busy(_))));
+        assert!(matches!(destination.release(), Err(GpuError::Busy(_))));
+
+        let mut stream = runtime
+            .create_stream(cpu, crate::gpu::GpuStreamKind::Transfer)
+            .expect("CPU stream");
+        let request = || crate::gpu::GpuTransferRequest::between(&source, 0, &destination, 0, 128);
+        assert!(matches!(
+            runtime.submit_transfer(&stream, request()),
+            Err(GpuError::Busy(_))
+        ));
+
+        // Releasing only the source reservation keeps the destination
+        // reserved and leaves generic submission refused.
+        drop(retained_source);
+        assert!(source.info().unwrap().release_eligible);
+        assert!(!destination.info().unwrap().release_eligible);
+        assert!(matches!(
+            runtime.submit_transfer(&stream, request()),
+            Err(GpuError::Busy(_))
+        ));
+
+        // With both reservations released, ordinary H2H transfer and host
+        // mutation work again.
+        drop(retained_destination);
+        assert!(destination.info().unwrap().release_eligible);
+        let transfer = runtime
+            .submit_transfer(&stream, request())
+            .expect("generic transfer after reservation release");
+        assert!(transfer.wait().expect("transfer wait").completed);
+        drop(transfer);
+        source
+            .write_host(0, &[0x11u8; 16])
+            .expect("post-release write");
+        let transfer = runtime
+            .submit_transfer(&stream, request())
+            .expect("second generic transfer after reservation release");
+        assert!(transfer.wait().expect("transfer wait").completed);
+        drop(transfer);
+        let mut readback = [0u8; 16];
+        destination
+            .read_host(0, &mut readback)
+            .expect("post-release read");
+        assert_eq!(readback, [0x11u8; 16]);
+
+        stream.release().expect("release stream");
+        source.release().expect("release source");
+        destination.release().expect("release destination");
+        runtime.shutdown().expect("shutdown");
     }
 
     #[test]

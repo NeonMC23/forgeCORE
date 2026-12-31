@@ -1972,6 +1972,26 @@ impl GpuRuntime {
         stream: &GpuStream,
         request: GpuTransferRequest<'_>,
     ) -> Result<GpuTransfer, GpuError> {
+        self.submit_transfer_inner(stream, request, false)
+    }
+
+    /// Submit the transfer belonging to an exclusively retained expert-transfer
+    /// job. This crate-private path is the only one allowed to use endpoints
+    /// reserved by a pending job.
+    pub(crate) fn submit_transfer_reserved(
+        &self,
+        stream: &GpuStream,
+        request: GpuTransferRequest<'_>,
+    ) -> Result<GpuTransfer, GpuError> {
+        self.submit_transfer_inner(stream, request, true)
+    }
+
+    fn submit_transfer_inner(
+        &self,
+        stream: &GpuStream,
+        request: GpuTransferRequest<'_>,
+        reserved_endpoints: bool,
+    ) -> Result<GpuTransfer, GpuError> {
         if !Arc::ptr_eq(&self.inner, &stream.inner) {
             return Err(GpuError::InvalidArgument(
                 "stream belongs to a different GPU runtime".to_string(),
@@ -2002,14 +2022,19 @@ impl GpuRuntime {
             ));
         }
         let previous_epoch = self.inner.native_quarantine_epoch();
+        let submit = if reserved_endpoints {
+            raw::fgpu_transfer_submit_reserved
+        } else {
+            raw::fgpu_transfer_submit
+        };
         let result = self.inner.with_handle(|handle| {
             let mut operation_id = 0u64;
             let mut completed = 0u32;
             let mut report = raw::FgpuTransferReport::default();
             // SAFETY: all output pointers are valid; native validates ranges,
-            // placements, access modes and stream ordering.
+            // placements, access modes, endpoint reservation and stream ordering.
             let code = unsafe {
-                raw::fgpu_transfer_submit(
+                submit(
                     handle,
                     source.id,
                     source.generation,
@@ -2175,6 +2200,7 @@ pub struct GpuBuffer {
     generation: u64,
     device: GpuDeviceId,
     active: bool,
+    retained_for_job: bool,
 }
 
 impl fmt::Debug for GpuBuffer {
@@ -2197,6 +2223,7 @@ impl GpuBuffer {
             generation,
             device,
             active: true,
+            retained_for_job: false,
         }
     }
 
@@ -2236,12 +2263,31 @@ impl GpuBuffer {
             let code = unsafe { raw::fgpu_buffer_retain(handle, self.id, self.generation) };
             (code, ())
         })?;
-        Ok(Self::new(
+        let mut retained = Self::new(
             Arc::clone(&self.inner),
             self.id,
             self.generation,
             self.device,
-        ))
+        );
+        retained.retained_for_job = true;
+        Ok(retained)
+    }
+
+    fn native_deferred_release(&self) -> Result<(), GpuError> {
+        let retained = self.retained_for_job;
+        self.inner.with_handle(|handle| {
+            // SAFETY: deferred release never frees memory with live users;
+            // job-retained handles clear the exclusive reservation atomically
+            // with their handle reference.
+            let code = unsafe {
+                if retained {
+                    raw::fgpu_buffer_release_retained(handle, self.id, self.generation)
+                } else {
+                    raw::fgpu_buffer_drop(handle, self.id, self.generation)
+                }
+            };
+            (code, ())
+        })
     }
 
     /// Runtime bookkeeping snapshot for this buffer.
@@ -2548,11 +2594,7 @@ impl GpuBuffer {
         if !self.active {
             return Ok(());
         }
-        let result = self.inner.with_handle(|handle| {
-            // SAFETY: handles and generation are checked natively.
-            let code = unsafe { raw::fgpu_buffer_drop(handle, self.id, self.generation) };
-            (code, ())
-        });
+        let result = self.native_deferred_release();
         self.active = false;
         result
     }
@@ -2562,11 +2604,7 @@ impl Drop for GpuBuffer {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
-            let _ = self.inner.with_handle(|handle| {
-                // SAFETY: deferred release never frees memory with live users.
-                let code = unsafe { raw::fgpu_buffer_drop(handle, self.id, self.generation) };
-                (code, ())
-            });
+            let _ = self.native_deferred_release();
         }
     }
 }

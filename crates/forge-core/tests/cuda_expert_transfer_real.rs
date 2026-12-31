@@ -7,6 +7,7 @@
 //!   cargo test -p forge-core --test cuda_expert_transfer_real --locked -- \
 //!     --ignored --nocapture --test-threads=1
 
+use std::sync::Barrier;
 use std::time::Duration;
 
 use forge_core::{
@@ -636,4 +637,108 @@ fn expert_transfer_multiple_jobs_retain_distinct_resources_and_complete() {
     runtime
         .shutdown()
         .expect("shutdown after both jobs complete");
+}
+
+#[test]
+#[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+fn expert_transfer_endpoint_reservations_are_exclusive_across_threads_and_generic_ops() {
+    let (runtime, device) = mapped_cuda();
+    let bytes = 64 * 1024usize;
+    let data = pattern(bytes, 97);
+    let source = runtime
+        .allocate_host_pinned(device, bytes as u64)
+        .expect("pinned source");
+    let destination_a = runtime
+        .allocate_device(device, bytes as u64)
+        .expect("device destination a");
+    let destination_b = runtime
+        .allocate_device(device, bytes as u64)
+        .expect("device destination b");
+    source.write_host(0, &data).expect("write source");
+    let mut generic_stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("generic stream");
+
+    // A pending job's exclusive endpoint reservation blocks ordinary generic
+    // transfers, explicit leases and binding/publication on both endpoints.
+    let mut job = runtime
+        .submit_expert_transfer(&source, 0, &destination_a, 0, bytes as u64)
+        .expect("reserved expert transfer job");
+    assert!(matches!(
+        runtime.submit_transfer(
+            &generic_stream,
+            GpuTransferRequest::between(&source, 0, &destination_b, 0, bytes as u64)
+        ),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(
+        runtime.bind_streaming_resource(&source, forge_core::StreamingResourceKind::Expert),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(source.lease_read(), Err(GpuError::Busy(_))));
+    assert!(matches!(destination_a.lease_read(), Err(GpuError::Busy(_))));
+    assert_eq!(
+        job.wait_timeout(Duration::from_secs(10))
+            .expect("reserved job completion"),
+        GpuExpertTransferState::Completed
+    );
+    drop(job);
+
+    // The same generic transfer is accepted once completion released the job
+    // reservations.
+    let transfer = runtime
+        .submit_transfer(
+            &generic_stream,
+            GpuTransferRequest::between(&source, 0, &destination_b, 0, bytes as u64),
+        )
+        .expect("generic transfer after job completion");
+    assert!(transfer.wait().expect("generic transfer wait").completed);
+    drop(transfer);
+
+    // Two threads racing to submit jobs that share a source reserve it
+    // atomically: one wins and the other is rejected Busy while the winner
+    // still holds its job pending at the second barrier.
+    let start = Barrier::new(2);
+    let attempted = Barrier::new(2);
+    let (first, second) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| {
+            start.wait();
+            let result =
+                runtime.submit_expert_transfer(&source, 0, &destination_a, 0, bytes as u64);
+            attempted.wait();
+            result.and_then(|mut job| job.wait_timeout(Duration::from_secs(10)))
+        });
+        let two = scope.spawn(|| {
+            start.wait();
+            let result =
+                runtime.submit_expert_transfer(&source, 0, &destination_b, 0, bytes as u64);
+            attempted.wait();
+            result.and_then(|mut job| job.wait_timeout(Duration::from_secs(10)))
+        });
+        (
+            one.join().expect("first submission thread"),
+            two.join().expect("second submission thread"),
+        )
+    });
+    let completed = [&first, &second]
+        .iter()
+        .filter(|result| matches!(result, Ok(GpuExpertTransferState::Completed)))
+        .count();
+    let busy = [&first, &second]
+        .iter()
+        .filter(|result| matches!(result, Err(GpuError::Busy(_))))
+        .count();
+    assert_eq!(completed, 1, "first={first:?}, second={second:?}");
+    assert_eq!(busy, 1, "first={first:?}, second={second:?}");
+
+    generic_stream.release().expect("release generic stream");
+    let mut source = source;
+    let mut destination_a = destination_a;
+    let mut destination_b = destination_b;
+    source.release().expect("release source");
+    destination_a.release().expect("release destination a");
+    destination_b.release().expect("release destination b");
+    runtime
+        .shutdown()
+        .expect("shutdown after reservations drain");
 }

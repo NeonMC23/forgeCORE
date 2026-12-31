@@ -519,6 +519,7 @@ extern "C" {
     pub fn fgpu_buffer_release(runtime: u64, id: u64, generation: u64) -> c_int;
     pub fn fgpu_buffer_drop(runtime: u64, id: u64, generation: u64) -> c_int;
     pub fn fgpu_buffer_retain(runtime: u64, id: u64, generation: u64) -> c_int;
+    pub fn fgpu_buffer_release_retained(runtime: u64, id: u64, generation: u64) -> c_int;
 
     pub fn fgpu_stream_create(
         runtime: u64,
@@ -554,6 +555,20 @@ extern "C" {
     pub fn fgpu_event_mark_externally_recorded(runtime: u64, event: u64) -> c_int;
 
     pub fn fgpu_transfer_submit(
+        runtime: u64,
+        source_id: u64,
+        source_generation: u64,
+        source_offset: u64,
+        destination_id: u64,
+        destination_generation: u64,
+        destination_offset: u64,
+        bytes: u64,
+        stream: u64,
+        out_operation: *mut u64,
+        out_completed: *mut u32,
+        out_report: *mut FgpuTransferReport,
+    ) -> c_int;
+    pub fn fgpu_transfer_submit_reserved(
         runtime: u64,
         source_id: u64,
         source_generation: u64,

@@ -324,6 +324,10 @@ FGPU_API int32_t fgpu_buffer_drop(uint64_t runtime, uint64_t id, uint64_t genera
 // (for example an async transfer job); drop decrements and defers native
 // release until the final handle reference drops.
 FGPU_API int32_t fgpu_buffer_retain(uint64_t runtime, uint64_t id, uint64_t generation);
+// Release one exclusive provider-job reservation/handle. Caller handles keep
+// using fgpu_buffer_drop; this preserves reservation state when either side
+// drops first and frees only after both are gone.
+FGPU_API int32_t fgpu_buffer_release_retained(uint64_t runtime, uint64_t id, uint64_t generation);
 
 FGPU_API int32_t fgpu_stream_create(uint64_t runtime, uint32_t device_index, uint32_t kind, uint64_t * out_stream);
 FGPU_API int32_t fgpu_runtime_default_stream(uint64_t runtime, uint32_t device_index, uint64_t * out_stream);
@@ -345,6 +349,14 @@ FGPU_API int32_t fgpu_event_handle(uint64_t runtime, uint64_t event, uint64_t * 
 FGPU_API int32_t fgpu_event_mark_externally_recorded(uint64_t runtime, uint64_t event);
 
 FGPU_API int32_t fgpu_transfer_submit(uint64_t runtime,
+        uint64_t source_id, uint64_t source_generation, uint64_t source_offset,
+        uint64_t destination_id, uint64_t destination_generation, uint64_t destination_offset,
+        uint64_t bytes, uint64_t stream,
+        uint64_t * out_operation, uint32_t * out_completed, fgpu_transfer_report * out_report);
+// Internal FC-ASYNC-01 path for a job's own transfer submission; ordinary
+// public submissions use fgpu_transfer_submit and are rejected while either
+// endpoint is exclusively reserved by a job.
+FGPU_API int32_t fgpu_transfer_submit_reserved(uint64_t runtime,
         uint64_t source_id, uint64_t source_generation, uint64_t source_offset,
         uint64_t destination_id, uint64_t destination_generation, uint64_t destination_offset,
         uint64_t bytes, uint64_t stream,

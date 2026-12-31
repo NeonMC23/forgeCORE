@@ -397,6 +397,7 @@ struct Resource {
     uint64_t backend_token = 0;
     uint64_t backend_generation = 1;
     uint32_t handle_refs = 1;
+    uint32_t job_reservations = 0;
     bool drop_requested = false;
     bool quarantined = false;
     uint64_t quarantine_epoch = 0;
@@ -820,6 +821,21 @@ bool resource_reserved(Runtime & runtime, Resource & resource) {
             if (owner->binding_count > 0) {
                 return true;
             }
+        }
+    }
+    return false;
+}
+
+bool resource_job_reserved_locked(const Runtime & runtime, const Resource & resource) {
+    if (resource.job_reservations > 0) {
+        return true;
+    }
+    if (resource.underlying_id != 0) {
+        auto it = runtime.resources.find(resource.underlying_id);
+        if (it != runtime.resources.end() &&
+            it->second.generation == resource.underlying_generation &&
+            it->second.job_reservations > 0) {
+            return true;
         }
     }
     return false;
@@ -2327,7 +2343,8 @@ int32_t fgpu_buffer_register_device_view(uint64_t runtime_handle,
         runtime.stats.registration_failures++;
         return fail(FGPU_ALREADY_RELEASED, "owner resource is dropping");
     }
-    if (owner.handle_refs > 1 || owner.pending_operations > 0 || !owner.accesses.empty()) {
+    if (owner.handle_refs > 1 || owner.job_reservations > 0 ||
+        owner.pending_operations > 0 || !owner.accesses.empty()) {
         runtime.stats.registration_failures++;
         return fail(FGPU_BUSY,
                 "owner resource has active retention or transfer operations; view creation refused");
@@ -2411,6 +2428,7 @@ int32_t fgpu_buffer_get_info(uint64_t runtime_handle, uint64_t id, uint64_t gene
             resource->quarantined ||
             device_is_quarantined(*runtime, resource->device_index) ||
             resource->handle_refs > 1 ||
+            resource_job_reserved_locked(*runtime, *resource) ||
             (resource->underlying_id == 0 && resource->view_count > 0) ||
             resource_reserved(*runtime, *resource);
     out->release_eligible = release_blocked ? 0u : 1u;
@@ -2485,6 +2503,9 @@ int32_t fgpu_buffer_write_host(uint64_t runtime_handle, uint64_t id, uint64_t ge
     if (resource_active(*runtime, *resource)) {
         return fail(FGPU_BUSY, "buffer has active operations or leases");
     }
+    if (resource->handle_refs > 1 || resource_job_reserved_locked(*runtime, *resource)) {
+        return fail(FGPU_BUSY, "buffer is retained by an active provider owner");
+    }
     std::memcpy(static_cast<char *>(resource->host_ptr) + offset, data, static_cast<size_t>(bytes));
     runtime->stats.host_write_bytes += bytes;
     return FGPU_OK;
@@ -2517,6 +2538,9 @@ int32_t fgpu_buffer_read_host(uint64_t runtime_handle, uint64_t id, uint64_t gen
     }
     if (resource_active(*runtime, *resource)) {
         return fail(FGPU_BUSY, "buffer has active operations or leases");
+    }
+    if (resource->handle_refs > 1 || resource_job_reserved_locked(*runtime, *resource)) {
+        return fail(FGPU_BUSY, "buffer is retained by an active provider owner");
     }
     std::memcpy(out, static_cast<const char *>(resource->host_ptr) + offset, static_cast<size_t>(bytes));
     runtime->stats.host_read_bytes += bytes;
@@ -2575,7 +2599,7 @@ int32_t fgpu_buffer_release(uint64_t runtime_handle, uint64_t id, uint64_t gener
     if (resource->underlying_id == 0 && resource->view_count > 0) {
         return fail(FGPU_BUSY, "buffer still owns live device views");
     }
-    if (resource->handle_refs > 1) {
+    if (resource->handle_refs > 1 || resource_job_reserved_locked(*runtime, *resource)) {
         return fail(FGPU_BUSY, "buffer is retained by an active provider owner");
     }
     if (resource_reserved(*runtime, *resource)) {
@@ -2643,13 +2667,64 @@ int32_t fgpu_buffer_retain(uint64_t runtime_handle, uint64_t id, uint64_t genera
     if (resource->drop_requested) {
         return fail(FGPU_ALREADY_RELEASED, "resource is dropping");
     }
-    if (resource->quarantined || device_is_quarantined(*runtime, resource->device_index)) {
+    if (resource->quarantined || device_is_quarantined(*runtime, resource->device_index) ||
+        runtime_has_safety_quarantine_locked(*runtime)) {
         return fail(FGPU_BUSY, "resource is quarantined; process restart required");
+    }
+    // Exclusive provider-job reservation: the caller must hold the sole live
+    // handle, the allocation must be a base buffer without views, and no
+    // operations, leases or bindings may already reserve the resource. This
+    // check and the acquisition are atomic under g_mutex so concurrent
+    // submissions cannot both pass Rust preflight and retain one endpoint.
+    if (resource->underlying_id != 0) {
+        return fail(FGPU_BUSY, "device views cannot be exclusively retained for a transfer job");
+    }
+    Resource * owner = underlying_of_locked(*runtime, *resource);
+    if (owner == nullptr) {
+        return fail(FGPU_INVALID_STATE, "resource underlying allocation is unavailable");
+    }
+    if (owner->view_count > 0) {
+        return fail(FGPU_BUSY, "buffer owns live device views; job retention refused");
+    }
+    if (resource->handle_refs != 1 || resource->job_reservations > 0) {
+        return fail(FGPU_BUSY, "buffer is already retained by an active provider owner");
+    }
+    if (resource_reserved(*runtime, *resource)) {
+        return fail(FGPU_BUSY, "buffer has active operations, leases or bindings");
     }
     if (resource->handle_refs == std::numeric_limits<uint32_t>::max()) {
         return fail(FGPU_BUSY, "buffer handle retention limit reached");
     }
     resource->handle_refs++;
+    resource->job_reservations++;
+    return FGPU_OK;
+}
+
+int32_t fgpu_buffer_release_retained(uint64_t runtime_handle, uint64_t id, uint64_t generation) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Runtime * runtime = find_runtime_locked(runtime_handle);
+    if (runtime == nullptr) {
+        return fail(FGPU_NOT_FOUND, "runtime handle is not live");
+    }
+    int32_t error = FGPU_OK;
+    Resource * resource = find_resource_locked(*runtime, id, generation, error);
+    if (resource == nullptr) {
+        return error;
+    }
+    if (resource->job_reservations == 0) {
+        return fail(FGPU_INVALID_STATE, "buffer has no retained job reservation");
+    }
+    resource->job_reservations--;
+    if (resource->handle_refs > 1) {
+        resource->handle_refs--;
+        return FGPU_OK;
+    }
+    if (resource->handle_refs == 0) {
+        return fail(FGPU_INVALID_STATE, "retained buffer handle reference accounting is invalid");
+    }
+    resource->handle_refs = 0;
+    resource->drop_requested = true;
+    cleanup_deferred_locked(*runtime);
     return FGPU_OK;
 }
 
@@ -3486,6 +3561,9 @@ int32_t acquire_lease_on_resource_locked(Runtime & runtime, uint64_t resource_id
     if (resource->quarantined || device_is_quarantined(runtime, resource->device_index)) {
         return fail(FGPU_BUSY, "resource is quarantined; process restart required");
     }
+    if (resource_job_reserved_locked(runtime, *resource)) {
+        return fail(FGPU_BUSY, "resource is retained by an active provider job");
+    }
     bool allowed = mode == FGPU_LEASE_SHARED_READ
             ? can_acquire_read(runtime, *resource)
             : can_acquire_write(runtime, *resource);
@@ -3515,13 +3593,14 @@ int32_t acquire_lease_on_resource_locked(Runtime & runtime, uint64_t resource_id
 
 } // namespace
 
-extern "C" {
+namespace {
 
-int32_t fgpu_transfer_submit(uint64_t runtime_handle,
+int32_t submit_transfer_impl(uint64_t runtime_handle,
         uint64_t source_id, uint64_t source_generation, uint64_t source_offset,
         uint64_t destination_id, uint64_t destination_generation, uint64_t destination_offset,
         uint64_t bytes, uint64_t stream_id,
-        uint64_t * out_operation, uint32_t * out_completed, fgpu_transfer_report * out_report) {
+        uint64_t * out_operation, uint32_t * out_completed, fgpu_transfer_report * out_report,
+        bool allow_reserved_endpoints) {
     if (out_operation == nullptr) {
         return fail(FGPU_INVALID_ARGUMENT, "operation output pointer is null");
     }
@@ -3591,6 +3670,18 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
     if (source_owner->id == destination_owner->id) {
         return fail(FGPU_INVALID_ARGUMENT,
                 "source and destination share an underlying allocation");
+    }
+    const bool source_job_reserved = resource_job_reserved_locked(*runtime, *source);
+    const bool destination_job_reserved = resource_job_reserved_locked(*runtime, *destination);
+    if (allow_reserved_endpoints) {
+        if (source->underlying_id != 0 || destination->underlying_id != 0 ||
+            source->job_reservations == 0 || destination->job_reservations == 0) {
+            return fail(FGPU_INVALID_STATE,
+                    "reserved transfer requires job-retained base source and destination buffers");
+        }
+    } else if (source_job_reserved || destination_job_reserved) {
+        return fail(FGPU_BUSY,
+                "transfer endpoint is exclusively reserved by an active provider job");
     }
     Resolved source_resolved{};
     Resolved destination_resolved{};
@@ -3920,6 +4011,30 @@ int32_t fgpu_transfer_submit(uint64_t runtime_handle,
     return FGPU_OK;
 }
 
+} // namespace
+
+extern "C" {
+
+int32_t fgpu_transfer_submit(uint64_t runtime_handle,
+        uint64_t source_id, uint64_t source_generation, uint64_t source_offset,
+        uint64_t destination_id, uint64_t destination_generation, uint64_t destination_offset,
+        uint64_t bytes, uint64_t stream_id,
+        uint64_t * out_operation, uint32_t * out_completed, fgpu_transfer_report * out_report) {
+    return submit_transfer_impl(runtime_handle, source_id, source_generation, source_offset,
+            destination_id, destination_generation, destination_offset, bytes, stream_id,
+            out_operation, out_completed, out_report, false);
+}
+
+int32_t fgpu_transfer_submit_reserved(uint64_t runtime_handle,
+        uint64_t source_id, uint64_t source_generation, uint64_t source_offset,
+        uint64_t destination_id, uint64_t destination_generation, uint64_t destination_offset,
+        uint64_t bytes, uint64_t stream_id,
+        uint64_t * out_operation, uint32_t * out_completed, fgpu_transfer_report * out_report) {
+    return submit_transfer_impl(runtime_handle, source_id, source_generation, source_offset,
+            destination_id, destination_generation, destination_offset, bytes, stream_id,
+            out_operation, out_completed, out_report, true);
+}
+
 int32_t fgpu_transfer_query(uint64_t runtime_handle, uint64_t operation_id,
         fgpu_transfer_report * out_report) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -4075,6 +4190,9 @@ int32_t fgpu_binding_create(uint64_t runtime_handle, uint64_t resource_id, uint6
     }
     if (resource->drop_requested) {
         return fail(FGPU_ALREADY_RELEASED, "resource is dropping");
+    }
+    if (resource_job_reserved_locked(*runtime, *resource)) {
+        return fail(FGPU_BUSY, "resource is retained by an active provider job; binding refused");
     }
     if (resource->device_index != device_index) {
         return fail(FGPU_INVALID_ARGUMENT, "binding device does not match resource device");
