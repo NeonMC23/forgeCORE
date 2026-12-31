@@ -119,8 +119,15 @@ depend on a quarantined GPU scope.
   and refuse `Busy`/`DeviceUnavailable` rather than reporting successful
   shutdown while associated retirement is unresolved. No background worker or
   session-owned queue is implied; queue/session lifetimes remain independent.
-  See
-  [`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).
+  Model-level `Context::gpu_paged_kv_copy_block` operations are intentionally
+  unassociated caller-owned handles: they retain their own transfers/fence,
+  leases/view payloads/keepalive and pre-images, and Context Drop (no success
+  result) only drops Context-local references, so Context teardown cannot
+  destroy operation-retained resources. Callers keep base owners alive until
+  operation/queue terminal proof/drain. See
+  [`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md)
+  and
+  [`evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
 - **`NativeStreamingRegistry`:** remains the sole streaming resource registry.
   Quarantine lives in the existing shared metrics/resource records, with a
   hold list of existing `Rc<ResourceCore>` values inside that same registry.

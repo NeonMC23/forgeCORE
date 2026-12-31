@@ -177,6 +177,27 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
    outputs or mutating external pages.
 
 
+### 3.2 Context paged-copy retirement contract (FC-CONTEXT-RETIREMENT, 2026-12-31)
+
+`Context::gpu_paged_kv_copy_block` returns a caller-owned
+`GpuPagedKvCopyOperation` intentionally unassociated with a session tracker.
+RAMforge/provider code must:
+
+- keep base R12.0 `GpuBuffer` owners alive until the operation reaches
+  terminal disposition (queue `try_shutdown` succeeds, or failed-retained
+  quarantine requires process restart);
+- retire/drain the handle on the owner thread through
+  `GpuOwnerRetirementQueue` or wait/drop it explicitly; never move it across
+  threads;
+- treat Context teardown as local Context cleanup only (no success-result API);
+  it may occur before or after owner-thread queue drain because the operation
+  retains its own transfers/fence, registry leases/view payloads/keepalive and
+  pre-image scratch leases. Context drop cannot destroy operation-retained
+  resources; it also does not prove operation completion;
+- fail closed/quarantine on failed-retained queue outcomes and do not release
+  budgeted memory before provider terminal proof. No automatic background drain
+  or Context retirement registry is provided.
+
 ## 4. Error and observation mapping
 
 - `PagedKvError::{SequenceOutOfRange, InvalidLayout, InvalidTable, MissingBlock,

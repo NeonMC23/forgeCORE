@@ -173,6 +173,21 @@ destruction occurs after the last retention drops. Shutdown reports zero live
 resources/bound resources/copied bytes, owners have zero live views, and R12.0
 runtime owned/registered bytes and in-flight operations return to zero.
 
+### 3.3 Context-created paged-copy lifetime (FC-CONTEXT-RETIREMENT, 2026-12-31)
+
+`Context::gpu_paged_kv_copy_block` returns a caller-owned, intentionally
+unassociated `GpuPagedKvCopyOperation` (`retirement: None`). It owns its R12
+transfers/completion fence, operation/read/write leases over the registered
+`PagedKvBlockPayload` view buffers and runtime keepalive, and pre-image scratch
+leases. `Context::drop` returns no success status and drops only Context-local
+llama and paged-KV store references; it does not destroy resources retained by
+an unresolved operation. Callers keep base `GpuBuffer` owners alive until the
+operation/queue is terminal, and may drop Context before or after owner-thread
+queue drain; both orders and queue-before-Context destruction are validated on
+RTX 3050. Standalone `GpuPagedKv` copy operations keep their session retirement
+association. See
+[`evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
+
 ## 4. Real RTX 3050 proof
 
 Device: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, PCI

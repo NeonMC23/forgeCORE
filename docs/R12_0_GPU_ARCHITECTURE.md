@@ -209,9 +209,15 @@ D2D copies and peer access allocations are explicitly unsupported.
     `retirement_observation()` and retryable `try_shutdown`, refusing `Busy`
     for pending associated retirement and `DeviceUnavailable` for retained
     failure before synchronization/registry teardown. Queue/session lifetimes
-    remain independent; no session owns or drains the queue.
-    See [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md)
-    and [`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).
+    remain independent; no session owns or drains the queue. Model-level
+    `Context::gpu_paged_kv_copy_block` operations are intentionally
+    caller-owned/unassociated; the operation retains its transfers/fence,
+    leases/views/keepalive and pre-images, and Context Drop (no result API)
+    only tears down Context-local references, so either Context teardown or
+    owner-thread queue drain may happen first safely.
+    See [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md),
+    [`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md)
+    and [`evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
 - `GpuStreamingBinding`: binds a runtime buffer to `GpuResourceKind`
   (`Dense`, `Expert`, `PagedKv`, `Staging`; existing
   `StreamingResourceKind` maps to the first three). It uses the same lease

@@ -180,6 +180,19 @@ Implementation path:
    error drains any already-submitted transfer and returns typed errors without
    publishing any sequence mapping.
 
+**Context-created operation lifetime (FC-CONTEXT-RETIREMENT, 2026-12-31):**
+`Context::gpu_paged_kv_copy_block` returns the same caller-owned
+`GpuPagedKvCopyOperation` without a session tracker association
+(`retirement: None`). The operation independently retains its R12 transfers and
+fence, operation/read/write leases over `PagedKvBlockPayload` view buffers and
+runtime keepalive, and pre-image scratch leases. `Context::drop` has no success
+status and only drops Context-local llama/store references, so it cannot destroy
+resources retained by an unresolved operation; Context teardown and owner-thread
+queue drain may occur in either order. Callers must keep base `GpuBuffer` owners
+alive until operation/queue terminal disposition and use the owner-thread
+retirement queue/explicit wait for completion/failure. See
+[`evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
+
 ### 3.2 Sequence fork
 
 `GpuPagedKv::fork_sequence(source, destination, destination_generation,

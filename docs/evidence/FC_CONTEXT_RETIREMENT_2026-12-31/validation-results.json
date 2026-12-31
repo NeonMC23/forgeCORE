@@ -1,0 +1,119 @@
+{
+  "campaign": "FC-CONTEXT-RETIREMENT",
+  "date": "2026-12-31",
+  "issue": 33,
+  "baseline_public_main": "88aae6e522df97c7f6965bcecc0b8deb6b33282d",
+  "validated_code_head": "c07baad",
+  "implementation_commits": [
+    "c07baad"
+  ],
+  "investigation": {
+    "classification": "existing caller-owned operation contract is safe; no Context tracker/shutdown API added",
+    "finding": "Context::drop destroys only Context-local store/llama state and returns no success status; Context-created GpuPagedKvCopyOperation is unassociated (retirement None) and independently retains its R12 transfers/fence, operation/read/write leases over ResourceCore payload views + keepalive, and pre-image scratch leases. Context teardown therefore cannot destroy operation-retained resources or falsely report operation completion.",
+    "consumer_contract": "Caller owns the operation and base GpuBuffer owners; retire/drain on owner thread via GpuOwnerRetirementQueue or wait/drop explicitly; Context and queue teardown may occur in either order; no background worker/global registry; failed-retained queue work remains fail-closed/quarantined."
+  },
+  "contract": {
+    "new_contract_version": null,
+    "new_public_types": [],
+    "new_public_methods": [],
+    "public_existing_signatures_changed": false,
+    "c_abi_layout_changed": false,
+    "native_llama_patch_changed": false,
+    "context_retirement_registry_added": false,
+    "context_shutdown_api_added": false,
+    "session_retirement_contract_preserved": true
+  },
+  "native": {
+    "upstream": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+    "tag": "b13531",
+    "patches": 16,
+    "changed_files": 30,
+    "manifest_sha256": "68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01"
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver": "620.85.02",
+    "compute_capability": "8.6",
+    "total_mib": 4096,
+    "visible_mib": 3694
+  },
+  "toolchain": {
+    "rust_tests": "1.88.0",
+    "rust_clippy_fmt": "1.100.1",
+    "gcc": "16.2.1",
+    "cuda": "13.5.37"
+  },
+  "results": {
+    "cpu_check_exit": 0,
+    "cuda_check_exit": 0,
+    "cpu_workspace": {
+      "passed": 619,
+      "failed": 0,
+      "ignored": 100,
+      "top_level_summaries": 61,
+      "test_binaries": 58,
+      "doc_test_blocks": 3
+    },
+    "cuda_workspace": {
+      "passed": 619,
+      "failed": 0,
+      "ignored": 100,
+      "top_level_summaries": 61,
+      "test_binaries": 58,
+      "doc_test_blocks": 3
+    },
+    "cpu_retirement_lib_tests": {"passed": 12, "failed": 0},
+    "cpu_paged_kv_lib_tests": {"passed": 7, "failed": 0},
+    "new_cpu_tests": [
+      "unassociated_handle_wrong_thread_queue_drop_is_fail_closed",
+      "failed_retained_paged_copy_retirement_fails_closed_in_child now asserts Context-shape retirement None"
+    ],
+    "new_rtx_context_tests": {
+      "native_cuda_context_paged_copy_retirement_context_teardown_then_drain": "passed",
+      "native_cuda_context_paged_copy_retirement_drain_before_context_teardown": "passed",
+      "native_cuda_context_paged_copy_retirement_queue_drop_before_context": "passed"
+    },
+    "rtx3050_targeted": {
+      "cuda_paged_kv_ownership_real": {"passed": 10, "failed": 0},
+      "cuda_expert_streaming_real": {"passed": 8, "failed": 0},
+      "cuda_expert_demand_streaming_real": {"passed": 5, "failed": 0},
+      "cuda_async_real": {"passed": 6, "failed": 0},
+      "cuda_deferred_release_real": {"passed": 2, "failed": 0},
+      "gpu_foundation_cuda": {"passed": 7, "failed": 0},
+      "gpu_backend_cuda_real": {"passed": 1, "failed": 0},
+      "cuda_dense_streaming_real": {"passed": 2, "failed": 0},
+      "cuda_expert_transfer_real": {"passed": 5, "failed": 0},
+      "forge_staging_ignored": {"passed": 11, "failed": 0, "filtered": 2},
+      "cuda_paged_kv_real": {"passed": 5, "failed": 0, "filtered": 1, "filtered_reason": "FORGE_PAGED_KV_MODEL unset"},
+      "total_passed": 62,
+      "total_failed": 0
+    },
+    "expert_transfer_lib_ignored": {"passed": 3, "failed": 0},
+    "verify_cuda_script_exit": 0,
+    "fmt_exit": 0,
+    "doc_links": {"checked": 939, "files": 167, "missing": 0, "status": "passed after final docs sync"},
+    "fixtures": "28 structural files and 5 model hashes verified",
+    "native_pin_verify_exit": 0,
+    "native_hash_check_exit": 0,
+    "diff_check_exit": 0,
+    "clippy_standard_exit": 0,
+    "clippy_standard_warning_lines": {"lib": 7, "test": 1},
+    "clippy_strict_exit": 101,
+    "clippy_strict_library_errors": 7
+  },
+  "not_run": [
+    "native_cuda_model_paged_kv_qwen25_real_prefill_decode_append (FORGE_PAGED_KV_MODEL unset)",
+    "hardware fault injection causing failed-retained Context-created paged copy (shared unassociated operation path tested deterministically in child)",
+    "Context-level shutdown API / retryable Context teardown (not added)",
+    "hardware device-loss/reset/power-loss/soak or arbitrary CUDA driver fault injection",
+    "real-model/inference/manual validation",
+    "benchmarks/VRAM measurements"
+  ],
+  "limitations": [
+    "Caller must keep base GpuBuffer owners alive until operation/queue is terminal; views/leases keep registered resources alive but do not transfer base-owner responsibility.",
+    "Context has no shutdown-result API; Context::drop remains local teardown and cannot be retried/reported as success. Neither order of Context teardown and queue drain is required to block.",
+    "No automatic background drain, global registry, Context retirement tracker or new Context shutdown method was added.",
+    "Failed-retained Context-created operation is covered via the identical unassociated operation child path; hardware fault injection was not run.",
+    "No RAMforge policy/adoption or native pin change is claimed."
+  ]
+}

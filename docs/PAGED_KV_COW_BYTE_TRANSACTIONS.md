@@ -216,6 +216,15 @@ is ever reported as a successful destination state.
   are untouched. Model-level `gpu_paged_kv_copy_block` and
   `gpu_paged_kv_cow_prepare_write` automatically use the same transaction and
   rollback before returning errors.
+- **Context copy teardown (FC-CONTEXT-RETIREMENT, 2026-12-31):** the operation
+  returned by `Context::gpu_paged_kv_copy_block` remains caller-owned and
+  unassociated (`retirement: None`); it retains its own transfers/fence,
+  operation/read/write leases over registered-view payloads and keepalive, and
+  pre-image scratch leases. Dropping Context only drops Context-local store
+  references; it cannot destroy operation-retained pre-images/views or report
+  operation completion. Both Context/queue teardown orders and failed-retained
+  operation behavior are covered in
+  [`evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
 
 ## 6. Tests added (unrun)
 

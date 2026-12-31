@@ -462,3 +462,20 @@ no streaming-session shutdown-result API. Validation: CPU/CUDA workspace
 **618/0/97** each, RTX 3050 targeted suites **59/0**, CPU retirement unit tests
 **11/0**. Evidence:
 [`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).
+
+## 15. Context-created paged-copy ownership and teardown (FC-CONTEXT-RETIREMENT, 2026-12-31)
+
+`Context::gpu_paged_kv_copy_block` remains intentionally caller-owned and
+unassociated (`retirement: None`) with a session retirement tracker. The
+returned `GpuPagedKvCopyOperation` owns its R12 transfers/fence, operation/read/
+write leases over `PagedKvBlockPayload` registered views and runtime keepalive,
+and pre-image scratch leases. `Context::drop` has no success/result API and
+only tears down Context-local llama/store references; it cannot destroy the
+resources retained by an unresolved operation, and either Context teardown or
+owner-thread queue drain may occur first. No Context tracker/registry or
+shutdown API was added. Callers must keep base `GpuBuffer` owners alive until
+the operation/queue reaches terminal disposition and use explicit owner-thread
+`GpuOwnerRetirementQueue` retirement/drain. Validation: CPU/CUDA workspace
+**619/0/100** each, RTX 3050 targeted suites **62/0** (three new Context
+paged-copy teardown-order tests), CPU retirement unit tests **12/0**. Evidence:
+[`evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).

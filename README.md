@@ -26,7 +26,11 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
-## Current state (updated 2026-12-31; FC-SESSION-RETIREMENT, FC-TRANSFER-RETIREMENT, FC-TRANSFER-CANCELLATION, FC-TRANSFER-LIFECYCLE and full FC-PAGED-KV validation on CPU/CUDA/RTX 3050; N2.3/N2.2 baseline preserved)
+## Current state (updated 2026-12-31; FC-CONTEXT-RETIREMENT, FC-SESSION-RETIREMENT, FC-TRANSFER-RETIREMENT, FC-TRANSFER-CANCELLATION, FC-TRANSFER-LIFECYCLE and full FC-PAGED-KV validation on CPU/CUDA/RTX 3050; N2.3/N2.2 baseline preserved)
+
+### Context paged-copy ownership and teardown safety (2026-12-31; FC-CONTEXT-RETIREMENT validated)
+
+`FC-CONTEXT-RETIREMENT` (forgeCORE issue #33; public baseline `88aae6e`) investigated Context-created model-level paged-KV copies and established that the existing caller-owned contract is safe; no Context tracker, retirement registry or shutdown API was added. `Context::gpu_paged_kv_copy_block` remains intentionally caller-owned (`retirement: None`) and retains its own R12 transfers/fence, operation/read/write leases over registered-view payloads and runtime keepalive, and pre-image scratch leases. `Context::drop` returns no success status and only tears down Context-local llama/store references; it cannot destroy resources retained by an unresolved operation. Owner-thread tests verify Context teardown while a retired copy is pending, drain before/after Context teardown and queue-before-Context destruction ordering, with registered view counts retained until the correct release point. **CPU and CUDA-linked workspace 619/0/100 each; RTX 3050 targeted suites 62/0; ignored transfer lib tests 3/0; `scripts/verify.sh --cuda` exit 0**; standard Clippy passes with the same 7 pre-existing library warning lines, strict `-D warnings` remains blocked by those pre-existing diagnostics; external-model Qwen2.5 test filtered (`FORGE_PAGED_KV_MODEL` unset); caller-owned base `GpuBuffer` owners must outlive operation/queue terminal disposition, no automatic drain is added and manual/performance validation **NOT TESTED**. See [`docs/evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](docs/evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
 
 ### Session retirement coordination and shutdown gating (2026-12-31; FC-SESSION-RETIREMENT validated)
 

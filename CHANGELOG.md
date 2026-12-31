@@ -1,3 +1,32 @@
+## Unreleased — FC-CONTEXT-RETIREMENT Context paged-copy ownership and teardown validation (2026-12-31)
+
+### Investigation / validation
+
+- **No new Context API or ownership machinery (`c07baad`):** source-grounded
+  ownership trace and RTX 3050 tests confirm `Context::gpu_paged_kv_copy_block`
+  returns an intentionally caller-owned, unassociated
+  `GpuPagedKvCopyOperation` that independently retains its R12
+  transfers/fence, operation/read/write leases over registered-view payloads
+  and keepalive, and pre-image scratch leases. `Context::drop` returns no
+  success status and only drops Context-local llama/store references, so it
+  cannot destroy resources retained by an unresolved operation. No Context
+  tracker/registry/shutdown API, C layout, native pin or existing session
+  retirement behavior changed. Added `Context` ownership documentation,
+  deterministic unassociated wrong-thread queue Drop coverage and three RTX
+  teardown-order tests (Context drop while pending, owner drain before Context
+  drop, queue drop before Context).
+- CPU and CUDA-linked workspace **619 passed / 0 failed / 100 ignored** each
+  across 61 top-level summaries (58 test binaries + 3 doc-test blocks); targeted
+  RTX 3050 suites **62/0** across 11 suites (including `cuda_paged_kv_ownership_real`
+  **10/0**); ignored expert-transfer lib tests **3/0**; `scripts/verify.sh --cuda`
+  exit 0; rustfmt/docs/fixtures/native-pin/hash/diff checks pass; standard
+  Clippy exit 0 with the same 7 pre-existing library warning lines + 1
+  ownership-test warning, strict `-D warnings` remains blocked by those 7
+  pre-existing diagnostics. External-model Qwen2.5 test filtered
+  (`FORGE_PAGED_KV_MODEL` unset); manual/real-model/benchmark validation and
+  hardware fault injection are **NOT TESTED**. See
+  [`docs/evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md`](docs/evidence/FC_CONTEXT_RETIREMENT_2026-12-31/README.md).
+
 ## Unreleased — FC-SESSION-RETIREMENT session retirement coordination and shutdown gating (2026-12-31)
 
 ### Added
