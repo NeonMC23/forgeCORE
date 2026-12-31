@@ -229,7 +229,11 @@ impl NativeStreamingReleaseCompletion {
         &self,
         timeout: Duration,
     ) -> Result<NativeStreamingReleaseObservation, GpuError> {
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(GpuError::InvalidArgument(
+                "deferred release completion wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             let observation = self.query();
             match &observation.state {
@@ -2661,6 +2665,25 @@ mod tests {
         let done = completion.wait_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(done.state, NativeStreamingReleaseState::Destroyed);
         assert_eq!(done.outstanding_read_leases, 0);
+    }
+
+    #[test]
+    fn deferred_release_wait_timeout_rejects_overflowing_duration() {
+        let registry = NativeStreamingRegistry::new();
+        registry
+            .register(
+                descriptor(StreamingResourceKind::Dense, 203, 1, true),
+                Box::new("overflow"),
+                NativeBindingEvidence::default(),
+            )
+            .unwrap();
+        let (_, completion) = registry.release_with_completion(203, 1).unwrap();
+        assert!(completion.is_destroyed());
+        assert!(matches!(
+            completion.wait_timeout(Duration::MAX),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(completion.is_destroyed());
     }
 
     #[test]
