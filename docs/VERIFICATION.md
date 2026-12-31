@@ -20,10 +20,12 @@ native integrity validation and CI expectations.
   `scripts/setup-native.sh` and `patches/native-manifest.json` (tag `b13531`,
   commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; migrated 2026-12-22
   from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`) with the
-  manifest-verified 16-patch / 30-file series applied (FC-PAGED-FORK-01 patch
-  0015 added 2026-12-27 and FC-PAGED-KV-B3 patch 0016 added 2026-12-28;
-  the full 16-patch CPU/CUDA/RTX 3050 validation campaign passed on 2026-12-31,
-  see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)).
+  manifest-verified 17-patch / 30-file series applied (FC-PAGED-FORK-01 patch
+  0015 added 2026-12-27, FC-PAGED-KV-B3 patch 0016 added 2026-12-28 and
+  FC-REAL-MODEL-VALIDATION patch 0017 added 2026-12-31;
+  the full 17-patch CPU/CUDA/RTX 3050 validation campaign passed on 2026-12-31,
+  see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)
+  and [`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md)).
 - Python 3 is needed for documentation/fixture checks, regeneration and native
   patch-series apply/verify; running committed fixture tests does not require
   Python packages.
@@ -89,6 +91,12 @@ FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
 FORGE_PAGED_KV_MODEL=/path/to/model.gguf \
   cargo test -p forge-core --test paged_kv_real --locked -- --ignored --nocapture
 
+# Opt-in real-artifact GGUF inspection/load/decode and paged-KV gate validation
+# (CUDA partial-offload test additionally requires a CUDA build/GPU; filter it
+# out with --skip bounded_cuda_offload_real_model_decode on a CPU-only build)
+FORGE_REAL_GGUF_MODEL=/path/to/artifact.gguf \
+  cargo test -p forge-core --test real_model_artifacts --locked -- --ignored --nocapture --test-threads=1
+
 # Opt-in real-model R11.8/R11.9 dense+paged and dense+dynamic-expert validation
 FORGE_STREAMING_NATIVE_MODEL=/path/to/qwen2.5-1.5b-instruct-q4_0.gguf \
   cargo test -p forge-core --test streaming_native_real --locked -- --ignored --nocapture
@@ -140,6 +148,12 @@ cargo run --quiet -p forge-core --example devices --locked
      `paged_kv_native_real` (R11.7 native external paged execution across
      flash/no-flash F32/F16) and `paged_kv_real` (R11.6 explicit copy/repack
      bridge preservation).
+   - Real GGUF artifact validation: `FORGE_REAL_GGUF_MODEL=<gguf>` for
+     `real_model_artifacts` (descriptor geometry including MXFP4/Q5_0,
+     bounded CPU load/decode, out-of-scope paged-KV gate rejection and
+     bounded partial CUDA offload when a CUDA build/GPU is available;
+     `FORGE_REAL_GGUF_GPU_LAYERS` overrides default 1 layer for the CUDA
+     offload test).
    - R11.8/R11.9 streaming real-model validation:
      `FORGE_STREAMING_NATIVE_MODEL=<dense GGUF>` (falls back to
      `FORGE_PAGED_KV_NATIVE_MODEL`/`FORGE_PAGED_KV_MODEL`) for

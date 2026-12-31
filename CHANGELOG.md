@@ -1,3 +1,48 @@
+## Unreleased — FC-REAL-MODEL-VALIDATION actual GGUF and GPU paged-KV validation (2026-12-31)
+
+### Fixed / added
+
+- **GGUF inspection (`b8a0774`):** `QuantFormat::from_dtype` now accepts the
+  existing `Q5_0` variant (fixing real DeepSeek Q5_0 rejection); additive
+  `TensorDescriptor::storage_geometry()` exposes checked `BlockSpec` geometry
+  for all `QuantFormat` formats plus MXFP4 (32 values / 17-byte `block_mxfp4`:
+  E8M0 exponent + 16 packed E2M1 bytes) without extending the exhaustive
+  `QuantFormat` enum. `TensorDescriptor::quant_format()` remains the
+  `QuantFormat` mapping (`Err` for MXFP4, documented/tested). NemoChonk both
+  shards (1,048 tensors; 598 F32/394 Q8_0/56 MXFP4), DeepSeek (377 tensors) and
+  Qwen2.5 (339) now inspect with checked ranges.
+- **CPU paged-KV arithmetic parity (`35498cc`):** additive native patch 0017
+  (`src/llama-kv-cache.cpp` only; manifest **17 patches / 30 files**
+  `3fb01a724d1d60d63180556d6c6865e1090c952fe9b40e48cdb3240181fb24ea`,
+  upstream `b13531` unchanged) aligns paged CPU attention with current baseline
+  kernels (F32 Q/softmax weights for F16 KV, mixed F16×F32/BF16×BF16 dots,
+  graph-equivalent F32→F16 flash cast, F32 flash V accumulation). Real Qwen2.5
+  CPU paged-KV parity became exact (`0.000000000`) across flash/no-flash
+  F16/F32 after previously diverging (~0.52 on flash/F16).
+- **Real-artifact harness:** additive `crates/forge-core/tests/real_model_artifacts.rs`
+  opt-in inspection, bounded CPU decode, out-of-scope paged-KV gate rejection
+  and bounded partial CUDA offload tests (`FORGE_REAL_GGUF_MODEL`).
+
+### Validation
+
+- Actual NemoChonk/DeepSeek/Qwen2.5 artifact inspection, native CPU load and
+  bounded one-token decode; NemoChonk MXFP4 CPU external dynamic expert /
+  dense+expert streaming `2/0` and DeepSeek control `2/0`; NemoChonk RTX 3050
+  one-layer partial CUDA offload (`CUDA0` 855,650,432 B, finite argmax 1035);
+  NemoChonk/DeepSeek paged-KV gates reject fail-closed.
+- Real Qwen2.5 `paged_kv_native_real` `0.000000000` parity, `paged_kv_real`
+  `1/0`, `streaming_native_real` dense+paged `1/0`, `paged_kv_execution`
+  `11/0`; RTX 3050 `cuda_paged_kv_real` **6/0** (including real Qwen2.5 CUDA
+  model-level paged-KV), `cuda_paged_kv_ownership_real` **10/0**,
+  `scripts/verify.sh --cuda` exit 0.
+- CPU/CUDA-linked workspace **622 passed / 0 failed / 104 ignored** top-level
+  each across 62 summaries; rustfmt/docs/fixtures/native-pin/hash/diff pass;
+  standard Clippy same pre-existing warnings, strict `-D warnings` blocked on
+  same 7 pre-existing library diagnostics. Full NemoChonk/DeepSeek GPU/paged
+  execution is blocked by 4 GiB VRAM and native architecture scope; end-to-end
+  generation/quality/performance/manual validation **NOT TESTED**. See
+  [`docs/evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](docs/evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md).
+
 ## Unreleased — FC-CONTEXT-RETIREMENT Context paged-copy ownership and teardown validation (2026-12-31)
 
 ### Investigation / validation

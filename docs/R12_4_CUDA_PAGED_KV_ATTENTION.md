@@ -32,6 +32,18 @@ model-level parity, benchmark evidence and RAMforge handoff.
   `registry.copied_bytes=0`; only small per-op page/sequence metadata is
   uploaded.
 
+**Real-model validation update (2026-12-31, FC-REAL-MODEL-VALIDATION):**
+RTX 3050 `cuda_paged_kv_real` **6/0** includes the real Qwen2.5-1.5B
+model-level CUDA paged-KV prefill/decode/append/remap/corruption test
+(`prompt_diff=0.304083824` within the allowed flash-vs-nonflash spread
+`0.318765879`, argmax/top-10 overlap, remap diffs `0.000000000`, reads `12096`,
+writes `224`, metadata bytes `517504`). The real Qwen2.5 CPU paged-KV parity
+defect was fixed separately by native patch 0017 (see
+[`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md)).
+NemoChonk and DeepSeek model-level paged-KV contexts reject fail-closed outside
+the documented architecture scope; NemoChonk's one-layer RTX 3050 CUDA offload
+(`CUDA0` 855,650,432 B) is bounded real-model partial-offload evidence only.
+
 ## 2. Native patch 0011
 
 ### 2.1 Optional CUDA custom-op callback

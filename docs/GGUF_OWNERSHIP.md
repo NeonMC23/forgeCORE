@@ -47,6 +47,20 @@ and neither silently delegates to the other.
 - If one reader becomes the sole source of truth, the other is removed or
   archived in the same reviewed change, with its tests preserved.
 
+## Format coverage update (2026-12-31)
+
+Real-artifact validation on NemoChonk (MXFP4 expert tensors) and DeepSeek
+(Q5_0 expert tensors) found that `gguf::inspect` rejected both even though the
+payload-lazy descriptor contract can represent them. `QuantFormat::from_dtype`
+now accepts the existing `QuantFormat::Q5_0` variant, and additive
+`TensorDescriptor::storage_geometry()` exposes checked `BlockSpec` geometry
+for all `QuantFormat` formats plus MXFP4 (32 values / 17-byte `block_mxfp4`:
+1-byte E8M0 exponent plus 16 packed E2M1 bytes). `QuantFormat` remains an
+unchanged exhaustive enum; `TensorDescriptor::quant_format()` still returns
+`Err` for MXFP4 and callers needing MXFP4 geometry use `storage_geometry()`.
+Scalar decoders for Q5_0/MXFP4 remain explicitly unsupported. Evidence:
+[`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md).
+
 ## Follow-up
 
 1. **Shared-fixture contract implemented.** Both repositories now have a

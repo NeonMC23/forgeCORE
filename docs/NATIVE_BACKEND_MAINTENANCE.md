@@ -1,14 +1,15 @@
 # Native backend maintenance and patch-series runbook
 
-Status: **current reference** (2026-12-28 FC-PAGED-KV-B3 expert group atomicity
-update on 2026-12-27 FC-PAGED-FORK-01 populated paged-KV fork on 2026-12-22
-N2.2 migration/N2.3 provider assurance: pinned
-upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **16 patches / 30
+Status: **current reference** (2026-12-31 FC-REAL-MODEL-VALIDATION additive
+patch 0017 CPU paged-attention parity update on 2026-12-28 FC-PAGED-KV-B3
+expert group atomicity update on 2026-12-27 FC-PAGED-FORK-01 populated
+paged-KV fork on 2026-12-22 N2.2 migration/N2.3 provider assurance: pinned
+upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; **17 patches / 30
 changed files**; manifest SHA-256
-`68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`; previous
+`3fb01a724d1d60d63180556d6c6865e1090c952fe9b40e48cdb3240181fb24ea`; previous
 baseline `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` + 14 patches / 29
-files preserved as historical evidence; patches 0015/0016 and the full
-FC-PAGED-KV series validated 2026-12-31 on CPU/CUDA/RTX 3050). Covers the pinned
+files preserved as historical evidence; patches 0015/0016/0017 and the full
+FC-PAGED-KV/real-model series validated 2026-12-31 on CPU/CUDA/RTX 3050). Covers the pinned
 llama.cpp/ggml backend, the tracked native patch series, its machine-readable
 manifest, verification/reproduction, upstream upgrades and conflict/porting
 procedures. See [`NATIVE.md`](NATIVE.md) for build/cuda runbooks,
@@ -41,7 +42,10 @@ paged-KV metadata), see
 sequence fork), see
 [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md); `FC-PAGED-KV-B3`
 adds patch 0016 (atomic model-level expert group bind/replace/unbind), see
-[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
+[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md);
+`FC-REAL-MODEL-VALIDATION` adds patch 0017 (CPU paged-attention arithmetic
+parity with the current baseline), see
+[`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md).
 
 ## 1. Pin and source-of-truth layout
 
@@ -50,7 +54,7 @@ adds patch 0016 (atomic model-level expert group bind/replace/unbind), see
   (migrated 2026-12-22 from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`)
 - Native checkout (outside the Rust workspace): `$FORGE_LLAMA_DIR/src`
 - Native build tree: `$FORGE_LLAMA_DIR/build` (CPU) and optional `build-cuda`
-- Tracked series: `patches/0001-*.patch` … `patches/0016-*.patch`
+- Tracked series: `patches/0001-*.patch` … `patches/0017-*.patch`
 - Machine-readable manifest: `patches/native-manifest.json`
 - Verification/apply helper: `scripts/native_patches.py`
 
@@ -80,7 +84,8 @@ with ordered subsystem patches:
 | 13 | `0013-expert-fallback-coverage-counters.patch` | Native routed-expert model-storage fallback/coverage accounting: per-slot fallback counters on tracked expert slot tables (incremented only on actual CPU/CUDA `MUL_MAT_ID` fallback branches), eager tables for all routed tensors at first expert stream registration, synchronized CUDA path for tracked tables, and additive `llama_context_expert_fallback_state`/`_tensor_count`/`_tensor_info` C API |
 | 14 | `0014-paged-kv-metadata-stream-ordering.patch` | Engineering stabilization: CUDA paged-KV metadata allocation/upload/free use stream-ordered `cudaMallocAsync`/`cudaMemcpyAsync(..., ctx.stream())`/`cudaFreeAsync(..., ctx.stream())` so metadata is visible before and retained until completion on the compute stream (including non-blocking streams) |
 | 15 | `0015-paged-kv-populated-sequence-fork.patch` | FC-PAGED-FORK-01: atomic model-level populated GPU paged-KV sequence fork (`llama_context_paged_kv_fork_sequence`/`paged_kv_fork_sequence`) sharing source block table/refs and cell/position membership with exact generation validation and staged allocation-failure rollback; validated 2026-12-31 (16-patch replay/build and RTX populated-fork test passed) |
-| 16 | `0016-expert-group-atomicity.patch` | FC-PAGED-KV-B3: atomic model-level expert group bind/replace/unbind (`llama_context_stream_bind_expert_group`/`llama_context_stream_unbind_expert_group`) with complete group validation under one context gate/model mutex, staged binding-map/slot-table state, all-or-nothing commit and allocation-failure cleanup; validated 2026-12-31 (16-patch replay/build and RTX expert-group atomicity test passed) |
+| 16 | `0016-expert-group-atomicity.patch` | FC-PAGED-KV-B3: atomic model-level expert group bind/replace/unbind (`llama_context_stream_bind_expert_group`/`llama_context_stream_unbind_expert_group`) with complete group validation under one context gate/model mutex, staged binding-map/slot-table state, all-or-nothing commit and allocation-failure cleanup; validated 2026-12-31 (17-patch replay/build and RTX expert-group atomicity test passed) |
+| 17 | `0017-paged-kv-cpu-attention-baseline-parity.patch` | FC-REAL-MODEL-VALIDATION: CPU paged-KV attention arithmetic matches current `b13531` baseline kernels (F32 query/softmax weights for F16 KV, mixed F16×F32/BF16×BF16 dots, graph-equivalent F32→F16 flash K/V cast, F32 flash V accumulation); real Qwen2.5 CPU parity `0.000000000` and RTX 3050 suites validated 2026-12-31 |
 
 Patches apply **in manifest order** to a clean checkout of the pinned commit.
 Each entry records its path, SHA-256, file list and summary. The manifest also
@@ -103,17 +108,19 @@ assertion on mixed batches). Patches 0007/0008/0011 changed only their
 byte-identical to N2.2. The manifest remains 14 patches / 30 changed files
 with updated hashes and replay verification at that milestone; see
 [`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md).
-**FC-PAGED-FORK-01 (2026-12-27) / FC-PAGED-KV-B3 (2026-12-28):** add patches
-0015 and 0016 on top of the b13531 14-patch series; changed-file count remains
-30, manifest SHA-256 is
-`68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`, and
-2026-12-31 validation replayed/built the 16-patch series on both CPU and CUDA
-native trees and passed RTX 3050 hardware coverage. See
+**FC-PAGED-FORK-01 (2026-12-27) / FC-PAGED-KV-B3 (2026-12-28) /
+FC-REAL-MODEL-VALIDATION (2026-12-31):** add patches 0015, 0016 and 0017 on top
+of the b13531 14-patch series; changed-file count remains 30, manifest SHA-256
+is `3fb01a724d1d60d63180556d6c6865e1090c952fe9b40e48cdb3240181fb24ea`, and
+2026-12-31 validation replayed/built the 17-patch series on both CPU and CUDA
+native trees and passed RTX 3050 hardware coverage including real Qwen2.5
+CUDA paged-KV. See
 [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md),
 [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md),
 [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md),
-[`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md)
-and [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
+[`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md),
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)
+and [`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md).
 
 `scripts/native_patches.py` commands:
 
@@ -130,7 +137,7 @@ python3 scripts/native_patches.py verify-series "$FORGE_LLAMA_DIR/src"
 - `verify-applied` verifies HEAD, no unexpected untracked/modified files, and
   every manifest file hash.
 - `verify-series` additionally materializes a clean upstream tree from `git
-  archive`, applies the full 16-patch series in order, and compares the result
+  archive`, applies the full 17-patch series in order, and compares the result
   byte for byte with the active native checkout (ignoring `.git`, `__pycache__`,
   `*.pyc`).
 

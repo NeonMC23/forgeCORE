@@ -1,0 +1,182 @@
+{
+  "campaign": "FC-REAL-MODEL-VALIDATION",
+  "date": "2026-12-31",
+  "issue": 35,
+  "baseline_public_main": "2be18b38a3416c02d064f03235defc17a16af0b1",
+  "validated_code_head": "b8a0774",
+  "implementation_commits": [
+    "35498cc",
+    "b8a0774"
+  ],
+  "artifacts": {
+    "primary": {
+      "name": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL",
+      "path": "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL",
+      "files": [
+        {"name": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", "bytes": 49524185280, "mtime": "2026-12-19T22:54:26+01:00"},
+        {"name": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf", "bytes": 3858659584, "mtime": "2026-12-19T22:47:23+01:00"}
+      ],
+      "architecture": "nemochonk",
+      "tensors_total": 1048,
+      "tensors_shard1": 952,
+      "tensors_shard2": 96,
+      "dtype_totals": {"F32": 598, "Q8_0": 394, "MXFP4": 56},
+      "dtype_shard1": {"F32": 541, "Q8_0": 359, "MXFP4": 52},
+      "dtype_shard2": {"F32": 57, "Q8_0": 35, "MXFP4": 4}
+    },
+    "control": {
+      "name": "DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M",
+      "path": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+      "bytes": 10364416768,
+      "architecture": "deepseek2",
+      "tensors": 377,
+      "dtypes": {"F32": 108, "Q4_K": 229, "Q5_0": 14, "Q6_K": 13, "Q8_0": 13}
+    },
+    "positive_control": {
+      "name": "qwen2.5-1.5b-instruct-q4_0",
+      "path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+      "bytes": 1066227232,
+      "architecture": "qwen2",
+      "tensors": 339,
+      "dtypes": {"F32": 141, "Q4_0": 197, "Q6_K": 1}
+    }
+  },
+  "native": {
+    "upstream": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+    "tag": "b13531",
+    "patches": 17,
+    "changed_files": 30,
+    "manifest_sha256": "3fb01a724d1d60d63180556d6c6865e1090c952fe9b40e48cdb3240181fb24ea",
+    "patch_0017_sha256": "49622a060c4e6ffdd3ebf01edc44cb76929e262a5a8268c9408df2d95c607014",
+    "patch_0017_scope": "src/llama-kv-cache.cpp CPU paged-KV attention arithmetic only; upstream pin and C ABI unchanged",
+    "verify_series_exit": 0,
+    "verify_applied_exit": 0,
+    "hash_check_exit": 0
+  },
+  "contracts": {
+    "new_public_types": [],
+    "new_public_methods": ["TensorDescriptor::storage_geometry"],
+    "new_contract_version": null,
+    "public_existing_signatures_changed": false,
+    "exhaustive_public_enums_changed": false,
+    "c_abi_layout_changed": false,
+    "native_patch_changed": true,
+    "native_upstream_pin_changed": false,
+    "q5_0_from_dtype_fix": "DType::Q5_0 now maps to existing QuantFormat::Q5_0 (32/22 geometry)",
+    "mxfp4_geometry": "Additive TensorDescriptor::storage_geometry returns BlockSpec 32 values / 17 bytes; TensorDescriptor::quant_format() remains Err for MXFP4 and QuantFormat enum is unchanged"
+  },
+  "defects_fixed": [
+    {
+      "commit": "b8a0774",
+      "summary": "gguf::inspect rejected real MXFP4 (NemoChonk) and Q5_0 (DeepSeek) tensors",
+      "before_errors": [
+        "gguf error: tensor 'blk.3.ffn_down_exps.weight' dtype MXFP4 is unsupported by the inspection contract (NemoChonk shard 1)",
+        "gguf error: tensor 'blk.36.ffn_down_exps.weight' dtype MXFP4 is unsupported by the inspection contract (NemoChonk shard 2)",
+        "gguf error: tensor 'blk.3.ffn_down_exps.weight' dtype Q5_0 is unsupported by the inspection contract (DeepSeek)"
+      ],
+      "fix": "Map existing Q5_0 in QuantFormat::from_dtype; parse/inspect with checked dtype storage geometry including MXFP4 32/17; expose TensorDescriptor::storage_geometry; unit tests and opt-in real_model_artifacts test"
+    },
+    {
+      "commit": "35498cc",
+      "summary": "Real Qwen2.5 CPU paged-KV logits diverged from contiguous baseline on current b13531",
+      "before_failure": "paged_kv_native_real flash-f16 prompt logits max abs diff 0.5220971 > 0.0002",
+      "before_probe_diffs": {
+        "flash-f16": {"prompt": 0.522097111, "next": 0.552157879},
+        "flash-f32": {"prompt": 0.522097111, "next": 0.552157879},
+        "noflash-f16": {"prompt": 0.514564991, "next": 0.667016983},
+        "noflash-f32": {"prompt": 0.0, "next": 0.0}
+      },
+      "fix": "Additive native patch 0017 aligns CPU paged attention with current baseline arithmetic: F32 Q/softmax weights for F16 KV, mixed F16×F32/BF16×BF16 dots, graph-equivalent F32→F16 flash K/V cast, F32 flash V accumulation"
+    }
+  ],
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver": "620.85.02",
+    "compute_capability": "8.6",
+    "total_mib": 4096,
+    "visible_mib": 3690
+  },
+  "toolchain": {
+    "rust_tests": "1.88.0",
+    "rust_clippy_fmt": "1.100.1",
+    "gcc": "16.2.1",
+    "cuda": "13.5.37"
+  },
+  "results": {
+    "cpu_check_exit": 0,
+    "cuda_check_exit": 0,
+    "cpu_workspace": {
+      "top_level_passed": 622,
+      "top_level_failed": 0,
+      "top_level_ignored": 104,
+      "top_level_summaries": 62,
+      "test_binaries": 59,
+      "doc_test_blocks": 3,
+      "all_result_blocks": 78,
+      "all_block_passed": 638,
+      "all_block_ignored": 104
+    },
+    "cuda_workspace": {
+      "top_level_passed": 622,
+      "top_level_failed": 0,
+      "top_level_ignored": 104,
+      "top_level_summaries": 62,
+      "test_binaries": 59,
+      "doc_test_blocks": 3,
+      "all_result_blocks": 77,
+      "all_block_passed": 637,
+      "all_block_ignored": 104
+    },
+    "real_artifacts_cpu": {
+      "nemochonk_shard1": {"inspect": "passed", "bounded_cpu_decode": "passed", "paged_kv_gate": "rejected", "argmax": 1035, "max": 11.735593, "state_size_bytes": 56831117},
+      "nemochonk_shard2": {"inspect": "passed"},
+      "deepseek": {"inspect": "passed", "bounded_cpu_decode": "passed", "paged_kv_gate": "rejected", "argmax": 185, "max": 8.658740, "state_size_bytes": 277177},
+      "qwen25": {"inspect": "passed", "bounded_cpu_decode": "passed", "argmax": 330, "max": 10.322392, "state_size_bytes": 29389}
+    },
+    "real_artifacts_cuda_build": {
+      "nemochonk_shard1": {"inspect": "passed", "bounded_cpu_decode": "passed", "paged_kv_gate": "rejected", "bounded_cuda_offload_decode": "passed", "effective_gpu_layers": 1, "cuda0_model_bytes": 855650432, "cpu_mapped_model_bytes": 52507916848, "argmax": 1035, "max": 11.699488}
+    },
+    "paged_kv_cpu_real_qwen25": {
+      "paged_kv_native_real": {"passed": 1, "failed": 0, "flash_f16_diff": 0.0, "flash_f32_diff": 0.0, "noflash_f16_diff": 0.0, "noflash_f32_diff": 0.0, "reads": 7056, "writes": 168, "next_token": 12095},
+      "paged_kv_real": {"passed": 1, "failed": 0, "max_abs_diff": 0.0},
+      "paged_kv_execution": {"passed": 11, "failed": 0},
+      "streaming_native_real": {"passed": 1, "failed": 0, "dense_plus_paged_max_abs_diff": 0.0}
+    },
+    "real_streaming_expert_cpu": {
+      "nemochonk": {"passed": 2, "failed": 0, "dynamic_expert": {"layers": 28, "windows": 56, "native_consumptions": 1594, "prompt_diff": 0.0, "next_diff": 0.0, "corrupt_diff": 0.624766111}, "dense_plus_expert": {"dense_tensor": "blk.1.attn_q.weight", "dense_type": "q8_0", "dense_consume": 2, "expert_consume": 1594, "windows": 56, "dense_zero_diff": 1.854245901, "expert_zero_diff": 0.624766111}},
+      "deepseek": {"passed": 2, "failed": 0, "dynamic_expert": {"layers": 26, "windows": 52, "native_consumptions": 1290, "prompt_diff": 0.0, "next_diff": 0.0, "corrupt_diff": 15.699129105}, "dense_plus_expert": {"dense_tensor": "blk.1.attn_q.weight", "dense_type": "q4_K", "dense_consume": 2, "expert_consume": 1290, "windows": 52, "dense_zero_diff": 3.065717936, "expert_zero_diff": 15.699129105}}
+    },
+    "rtx3050": {
+      "cuda_paged_kv_real": {"passed": 6, "failed": 0, "real_qwen25": {"prompt_diff": 0.304083824, "prompt_spread": 0.318765879, "overlaps": [10, 10, 8, 10], "remap_diffs": [0.0, 0.0, 0.0, 0.0], "corruption_diff": 11.664314270, "reads": 12096, "writes": 224, "metadata_bytes": 517504}},
+      "cuda_paged_kv_ownership_real": {"passed": 10, "failed": 0},
+      "verify_sh_cuda_exit": 0,
+      "verify_sh_cuda_suites": {"accelerator_probe_smoke": {"passed": 1, "failed": 0}, "gpu_offload_smoke": {"passed": 1, "failed": 0}, "forge_staging_ignored": {"passed": 11, "failed": 0, "filtered": 2}}
+    },
+    "fmt_exit": 0,
+    "rustdoc_exit": 0,
+    "doc_links": {"checked": 955, "files": 168, "missing": 0},
+    "fixtures": "28 structural files and 5 model hashes verified",
+    "native_pin_verify_exit": 0,
+    "diff_check_exit": 0,
+    "clippy_standard_exit": 0,
+    "clippy_standard_warning_lines": {"lib": 7, "ownership_test": 1},
+    "clippy_strict_exit": 101,
+    "clippy_strict_library_errors": 7
+  },
+  "not_run": [
+    "full-model NemoChonk or DeepSeek GPU execution/offload (artifact sizes 50 GB / 9.7 GB exceed RTX 3050 visible ~3.7 GiB VRAM)",
+    "model-level GPU paged-KV for NemoChonk and DeepSeek (rejected fail-closed outside native standard-attention llama/qwen2/qwen2moe scope; NemoChonk hybrid/SSM, DeepSeek deepseek2/MLA)",
+    "end-to-end generation, quality/sampling/chat-template behavior, long-context/large-batch inference, throughput/VRAM benchmarks or manual validation",
+    "hardware device-loss/reset/soak, arbitrary CUDA allocator OOM/fault injection",
+    "MXFP4/Q5_0 scalar reference decoders or new QuantFormat enum variant",
+    "RAMforge/RAMforge Studio adoption or edits"
+  ],
+  "limitations": [
+    "Bounded one-token CPU decode is native model execution/logits evidence, not an end-to-end inference/quality claim.",
+    "NemoChonk CUDA evidence is a bounded one-layer partial offload (855,650,432 CUDA0 model bytes) with finite argmax; it does not claim full-model GPU execution or throughput.",
+    "The RTX 3050 real Qwen2.5 CUDA paged-KV test validates argmax/top-10 overlap/top-k/append/remap/corruption within the allowed flash-vs-nonflash spread; prompt_diff 0.304083824 is not bitwise parity.",
+    "TensorDescriptor::quant_format() returns Err for MXFP4 because QuantFormat is an exhaustive public enum kept unchanged; use storage_geometry() for MXFP4 32/17 geometry.",
+    "Strict Clippy -D warnings remains blocked by the same 7 pre-existing library diagnostics; standard Clippy is clean with those warnings.",
+    "Artifact files were not modified and no unrelated GPU workload was interrupted."
+  ]
+}

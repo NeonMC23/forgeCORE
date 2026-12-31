@@ -14,6 +14,17 @@
 > manual validation **NOT TESTED** remain. Evidence:
 > [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
+> **Real-model validation update (2026-12-31, FC-REAL-MODEL-VALIDATION):**
+> The external-model Qwen2.5 real-model test is now validated on CPU and
+> RTX 3050; real Qwen2.5 CPU paged-KV exposed and fixed a current-baseline
+> arithmetic divergence via additive native patch 0017 (17 patches / 30 files;
+> exact `0.000000000` flash/no-flash F16/F32 parity). NemoChonk and DeepSeek
+> real artifacts were inspected/load-tested and their model-level paged-KV
+> context creation rejects fail-closed as outside the standard-attention
+> llama/qwen2/qwen2moe scope; full-model GPU execution is blocked by 4 GiB
+> VRAM. See
+> [`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md).
+
 > **Update (2026-12-27, FC-PAGED-FORK-01):** B1 / `FC-STAB-D01` populated
 > model-level fork is now implemented as a provider-owned native transaction
 > (`llama_context_paged_kv_fork_sequence`, patch 0015) exposed through the

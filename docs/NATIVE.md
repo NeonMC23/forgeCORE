@@ -51,10 +51,10 @@ checkout, verifies/skips an already-applied series, and rebuilds incrementally.
 See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
 series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-**Current series (2026-12-28, N2.2 baseline + N2.3 assurance +
-FC-PAGED-FORK-01 + FC-PAGED-KV-B3):**
-**16 ordered patches / 30 changed files**, manifest SHA-256
-`68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`, on pinned
+**Current series (2026-12-31, N2.2 baseline + N2.3 assurance +
+FC-PAGED-FORK-01 + FC-PAGED-KV-B3 + FC-REAL-MODEL-VALIDATION):**
+**17 ordered patches / 30 changed files**, manifest SHA-256
+`3fb01a724d1d60d63180556d6c6865e1090c952fe9b40e48cdb3240181fb24ea`, on pinned
 target tag **`b13531`** `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated
 from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`). Patches 0001–0014
 are the N2.2/N2.3 semantically re-authored target series (split model
@@ -65,29 +65,40 @@ detection fixes). Additive patch 0015 adds atomic model-level populated GPU
 paged-KV sequence fork (`llama_context_paged_kv_fork_sequence`); additive patch
 0016 adds atomic model-level expert group bind/replace/unbind
 (`llama_context_stream_bind_expert_group`,
-`llama_context_stream_unbind_expert_group`). Raw `forge-sys` mirrors/probes
-cover the additive symbols. N2.3 historical validation: clean CPU/CUDA builds
-pass; workspace CPU **547/0/78**; RTX 3050 hardware suites **44/44** (staging
-11/11, gpu_foundation_cuda 7/7, CUDA native 26/26 incl. 5 applicable paged-KV
-tests with mixed multi-sequence assertion; Qwen2.5 model-env test skipped);
-strict Clippy/fmt/rustdoc pass. See
+`llama_context_stream_unbind_expert_group`); additive patch 0017 aligns CPU
+paged-attention arithmetic with the current `b13531` baseline (see
+[`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md)).
+Raw `forge-sys` mirrors/probes cover the additive symbols. N2.3 historical
+validation: clean CPU/CUDA builds pass; workspace CPU **547/0/78**; RTX 3050
+hardware suites **44/44** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native
+26/26 incl. 5 applicable paged-KV tests with mixed multi-sequence assertion;
+Qwen2.5 model-env test skipped); strict Clippy/fmt/rustdoc pass. See
 [`docs/evidence/N23_PROVIDER_ASSURANCE_2026-12-22/`](evidence/N23_PROVIDER_ASSURANCE_2026-12-22/README.md),
 [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md),
 [`docs/PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
 [`docs/NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
-**FC-PAGED-FORK-01 and FC-PAGED-KV-B3 validation was executed on 2026-12-31**
-on the exact 16-patch / 30-file series: fresh CPU and CUDA 13.5 native builds,
-workspace **589/0/90** each and RTX 3050 suites **53/0** including populated
-fork and expert-group atomicity; see
+**FC-PAGED-FORK-01, FC-PAGED-KV-B3 and patch 0017 validation was executed on
+2026-12-31** on the exact 17-patch / 30-file series: fresh CPU and CUDA 13.5
+native builds, workspace **622/0/104** top-level each and RTX 3050 paged-KV
+suites **16/0** including populated fork, expert-group atomicity and real
+Qwen2.5 CUDA paged-KV; see
 [`docs/evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)
+and [`docs/evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md)
 (published historical campaigns remain in
 [`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
 and [`docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md)).
-Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13/14/15 patches
-or 29/30 files describe their milestone state.
+Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13/14/15/16
+patches or 29/30 files describe their milestone state.
 
 The tracked series adds several narrow capabilities:
 
+- **CPU paged-attention baseline parity (patch 0017, 2026-12-31):**
+  `src/llama-kv-cache.cpp` paged CPU attention keeps F32 query vectors/softmax
+  weights for F16 KV, uses mixed F16-storage × F32-query and BF16×BF16 dots,
+  emulates the flash graph's F32→F16 K/V cast and accumulates flash V in F32.
+  Fixes real-model logits divergence introduced by the current baseline's
+  arithmetic; no ABI or changed-file count change. Validated on real Qwen2.5
+  CPU paged-KV (`0.000000000` parity) and RTX 3050 CUDA paged-KV.
 - **Atomic model-level populated GPU paged-KV fork (patch 0015, 2026-12-27):**
   `llama_context_paged_kv_fork_sequence` shares a source sequence's block
   table/refs and copies its cell/position membership into the destination

@@ -1,6 +1,19 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation; 2026-12-31 full B1/B2/B3/D08/D09/D10 validation on CPU/CUDA/RTX 3050).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation; 2026-12-31 full B1/B2/B3/D08/D09/D10 validation on CPU/CUDA/RTX 3050; 2026-12-31 FC-REAL-MODEL-VALIDATION real Qwen2.5 parity patch 0017).
+
+> **Real-model validation update (2026-12-31, FC-REAL-MODEL-VALIDATION):**
+> Real Qwen2.5-1.5B CPU native paged-KV exposed a current-baseline arithmetic
+> divergence (flash/F16 logits off by ~0.52) not caught by the tiny fixture.
+> Additive native patch 0017 fixes paged CPU attention to keep F32
+> Q/softmax weights for F16 KV, use mixed F16×F32/BF16×BF16 dots, mirror the
+> flash graph's F32→F16 K/V cast and accumulate flash V in F32. Real Qwen2.5
+> now matches contiguous baseline `0.000000000` for flash/no-flash F16/F32
+> and `streaming_native_real` combined dense+paged; RTX 3050
+> `cuda_paged_kv_real` **6/0** includes the real Qwen model-level test. Real
+> NemoChonk (hybrid/SSM) and DeepSeek (MLA) reject model-level paged-KV
+> fail-closed as documented scope. See
+> [`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md).
 
 > **Validation update (2026-12-31):** the full FC-PAGED-KV series (B1/B2/B3/
 > D08/D09/D10) was validated on isolated CPU and CUDA 13.5 native builds
@@ -51,7 +64,7 @@ Validated native scope:
   busy lifecycle validation;
 - flash-attention enabled and disabled paths match the contiguous baseline
   bitwise on the validated deterministic and real-model cases (including
-  F16/BF16 CPU dot/softmax/tinyBLAS-equivalent arithmetic).
+  F16/BF16 CPU dot/softmax/baseline arithmetic after native patch 0017).
 
 R12.1 adds the `forge_core::gpu::backend` R12.0↔ggml integration boundary
 with explicit device mapping, separate buffer/stream/event ownership and safe
