@@ -72,9 +72,12 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   **FC-PAGED-KV-COMPILE-25 correction (2026-12-31):** forgeCORE issue #25's
   five B2 mirror-integrity compile errors are corrected in source at
   `ba4c740` (operation-label lifetime and observation-borrow overlap only; no
-  public API, contract, B1/B2/B3/D08 semantics or native change). Validation is
-  still **NOT EXECUTED**; RAMforge must separately pin and validate a published
-  revision before treating integration as unblocked.
+  public API, contract, B1/B2/B3/D08 semantics or native change), with
+  follow-up all-target test compile fixes at `954bbb6`. CPU check, Clippy and
+  workspace/contract/unit validation passed against a separated temporary
+  16-patch CPU native tree; **GPU/CUDA hardware validation remains deferred**.
+  RAMforge must separately pin and validate a published revision before
+  treating integration as unblocked.
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,

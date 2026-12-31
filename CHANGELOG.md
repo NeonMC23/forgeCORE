@@ -18,20 +18,28 @@ and release policy.
   while preserving detail strings, first-detail priority and `Inconsistent`
   verdicts. No public API, contract version, B1/B2/B3/D08 transaction/safety
   semantics, lease/retention/quarantine rule or native patch/ABI/pin changed.
-- **Tests added (unrun):** unit coverage in `context/gpu_paged_kv.rs` for
-  runtime operation labels, both initial count-mismatch detail paths and the
-  matching-count coherent outcome.
+- **Tests and all-target compile follow-up:** unit coverage in
+  `context/gpu_paged_kv.rs` covers runtime operation labels, both initial
+  count-mismatch detail paths and the matching-count coherent outcome. The
+  follow-up commit also adds `Debug` derives to crate-private staged
+  expert-group types used by test assertions, corrects the expert-group stale
+  generation test input/expectation to `InvalidState`, and fixes two ignored
+  ownership-test calls to unit-returning `Context::synchronize`; no public API
+  or behavior changed.
 
 ### Validation
 
-- **NOT EXECUTED in this campaign (deferred):** compilation, Clippy,
-  native replay/build, ABI probes, tests, benchmarks, hardware checks, GPU
-  workloads and verification scripts were not run; only static
-  `rustfmt --check` and `git diff --check` were run. Manual validation **NOT
-  TESTED**. See
+- **Executed CPU validation (2026-12-31):** against a separated temporary
+  16-patch CPU native tree, `cargo check --workspace --all-targets` exit 0;
+  Clippy exit 0 with 0 errors and 11 pre-existing warning lines; paged-KV unit
+  tests 4/0, expert-group tests 14/0, paged-KV CPU contract 3/0,
+  `public_api_contract` 6/0; `forge-core --lib` 215 passed / 0 failed / 5
+  ignored; workspace 576 passed / 0 failed / 90 ignored across 61 test
+  binaries; native pin/patches verified exit 0; rustfmt/diff/docs/fixture
+  checks exit 0. See
   [`docs/evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](docs/evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
-  RAMforge integration remains unconfirmed until authorized compilation/tests
-  and separate consumer adoption.
+  **GPU/CUDA hardware validation remains deferred / NOT TESTED**; RAMforge
+  adoption is a separate consumer step.
 
 ## Unreleased — FC-PAGED-KV-D08 Transactional copy and COW destination bytes (2026-12-28)
 

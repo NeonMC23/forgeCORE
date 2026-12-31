@@ -182,8 +182,10 @@ While a model-level GPU paged-KV session is active:
   `context/gpu_paged_kv.rs`. The operation-label helper now accepts `&str` and
   the count checks snapshot fields before mutating the observation; exact
   details, verdicts, public APIs/contracts and B1/B3/D08 semantics are
-  unchanged. Correction `ba4c740` and new unit tests are **unvalidated**;
-  compilation/tests/hardware checks are NOT EXECUTED. See
+  unchanged. Correction `ba4c740` plus follow-up all-target test fixes
+  `954bbb6` passed CPU workspace/check/Clippy/unit/contract validation on a
+  separated temporary 16-patch CPU native tree; **GPU/CUDA hardware validation
+  remains deferred / NOT TESTED**. See
   [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
 
 ### Transactional copy and COW destination bytes (FC-PAGED-KV-D08, 2026-12-28)

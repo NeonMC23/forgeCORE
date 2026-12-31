@@ -5,13 +5,13 @@
 [#25](https://github.com/NeonMC23/forgeCORE/issues/25)
 **Baseline public `main`:**
 `5e805850d0e1eed7a5d6023e69f474b028791665` (FC-PAGED-KV-D08)
-**Branch:** `fix/issue-25-paged-kv-compile`
-**Status:** source correction and unexecuted regression tests committed;
-**compilation, native patch replay/build, ABI probes, tests, Clippy,
-benchmarks, verification scripts, hardware checks, GPU workloads and RAMforge
-integration validation NOT EXECUTED** under explicit task constraints. Manual
-validation **NOT TESTED**. Evidence class: source inspection + static
-formatting/diff hygiene only.
+**Branch:** `fix/fc25-paged-kv-compile` (follow-up validation on published
+`fix/issue-25-paged-kv-compile`)
+**Status:** B2 compile correction (`ba4c740`) and follow-up all-target compile
+fixes (`954bbb6`) committed; **CPU check, Clippy, focused unit/contract tests,
+library tests and full workspace tests PASSED** in the follow-up campaign
+(section 7). **GPU/CUDA hardware validation remains deferred / NOT TESTED**;
+RAMforge adoption is separate.
 
 ## 1. Reported failure
 
@@ -157,3 +157,58 @@ performed here.
 - **D08 deferred validation:** the previously documented D08 compilation,
   native replay, hardware failure-injection and performance/memory risks are
   unchanged and still unverified.
+
+## 7. Executed CPU validation and all-target compile follow-up (2026-12-31)
+
+Sections 1–6 preserve the original source-only publication record. This
+addendum records the subsequent authorized CPU validation and the additional
+all-target compile corrections found after `ba4c740`:
+
+- Baseline `cargo check --workspace --all-targets --offline --locked` at
+  public `5e80585` failed with the five `forge-core` library errors plus three
+  test-target errors: `PreparedExpertBindGroup` / `PreparedExpertUnbindGroup`
+  lacked `Debug` for `expect_err` formatting, and the expert-group test
+  asserted nonexistent `GpuError::NotBound(_)` instead of the existing
+  `GpuError::InvalidState` mapping.
+- Follow-up commit `954bbb6` adds `#[derive(Debug)]` to the crate-private
+  staged expert-group types, corrects the unbound-member assertion/input to
+  exercise stale generation with resource `181`/generation `2` (resource
+  `182`/generation `2` tripped duplicate-ID validation first), and removes
+  `.unwrap()` from two ignored ownership-test calls to `Context::synchronize`
+  (which returns `()`). No public API, native patch/ABI, safety invariant or
+  behavior changed.
+- The canonical sibling native tree was not modified; CPU validation used the
+  separated temporary 16-patch tree `/var/tmp/ramforge-native-n50-cpu16`
+  (manifest `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`).
+
+Executed on the rebased branch `fix/fc25-paged-kv-compile` (`954bbb6`):
+
+- `cargo check --workspace --all-targets --offline --locked`: **exit 0**.
+- `cargo test -p forge-core --lib context::gpu_paged_kv::tests --offline --locked`:
+  **4 passed / 0 failed**.
+- `cargo test -p forge-core --lib gpu::expert::tests --offline --locked`:
+  **14 passed / 0 failed**.
+- `cargo test -p forge-core --test gpu_paged_kv_cpu_contract --offline --locked`:
+  **3 passed / 0 failed**.
+- `cargo test -p forge-core --test public_api_contract --offline --locked`:
+  **6 passed / 0 failed**.
+- `cargo test -p forge-core --lib --offline --locked`: **215 passed / 0
+  failed / 5 ignored** (plus child-process test invocations reported within
+  the run).
+- `cargo test --workspace --offline --locked`: **576 passed / 0 failed / 90
+  ignored across 61 test binaries** (74 result blocks including 13 nested
+  child-process runs).
+- `cargo clippy --workspace --all-targets --offline --locked`: **exit 0, 0
+  errors**, 11 pre-existing warning lines (manual saturating arithmetic, large
+  error variants, range loop); none introduced by this follow-up.
+- `rustfmt --edition 2021 --config skip_children=true --check` on touched Rust
+  files: exit 0; `git diff --check`: exit 0;
+  `FORGE_LLAMA_DIR=/var/tmp/ramforge-native-n50-cpu16 sh scripts/verify-native-pin.sh`:
+  exit 0; `sh scripts/check-docs.sh`: exit 0 (804 links, 0 missing);
+  `sh scripts/check-fixtures.sh`: exit 0.
+
+**Deferred / Not tested:** CUDA/GPU workloads, RTX paged-KV/expert scenarios,
+CUDA native rebuild/artifact digest verification, benchmarks, hardware fault
+injection and manual validation. ForgeCORE CPU compile/test health is
+validated; RAMforge pin adoption and integrated validation are a separate
+consumer step.

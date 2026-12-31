@@ -232,9 +232,11 @@ diagnostics confined to this module's mirror-integrity implementation:
   `Inconsistent` verdict.
 
 No public API, contract version, mirror-coherence invariant, guard, native
-patch/ABI/pin, B1/B3 or D08 byte-transaction/safety behavior changed. New
-unit tests covering non-static operation labels and count-mismatch/coherent
-outcomes are **unrun**; compilation, Clippy, native replay/build, tests,
-hardware/GPU workloads and verification scripts remain **NOT EXECUTED** and
-manual validation **NOT TESTED**. See
+patch/ABI/pin, B1/B3 or D08 byte-transaction/safety behavior changed. Follow-up
+all-target compile fixes (`954bbb6`) cover crate-private staged expert-group
+`Debug`, corrected unbound/stale-generation tests and unit-returning
+`synchronize` calls. CPU validation passed: workspace/all-targets check,
+Clippy 0 errors, paged-KV unit 4/0, expert-group 14/0, CPU/API contracts 3/0
+and 6/0, `forge-core --lib` 215/0/5, workspace 576/0/90; native pin/patches
+verified. **GPU/CUDA hardware validation remains deferred / NOT TESTED.** See
 [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).

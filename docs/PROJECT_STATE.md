@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-31 (FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction on public baseline `5e805850d0e1eed7a5d6023e69f474b028791665`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; earlier FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-COMPILE-25 and D08 validation deferred)<br>
+**As of:** 2026-12-31 (FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction on public baseline `5e805850d0e1eed7a5d6023e69f474b028791665`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; CPU compile/tests validated on the follow-up tree, GPU/hardware validation still deferred; earlier FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, D08 validation deferred)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -48,11 +48,17 @@ recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
   16-patch / 30-file series and manifest remain unchanged. D08 continues to
   distinguish proven rollback (`FailedRolledBack`) from unproven recovery
   (`FailedRetained`/`ProcessRestart`); no new validation claim is made.
-- **Validation status:** NOT EXECUTED in this campaign (only static
-  `rustfmt --check` and `git diff --check`); new unit tests are unrun; manual
-  validation **NOT TESTED**. Compilation/runtime validation and RAMforge pin
-  adoption/integration validation remain required before claiming issue #25 is
-  resolved in practice. See
+- **Validation status (executed CPU follow-up):** with a separated temporary
+  16-patch CPU native tree, `cargo check --workspace --all-targets` exit 0;
+  Clippy exit 0/0 errors (11 pre-existing warning lines); paged-KV unit tests
+  4/0, expert-group 14/0, paged-KV CPU contract 3/0, API contract 6/0;
+  `forge-core --lib` 215/0/5; workspace 576/0/90 across 61 test binaries;
+  native pin verification/rustfmt/diff/docs/fixtures exit 0. Follow-up
+  `954bbb6` additionally fixed all-target test compile errors (staged
+  expert-group `Debug` derives, corrected unbound/stale-generation test and
+  two unit-returning `synchronize` calls); no public API or native change.
+  **GPU/CUDA hardware validation remains deferred / NOT TESTED**; RAMforge pin
+  adoption/integration validation is a separate consumer step. See
   [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
 
 ## FC-PAGED-KV-D08 Transactional paged-KV copy and COW destination bytes (2026-12-28; provider capability, validation deferred)
