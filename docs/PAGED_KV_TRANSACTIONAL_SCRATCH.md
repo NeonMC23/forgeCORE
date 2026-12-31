@@ -16,6 +16,14 @@ files**, manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
 **Evidence:** [`evidence/FC_PAGED_KV_D09_2026-12-31/README.md`](evidence/FC_PAGED_KV_D09_2026-12-31/README.md).
 
+**D10 update (2026-12-31):** pressure-aware reclaim-and-single-retry on typed
+`OutOfMemory` is documented in
+[`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md).
+Idle same-device/placement cached buffers may be reclaimed outside the pool
+lock when a fresh scratch allocation fails with typed OOM; active/forgotten/
+quarantined resources are never touched and non-OOM errors never retry. D09
+pool/lease/staging guarantees remain unchanged.
+
 ## 1. Investigation result
 
 D08 made copy/COW destination bytes transactional by staging a device-local
@@ -78,7 +86,11 @@ exclusive `GpuScratchLease` handles used by paged-KV byte transactions:
   additive `GpuPagedKvScratchObservation` and read-only
   `GpuPagedKv::scratch_pool_observation` /
   `Context::gpu_paged_kv_scratch_pool_observation` expose these facts under
-  `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`. Cached buffers remain
+  `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`, with D10 additive
+  pressure counters (`allocation_retries`, `allocation_retry_failures`,
+  `pressure_reclaim_events`, `pressure_reclaimed_buffers`,
+  `pressure_reclaimed_bytes`) under
+  `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1`. Cached buffers remain
   runtime-owned allocations, so they remain visible in R12.0
   `GpuRuntimeStats::current_owned_bytes` and high-water accounting. The pool is
   dropped with its paged-KV session; active operations hold a pool reference

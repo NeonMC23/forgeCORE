@@ -86,6 +86,15 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   `set_gpu_paged_kv_scratch_cache_limit` let consumers observe and bound idle
   retention without changing active transactions or D08 failure semantics.
   CPU validation passed; GPU/CUDA hardware validation remains deferred.
+  **FC-PAGED-KV-D10 pressure update (2026-12-31):** on typed
+  `GpuError::OutOfMemory` only, idle same-device/placement cached scratch
+  buffers are reclaimed outside the pool lock and one bounded allocation retry
+  is attempted; active/forgotten/quarantined/transaction-retained resources are
+  never reclaimed and non-OOM errors never retry. Additive
+  `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1` and
+  `GpuPagedKvScratchObservation` retry/reclamation/failure counters expose
+  pressure behavior; source-only/unvalidated, no measured VRAM/performance
+  claim.
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,

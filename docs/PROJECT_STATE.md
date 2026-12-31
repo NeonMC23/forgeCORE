@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-31 (FC-PAGED-KV-D09 transactional scratch resource management on public baseline `10ed781afb45f712b7628a8b024ed6c9d2a79a70`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; CPU check/Clippy/unit/contract/workspace validated, GPU/hardware validation deferred; earlier FC-PAGED-KV-COMPILE-25/FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below)<br>
+**As of:** 2026-12-31 (FC-PAGED-KV-D10 pressure-aware scratch reclamation on public baseline `5a77040d6bc5fa2d6483ea38f02369a165cbc01f`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; source-only/unvalidated under explicit constraint; earlier FC-PAGED-KV-D09/FC-PAGED-KV-COMPILE-25/FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,31 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-PAGED-KV-D10 Pressure-aware transaction scratch reclamation (2026-12-31; source-only, unvalidated)
+
+- **Added:** bounded OOM reclamation in `GpuScratchPool::acquire`. On typed
+  `GpuError::OutOfMemory` only, and only while runtime/process remain healthy,
+  matching idle cached buffers for the requested device and placement are
+  removed under the pool lock, dropped outside the lock, and one allocation
+  retry is attempted. No idle match means no retry; non-OOM/device-state
+  failures never retry; a second OOM ends the attempt. Active, forgotten,
+  quarantined and transaction-retained buffers are never in the idle cache and
+  are never touched. D08 staging/fail-closed semantics and D09 lease/cache
+  behavior are unchanged.
+- **Additive contract/API:** `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION
+  = 1`; additive non-exhaustive observation counters
+  `allocation_retries`, `allocation_retry_failures`,
+  `pressure_reclaim_events`, `pressure_reclaimed_buffers`,
+  `pressure_reclaimed_bytes` on `GpuPagedKvScratchObservation`. Existing
+  signatures/layouts, B1/B2/B3/D08/D09 contracts and native 16-patch/30-file
+  provenance are unchanged.
+- **Validation status:** **NOT EXECUTED** (no compilation, tests, Clippy,
+  benchmarks, verification scripts or GPU workloads) under explicit task
+  constraint; new unit/failure-injection tests are unexecuted and no measured
+  VRAM/performance improvement is claimed. See
+  [`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md) and
+  [`evidence/FC_PAGED_KV_D10_2026-12-31/README.md`](evidence/FC_PAGED_KV_D10_2026-12-31/README.md).
 
 ## FC-PAGED-KV-D09 Transactional scratch resource management (2026-12-31; CPU validated, GPU deferred)
 

@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validation deferred; 2026-12-28 FC-PAGED-KV-B3 adds additive native patch 0016/C symbols for atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and `GpuOperationSafetyState::FailedRolledBack` for transactional paged-KV copy/COW destination bytes with no native change, validation deferred; 2026-12-31 FC-PAGED-KV-D09 adds additive bounded paged-KV scratch-pool observation/cache-limit APIs and contract constant with no native change, CPU validated and GPU validation deferred).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validation deferred; 2026-12-28 FC-PAGED-KV-B3 adds additive native patch 0016/C symbols for atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and `GpuOperationSafetyState::FailedRolledBack` for transactional paged-KV copy/COW destination bytes with no native change, validation deferred; 2026-12-31 FC-PAGED-KV-D09 adds additive bounded paged-KV scratch-pool observation/cache-limit APIs and contract constant with no native change, CPU validated and GPU validation deferred; 2026-12-31 FC-PAGED-KV-D10 adds pressure-aware OOM reclaim/retry of idle scratch buffers and additive observation counters/contract constant with no native change, unvalidated).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -437,11 +437,20 @@ lockstep.
   `Context::set_gpu_paged_kv_scratch_cache_limit`; D08 pre-images reuse bounded
   per-session scratch leases without changing existing signatures/layouts,
   B1/B2/B3/D08 semantics or native provenance; CPU validated, GPU validation
-  deferred. See
+  deferred. **FC-PAGED-KV-D10 (additive, 2026-12-31, no native change):**
+  `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1` and additive
+  `GpuPagedKvScratchObservation` counters `allocation_retries`,
+  `allocation_retry_failures`, `pressure_reclaim_events`,
+  `pressure_reclaimed_buffers`, `pressure_reclaimed_bytes`; on typed
+  `OutOfMemory` only, idle same-device/placement cached buffers are dropped
+  outside the pool lock and one bounded allocation retry is attempted.
+  Active/forgotten/quarantined resources are never reclaimed; non-OOM errors
+  never retry; source-only/unvalidated. See
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md),
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md),
   [`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md),
+  [`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md),
   [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md)
   and [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).
 - **R15 native operation safety (contract version 1):**

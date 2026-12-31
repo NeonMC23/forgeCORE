@@ -20,7 +20,10 @@ bounded per-session reusable pool instead of being freshly allocated for every
 transaction; see
 [`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md).
 All D08 destination-byte, restore, dirty-range, synchronization and fail-closed
-guarantees described below are unchanged.
+guarantees described below are unchanged. D10 pressure-aware reclaim/retry of
+idle D09 scratch buffers is documented in
+[`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md); it
+occurs only before staging commits and never weakens these guarantees.
 
 ## 1. Investigation result
 

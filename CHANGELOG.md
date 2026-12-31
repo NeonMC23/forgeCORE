@@ -5,6 +5,32 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-KV-D10 Pressure-aware transaction scratch reclamation (2026-12-31)
+
+### Added
+
+- **Bounded OOM reclamation (additive contract version 1, no native/API break):**
+  `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1` and additive
+  `GpuPagedKvScratchObservation` counters `allocation_retries`,
+  `allocation_retry_failures`, `pressure_reclaim_events`,
+  `pressure_reclaimed_buffers`, `pressure_reclaimed_bytes`. On typed
+  `GpuError::OutOfMemory` only, `GpuScratchPool::acquire` reclaims idle cached
+  buffers matching the requested device/placement outside the pool lock and
+  performs one bounded allocation retry. Non-OOM/device-state failures never
+  retry; active/forgotten/quarantined/transaction-retained buffers are never
+  reclaimed; D08 staging/fail-closed and D09 lease/cache guarantees remain
+  unchanged.
+
+### Validation
+
+- **NOT EXECUTED under explicit constraint:** compilation, tests, Clippy,
+  benchmarks, ABI probes, native patch replay/build, verification scripts and
+  GPU workloads were not run; new unit/failure-injection tests are unexecuted.
+  No measured VRAM or performance claim. See
+  [`docs/PAGED_KV_PRESSURE_RECLAMATION.md`](docs/PAGED_KV_PRESSURE_RECLAMATION.md)
+  and
+  [`docs/evidence/FC_PAGED_KV_D10_2026-12-31/README.md`](docs/evidence/FC_PAGED_KV_D10_2026-12-31/README.md).
+
 ## Unreleased — FC-PAGED-KV-D09 Transactional scratch resource management (2026-12-31)
 
 ### Added

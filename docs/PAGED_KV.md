@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes, validation deferred; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool, CPU validated/GPU deferred).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes, validation deferred; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool, CPU validated/GPU deferred; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation, source-only/unvalidated).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -232,6 +232,23 @@ signatures/layouts, B1/B2/B3/D08 `FailedRolledBack` versus
 unchanged. CPU check/Clippy/unit/contract/workspace validation passed (see
 evidence); **CUDA/GPU hardware validation remains deferred/NOT TESTED**. See
 [`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md).
+
+### Pressure-aware transaction scratch reclamation (FC-PAGED-KV-D10, 2026-12-31)
+
+Additive `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1` adds a
+bounded pressure response to D09 `GpuScratchPool::acquire`: when a fresh
+scratch allocation returns typed `GpuError::OutOfMemory` and idle cached
+buffers exist for the same device/placement, those idle buffers are removed
+under the pool lock, dropped outside the lock and one allocation retry is
+attempted. Non-OOM errors and unhealthy/shutdown states do not retry; active,
+forgotten, quarantined and transaction-retained resources are never in the
+idle cache and are never reclaimed. `GpuPagedKvScratchObservation` adds
+`allocation_retries`, `allocation_retry_failures`,
+`pressure_reclaim_events`, `pressure_reclaimed_buffers` and
+`pressure_reclaimed_bytes`; no existing signatures/contracts or D08/D09
+staging/lease/fail-closed guarantees change. Source-only/unvalidated; no
+measured VRAM/performance claim. See
+[`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md).
 
 ### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)
 
