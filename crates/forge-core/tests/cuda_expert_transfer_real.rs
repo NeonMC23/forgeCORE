@@ -519,14 +519,22 @@ fn expert_transfer_multiple_jobs_retain_distinct_resources_and_complete() {
         accounting.submitted_bytes - before_accounting.submitted_bytes,
         bytes_a as u64 + bytes_b as u64
     );
+    // A later submission polls prior native operations, so the first fast H2D
+    // copy may already be promoted to completed before this snapshot. Both
+    // submitted operations must still be accounted exactly once.
+    let completed_delta = accounting
+        .completed_operations
+        .saturating_sub(before_accounting.completed_operations);
+    let inflight_delta = accounting
+        .inflight_operations
+        .saturating_sub(before_accounting.inflight_operations);
+    assert_eq!(completed_delta + inflight_delta, 2);
+    assert!(completed_delta <= 2);
     assert_eq!(
-        accounting.inflight_operations - before_accounting.inflight_operations,
-        2
+        accounting.failed_operations,
+        before_accounting.failed_operations
     );
-    assert_eq!(
-        accounting.completed_operations,
-        before_accounting.completed_operations
-    );
+    assert_eq!(accounting.unknown_bytes, before_accounting.unknown_bytes);
     assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
 
     // Complete the second job first; the first job remains unresolved until observed.
