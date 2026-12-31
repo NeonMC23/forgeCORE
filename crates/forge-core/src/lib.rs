@@ -87,14 +87,14 @@ pub use gguf::{
 pub use gpu::async_exec::{
     GpuAsyncOperation, GpuAsyncState, GpuAsyncTensor, GPU_ASYNC_EXECUTION_CONTRACT_VERSION,
 };
-pub use gpu::cancellation::{
-    GpuCancellableSubmission, GpuCancellationOutcome, GpuCancellationRequest,
-    GPU_CANCELLATION_CONTRACT_VERSION,
-};
 pub use gpu::backend::{
     GpuGgmlBackendCaps, GpuGgmlContextModel, GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState,
     GpuGgmlIdentityMatch, GpuGgmlIntegration, GpuGgmlIntegrationStatus, GpuGgmlResourceContract,
     GpuGgmlSession, GpuGgmlSynchronization,
+};
+pub use gpu::cancellation::{
+    GpuCancellableSubmission, GpuCancellationOutcome, GpuCancellationRequest,
+    GPU_CANCELLATION_CONTRACT_VERSION,
 };
 pub use gpu::expert::{
     GpuExpertBufferDescriptor, GpuExpertStreaming, GpuExpertUploadReport,

@@ -979,12 +979,9 @@ impl GpuExpertTransferJob {
             Ok(GpuExpertTransferState::Pending) => {
                 let worker = std::thread::Builder::new()
                     .name("forge-expert-transfer-abandon".to_string())
-                    .spawn(move || loop {
-                        match self.query() {
-                            Ok(GpuExpertTransferState::Pending) => {
-                                std::thread::sleep(Duration::from_micros(100));
-                            }
-                            _ => break,
+                    .spawn(move || {
+                        while let Ok(GpuExpertTransferState::Pending) = self.query() {
+                            std::thread::sleep(Duration::from_micros(100));
                         }
                     });
                 match worker {
