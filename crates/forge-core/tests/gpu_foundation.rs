@@ -2,10 +2,11 @@ use std::time::Duration;
 
 use forge_core::streaming::StreamingResourceKind;
 use forge_core::{
-    GpuBackend, GpuBindingState, GpuCapability, GpuDeviceId, GpuDeviceKind, GpuError,
-    GpuEventState, GpuLeaseMode, GpuMemoryAccess, GpuMemoryOwnership, GpuMemoryPlacement,
-    GpuResourceKind, GpuRuntime, GpuStreamKind, GpuStreamState, GpuTransferEndpoint,
-    GpuTransferRequest, GPU_RUNTIME_CONTRACT_VERSION,
+    GpuBackend, GpuBindingState, GpuCancellableSubmission, GpuCancellationOutcome,
+    GpuCancellationRequest, GpuCapability, GpuDeviceId, GpuDeviceKind, GpuError, GpuEventState,
+    GpuLeaseMode, GpuMemoryAccess, GpuMemoryOwnership, GpuMemoryPlacement, GpuResourceKind,
+    GpuRuntime, GpuStreamKind, GpuStreamState, GpuTransferEndpoint, GpuTransferRequest,
+    GPU_RUNTIME_CONTRACT_VERSION,
 };
 
 fn cpu_runtime() -> (GpuRuntime, GpuDeviceId) {
@@ -564,6 +565,82 @@ fn oversized_event_and_transfer_wait_timeouts_return_invalid_argument() {
 
     drop(transfer);
     drop(event);
+    let mut source = source;
+    let mut destination = destination;
+    source.release().unwrap();
+    destination.release().unwrap();
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn gpu_transfer_pre_submission_cancellation_and_abandon_contracts() {
+    let (runtime, cpu) = cpu_runtime();
+    let stream = runtime.default_stream(cpu).unwrap();
+    let source = runtime.allocate_host_pageable(cpu, 128).unwrap();
+    let destination = runtime.allocate_host_pageable(cpu, 128).unwrap();
+    source.write_host(0, &[0x7au8; 128]).unwrap();
+    let before = runtime.stats().unwrap().transfer_requests;
+
+    // Cancellation that wins before provider submission creates no native op.
+    let pre_cancel = GpuCancellationRequest::new();
+    assert_eq!(
+        pre_cancel.request_cancel(),
+        GpuCancellationOutcome::CancelledBeforeSubmission
+    );
+    assert!(pre_cancel.is_cancelled());
+    let cancelled = runtime
+        .submit_transfer_cancellable(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, 128),
+            &pre_cancel,
+        )
+        .expect("cancelled pre-submission result");
+    assert!(matches!(
+        cancelled,
+        GpuCancellableSubmission::Cancelled(GpuCancellationOutcome::CancelledBeforeSubmission)
+    ));
+    assert_eq!(runtime.stats().unwrap().transfer_requests, before);
+    assert!(source.info().unwrap().release_eligible);
+    assert!(destination.info().unwrap().release_eligible);
+
+    // A committed token rejects later cancellation as non-interruptible and
+    // cannot be reused for another submission.
+    let token = GpuCancellationRequest::new();
+    let submitted = runtime
+        .submit_transfer_cancellable(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, 128),
+            &token,
+        )
+        .expect("submitted transfer");
+    let mut transfer = match submitted {
+        GpuCancellableSubmission::Submitted(transfer) => transfer,
+        GpuCancellableSubmission::Cancelled(outcome) => {
+            panic!("unexpected pre-submission cancellation: {outcome:?}")
+        }
+    };
+    assert_eq!(
+        token.request_cancel(),
+        GpuCancellationOutcome::CancellationRequestedNotInterruptible
+    );
+    assert!(matches!(
+        runtime.submit_transfer_cancellable(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, 128),
+            &token,
+        ),
+        Err(GpuError::InvalidState(_))
+    ));
+    assert_eq!(
+        transfer.request_cancel().unwrap(),
+        GpuCancellationOutcome::CompletedBeforeCancellation
+    );
+    assert!(transfer.wait().unwrap().completed);
+    assert_eq!(
+        transfer.abandon().unwrap(),
+        GpuCancellationOutcome::CompletedBeforeCancellation
+    );
+
     let mut source = source;
     let mut destination = destination;
     source.release().unwrap();

@@ -21,14 +21,15 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::marker::PhantomData;
-use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use forge_staging::gpu_driver as raw;
 
+use crate::gpu::cancellation::{
+    GpuCancellableSubmission, GpuCancellationCommit, GpuCancellationOutcome, GpuCancellationRequest,
+};
 use crate::gpu::safety::{
     self, GpuFailure, GpuFailureSource, GpuOperationObservation, GpuOperationSafetyState,
     GpuRecoveryRequirement,
@@ -410,7 +411,6 @@ pub struct GpuExpertTransferJob {
     snapshot: GpuExpertTransferSnapshot,
     terminal_error: Option<GpuError>,
     guard_active: bool,
-    _not_send: PhantomData<Rc<()>>,
 }
 
 impl fmt::Debug for GpuExpertTransferJob {
@@ -437,6 +437,7 @@ struct NativeTransferResources {
 struct SyntheticTransfer {
     state: SyntheticTransferState,
     auto_complete_on_wait: bool,
+    poll_completion_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     duration_ns: u64,
 }
 
@@ -694,14 +695,23 @@ impl GpuExpertTransferJob {
                 }
             }
             #[cfg(test)]
-            TransferBackend::Synthetic(synthetic) => match &synthetic.state {
-                SyntheticTransferState::Pending => Ok(DriverPoll::Pending),
-                SyntheticTransferState::Completed => Ok(DriverPoll::Completed {
-                    wait_ns: 0,
-                    duration_ns: synthetic.duration_ns,
-                }),
-                SyntheticTransferState::Failed(error) => Err(error.clone()),
-            },
+            TransferBackend::Synthetic(synthetic) => {
+                if matches!(synthetic.state, SyntheticTransferState::Pending) {
+                    if let Some(gate) = &synthetic.poll_completion_gate {
+                        if gate.load(Ordering::Acquire) {
+                            synthetic.state = SyntheticTransferState::Completed;
+                        }
+                    }
+                }
+                match &synthetic.state {
+                    SyntheticTransferState::Pending => Ok(DriverPoll::Pending),
+                    SyntheticTransferState::Completed => Ok(DriverPoll::Completed {
+                        wait_ns: 0,
+                        duration_ns: synthetic.duration_ns,
+                    }),
+                    SyntheticTransferState::Failed(error) => Err(error.clone()),
+                }
+            }
         }
     }
 
@@ -904,17 +914,96 @@ impl GpuExpertTransferJob {
         }
     }
 
-    /// Request cancellation. In-flight CUDA copy cancellation is unsupported;
-    /// a pending job returns `CancellationUnsupported` and remains pending and
-    /// retained. Completed jobs return `Completed`; failed jobs return their
-    /// stable terminal error. This method never fabricates `Cancelled`.
+    /// Request cancellation with an explicit outcome.
+    ///
+    /// Completion/failure is polled before classifying the request so a job
+    /// that already finished is reported as `CompletedBeforeCancellation`, not
+    /// as non-interruptible. A genuinely pending CUDA copy cannot be
+    /// interrupted safely and remains pending/retained.
+    pub fn request_cancel(&mut self) -> Result<GpuCancellationOutcome, GpuError> {
+        match self.query() {
+            Ok(GpuExpertTransferState::Completed) => {
+                Ok(GpuCancellationOutcome::CompletedBeforeCancellation)
+            }
+            Ok(GpuExpertTransferState::Pending) => {
+                Ok(GpuCancellationOutcome::CancellationRequestedNotInterruptible)
+            }
+            Ok(GpuExpertTransferState::FailedRetained) => {
+                Ok(GpuCancellationOutcome::FailedRetained)
+            }
+            Err(error) => {
+                if self.state == GpuExpertTransferState::FailedRetained {
+                    Ok(GpuCancellationOutcome::FailedRetained)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// Request cancellation using the legacy state/error result shape.
+    ///
+    /// In-flight CUDA copy cancellation remains explicitly unsupported; a
+    /// completed job returns `Completed` even if it had not been polled yet;
+    /// failed jobs return their stable terminal error.
     pub fn cancel(&mut self) -> Result<GpuExpertTransferState, GpuError> {
-        match self.state {
-            GpuExpertTransferState::Pending => Err(GpuError::CancellationUnsupported(
-                "in-flight CUDA expert transfer cancellation is not supported".to_string(),
+        match self.request_cancel()? {
+            GpuCancellationOutcome::CompletedBeforeCancellation => {
+                Ok(GpuExpertTransferState::Completed)
+            }
+            GpuCancellationOutcome::CancellationRequestedNotInterruptible => {
+                Err(GpuError::CancellationUnsupported(
+                    "in-flight CUDA expert transfer cancellation is not supported".to_string(),
+                ))
+            }
+            GpuCancellationOutcome::FailedRetained => self.terminal_result(),
+            _ => Err(GpuError::Internal(
+                "unexpected expert-transfer cancellation outcome".to_string(),
             )),
-            GpuExpertTransferState::Completed => Ok(GpuExpertTransferState::Completed),
-            GpuExpertTransferState::FailedRetained => self.terminal_result(),
+        }
+    }
+
+    /// Explicitly abandon caller waiting/ownership without claiming cancellation.
+    ///
+    /// If completion/failure is already observable, returns that terminal
+    /// outcome. If pending, moves job ownership to a provider-owned background
+    /// observer and returns `AbandonedPendingCompletion` immediately. Native
+    /// endpoint reservations, handles and stream/fence ownership stay retained
+    /// until completion/failure is proven; failure keeps fail-closed retention
+    /// and blocks runtime shutdown as before.
+    pub fn abandon(mut self) -> Result<GpuCancellationOutcome, GpuError> {
+        match self.query() {
+            Ok(GpuExpertTransferState::Completed) => {
+                Ok(GpuCancellationOutcome::CompletedBeforeCancellation)
+            }
+            Ok(GpuExpertTransferState::Pending) => {
+                let worker = std::thread::Builder::new()
+                    .name("forge-expert-transfer-abandon".to_string())
+                    .spawn(move || loop {
+                        match self.query() {
+                            Ok(GpuExpertTransferState::Pending) => {
+                                std::thread::sleep(Duration::from_micros(100));
+                            }
+                            _ => break,
+                        }
+                    });
+                match worker {
+                    Ok(_) => Ok(GpuCancellationOutcome::AbandonedPendingCompletion),
+                    Err(error) => Err(GpuError::Internal(format!(
+                        "failed to spawn expert-transfer abandonment worker: {error}"
+                    ))),
+                }
+            }
+            Ok(GpuExpertTransferState::FailedRetained) => {
+                Ok(GpuCancellationOutcome::FailedRetained)
+            }
+            Err(error) => {
+                if self.state == GpuExpertTransferState::FailedRetained {
+                    Ok(GpuCancellationOutcome::FailedRetained)
+                } else {
+                    Err(error)
+                }
+            }
         }
     }
 
@@ -929,6 +1018,16 @@ impl GpuExpertTransferJob {
     fn synthetic_mark_failed(&mut self, error: GpuError) {
         if let Some(TransferBackend::Synthetic(synthetic)) = self.backend.as_mut() {
             synthetic.state = SyntheticTransferState::Failed(error);
+        }
+    }
+
+    #[cfg(test)]
+    fn synthetic_set_poll_completion_gate(
+        &mut self,
+        gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if let Some(TransferBackend::Synthetic(synthetic)) = self.backend.as_mut() {
+            synthetic.poll_completion_gate = Some(gate);
         }
     }
 }
@@ -1000,6 +1099,55 @@ impl GpuRuntime {
         destination_offset: u64,
         byte_length: u64,
     ) -> Result<GpuExpertTransferJob, GpuError> {
+        match self.submit_expert_transfer_inner(
+            source,
+            source_offset,
+            destination,
+            destination_offset,
+            byte_length,
+            None,
+        )? {
+            GpuCancellableSubmission::Submitted(job) => Ok(job),
+            GpuCancellableSubmission::Cancelled(_) => Err(GpuError::Internal(
+                "non-cancellable expert transfer submission returned cancellation".to_string(),
+            )),
+        }
+    }
+
+    /// Submit one expert-transfer job with a pre-submission cancellation token.
+    ///
+    /// All validation/device checks run first. If cancellation wins before the
+    /// native submission commit point, temporary endpoint reservations and the
+    /// provider stream are released and `Cancelled(CancelledResourcesReleased)`
+    /// is returned with no job accounting, native operation or unresolved job.
+    pub fn submit_expert_transfer_cancellable(
+        &self,
+        source: &GpuBuffer,
+        source_offset: u64,
+        destination: &GpuBuffer,
+        destination_offset: u64,
+        byte_length: u64,
+        cancellation: &GpuCancellationRequest,
+    ) -> Result<GpuCancellableSubmission<GpuExpertTransferJob>, GpuError> {
+        self.submit_expert_transfer_inner(
+            source,
+            source_offset,
+            destination,
+            destination_offset,
+            byte_length,
+            Some(cancellation),
+        )
+    }
+
+    fn submit_expert_transfer_inner(
+        &self,
+        source: &GpuBuffer,
+        source_offset: u64,
+        destination: &GpuBuffer,
+        destination_offset: u64,
+        byte_length: u64,
+        cancellation: Option<&GpuCancellationRequest>,
+    ) -> Result<GpuCancellableSubmission<GpuExpertTransferJob>, GpuError> {
         if !std::sync::Arc::ptr_eq(&self.inner, &source.inner)
             || !std::sync::Arc::ptr_eq(&self.inner, &destination.inner)
         {
@@ -1130,6 +1278,30 @@ impl GpuRuntime {
                 return Err(error);
             }
         };
+        if let Some(cancellation) = cancellation {
+            match cancellation.try_commit() {
+                GpuCancellationCommit::Committed => {}
+                GpuCancellationCommit::CancelledBeforeSubmission => {
+                    self.inner.abort_expert_transfer_submission();
+                    drop(source_retained);
+                    drop(destination_retained);
+                    drop(stream);
+                    return Ok(GpuCancellableSubmission::Cancelled(
+                        GpuCancellationOutcome::CancelledResourcesReleased,
+                    ));
+                }
+                GpuCancellationCommit::AlreadyCommitted => {
+                    self.inner.abort_expert_transfer_submission();
+                    drop(source_retained);
+                    drop(destination_retained);
+                    drop(stream);
+                    return Err(GpuError::InvalidState(
+                        "cancellation request is already attached to another submission"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
         let submitted_wall_ns = now_unix_ns();
         let resource_snapshot = || SnapshotResources {
             source_info: &source_info,
@@ -1240,7 +1412,7 @@ impl GpuRuntime {
             },
         );
         self.inner.record_expert_transfer_submitted(byte_length);
-        Ok(GpuExpertTransferJob {
+        Ok(GpuCancellableSubmission::Submitted(GpuExpertTransferJob {
             inner: std::sync::Arc::clone(&self.inner),
             identity,
             device: source.device(),
@@ -1255,8 +1427,7 @@ impl GpuRuntime {
             snapshot,
             terminal_error: None,
             guard_active: true,
-            _not_send: PhantomData,
-        })
+        }))
     }
 
     /// Bounded completion-time accounting and history counters for this
@@ -1427,13 +1598,13 @@ impl GpuRuntime {
             backend: Some(TransferBackend::Synthetic(SyntheticTransfer {
                 state: SyntheticTransferState::Pending,
                 auto_complete_on_wait,
+                poll_completion_gate: None,
                 duration_ns: 42,
             })),
             state: GpuExpertTransferState::Pending,
             snapshot,
             terminal_error: None,
             guard_active: true,
-            _not_send: PhantomData,
         })
     }
 }
@@ -1943,6 +2114,10 @@ mod tests {
         assert!(job.failure().is_some());
         assert!(matches!(job.query(), Err(GpuError::Cuda(_))));
         assert!(matches!(job.wait(), Err(GpuError::Cuda(_))));
+        assert_eq!(
+            job.request_cancel().unwrap(),
+            GpuCancellationOutcome::FailedRetained
+        );
         assert!(matches!(job.cancel(), Err(GpuError::Cuda(_))));
         let stats = runtime.expert_transfer_stats().unwrap();
         assert_eq!(stats.failed_jobs, 1);
@@ -2349,5 +2524,135 @@ mod tests {
         std::mem::forget(source);
         std::mem::forget(destination);
         std::mem::forget(runtime);
+    }
+
+    #[test]
+    fn expert_transfer_job_is_send_for_provider_abandonment_worker() {
+        fn assert_send<T: Send>() {}
+        assert_send::<GpuExpertTransferJob>();
+    }
+
+    #[test]
+    fn synthetic_cancel_polls_completion_and_pending_request_is_non_interruptible() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 128);
+        let mut destination = cpu_pageable(&runtime, cpu, 128);
+        let mut job = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 128, false)
+            .expect("synthetic job");
+        assert!(matches!(
+            job.wait_timeout(Duration::from_millis(1)),
+            Err(GpuError::NotReady(_))
+        ));
+        assert_eq!(job.state(), GpuExpertTransferState::Pending);
+        assert_eq!(
+            job.request_cancel().unwrap(),
+            GpuCancellationOutcome::CancellationRequestedNotInterruptible
+        );
+        assert_eq!(
+            job.request_cancel().unwrap(),
+            GpuCancellationOutcome::CancellationRequestedNotInterruptible
+        );
+        assert_eq!(job.state(), GpuExpertTransferState::Pending);
+        assert_eq!(runtime.expert_transfer_stats().unwrap().unresolved_jobs, 1);
+        assert!(matches!(
+            job.cancel(),
+            Err(GpuError::CancellationUnsupported(_))
+        ));
+
+        // Mark the backend complete without polling the job: request_cancel
+        // must observe completion rather than misreport non-interruptibility.
+        job.synthetic_mark_completed();
+        assert_eq!(
+            job.request_cancel().unwrap(),
+            GpuCancellationOutcome::CompletedBeforeCancellation
+        );
+        assert_eq!(job.state(), GpuExpertTransferState::Completed);
+        assert_eq!(job.cancel().unwrap(), GpuExpertTransferState::Completed);
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.completed_jobs, 1);
+        assert_eq!(stats.completed_bytes, 128);
+        assert_eq!(stats.unresolved_jobs, 0);
+        drop(job);
+        source.release().expect("release source");
+        destination.release().expect("release destination");
+        runtime.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn synthetic_abandon_completed_returns_completed_before_cancellation() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 64);
+        let mut destination = cpu_pageable(&runtime, cpu, 64);
+        let mut job = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 64, false)
+            .expect("synthetic job");
+        job.synthetic_mark_completed();
+        assert_eq!(
+            job.abandon().unwrap(),
+            GpuCancellationOutcome::CompletedBeforeCancellation
+        );
+        let stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(stats.completed_jobs, 1);
+        assert_eq!(stats.completed_bytes, 64);
+        assert_eq!(stats.unresolved_jobs, 0);
+        source.release().expect("release source");
+        destination.release().expect("release destination");
+        runtime.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn synthetic_abandon_pending_retains_until_provider_worker_completes() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 96);
+        let mut destination = cpu_pageable(&runtime, cpu, 96);
+        let mut job = runtime
+            .submit_synthetic_expert_transfer(&source, &destination, 96, false)
+            .expect("synthetic job");
+        let identity = job.job_id();
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        job.synthetic_set_poll_completion_gate(std::sync::Arc::clone(&gate));
+        assert_eq!(
+            job.abandon().unwrap(),
+            GpuCancellationOutcome::AbandonedPendingCompletion
+        );
+
+        // The provider worker still retains endpoint reservations and keeps
+        // shutdown blocked until completion is proven.
+        std::thread::sleep(Duration::from_millis(2));
+        let pending_stats = runtime.expert_transfer_stats().unwrap();
+        assert_eq!(pending_stats.completed_jobs, 0);
+        assert_eq!(pending_stats.unresolved_jobs, 1);
+        assert!(matches!(source.release(), Err(GpuError::Busy(_))));
+        assert!(matches!(destination.release(), Err(GpuError::Busy(_))));
+        assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+
+        gate.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let stats = runtime.expert_transfer_stats().unwrap();
+            if stats.completed_jobs == 1 && stats.unresolved_jobs == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "abandoned job did not complete: {stats:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let record = runtime
+            .expert_transfer_record(identity)
+            .unwrap()
+            .expect("isolated terminal snapshot after abandoned display");
+        assert_eq!(record.state, GpuExpertTransferState::Completed);
+        assert_eq!(record.completed_bytes, 96);
+        assert!(record.retentions_released);
+        source.release().expect("release source after worker");
+        destination
+            .release()
+            .expect("release destination after worker");
+        runtime
+            .shutdown()
+            .expect("shutdown after abandoned completion");
     }
 }

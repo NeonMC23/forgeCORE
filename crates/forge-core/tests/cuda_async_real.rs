@@ -16,11 +16,12 @@ use std::time::Duration;
 use forge_core::model::set_log_quiet;
 use forge_core::{
     BatchBuilder, Context, ContextOptions, DType, DeviceInfo, DeviceType, FlashAttnType,
-    GpuAsyncState, GpuBackend, GpuBuffer, GpuDenseBufferDescriptor, GpuDenseStreaming, GpuDeviceId,
-    GpuError, GpuExpertBufferDescriptor, GpuExpertStreaming, GpuGgmlDeviceMappingState,
-    GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuPagedKv, GpuPagedKvBlockDescriptor,
-    GpuPagedKvLayout, GpuRuntime, GpuStream, GpuStreamKind, GpuTransferRequest, Model,
-    ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode, Tensor,
+    GpuAsyncState, GpuBackend, GpuBuffer, GpuCancellationOutcome, GpuDenseBufferDescriptor,
+    GpuDenseStreaming, GpuDeviceId, GpuError, GpuExpertBufferDescriptor, GpuExpertStreaming,
+    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuPagedKv,
+    GpuPagedKvBlockDescriptor, GpuPagedKvLayout, GpuRuntime, GpuStream, GpuStreamKind,
+    GpuTransferRequest, Model, ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode,
+    Tensor,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -256,7 +257,12 @@ fn native_cuda_dense_async_event_ordering_and_lifecycle() {
     assert_eq!(completed_dense.read_count, 1);
     let transfer_report = transfer2.wait().expect("transfer2 completion");
     assert!(transfer_report.completed);
-    // Completed cancel returns the completed state without error.
+    // Completed request_cancel reports completion before cancellation; legacy
+    // cancel returns the completed state without error.
+    assert_eq!(
+        async_out.request_cancel().unwrap(),
+        GpuCancellationOutcome::CompletedBeforeCancellation
+    );
     assert_eq!(
         async_out.cancel().expect("completed cancel"),
         GpuAsyncState::Completed
@@ -328,6 +334,13 @@ fn native_cuda_dense_async_event_ordering_and_lifecycle() {
         .matmul_bound_async(1, 1, &activation)
         .expect("async matmul lifecycle");
     // Cancellation in flight is unsupported; a racing completion is accepted.
+    match inflight.request_cancel().unwrap() {
+        GpuCancellationOutcome::CompletedBeforeCancellation => {}
+        GpuCancellationOutcome::CancellationRequestedNotInterruptible => {
+            assert_eq!(inflight.operation().state(), GpuAsyncState::Pending);
+        }
+        other => panic!("unexpected cancellation outcome: {other:?}"),
+    }
     match inflight.cancel() {
         Ok(state) => assert_eq!(state, GpuAsyncState::Completed),
         Err(GpuError::CancellationUnsupported(_)) => {
@@ -817,4 +830,133 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
     let mut transfer_stream = transfer_stream;
     transfer_stream.release().expect("release transfer stream");
     runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+fn native_cuda_transfer_cancel_completion_race_and_abandon_contracts() {
+    let (runtime, device) = mapped_cuda();
+    let bytes = 64 * 1024usize;
+    let data = (0..bytes)
+        .map(|index| 17u8.wrapping_add((index as u8).wrapping_mul(13)))
+        .collect::<Vec<_>>();
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("transfer stream");
+    let source = runtime
+        .allocate_host_pinned(device, bytes as u64)
+        .expect("pinned source");
+    let destination = runtime
+        .allocate_device(device, bytes as u64)
+        .expect("device destination");
+    source.write_host(0, &data).expect("write source");
+    let mut transfer = runtime
+        .submit_transfer(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, bytes as u64),
+        )
+        .expect("submit H2D");
+    let fence = stream.record_fence().expect("completion fence");
+    fence.wait().expect("wait completion fence directly");
+    // The transfer handle itself has not been queried yet; request_cancel must
+    // poll completion before deciding non-interruptibility.
+    assert_eq!(
+        transfer.request_cancel().unwrap(),
+        GpuCancellationOutcome::CompletedBeforeCancellation
+    );
+    assert!(
+        transfer
+            .query()
+            .unwrap()
+            .expect("observed completed transfer")
+            .completed
+    );
+    drop(transfer);
+
+    // Abandon a genuinely pending large H2D copy. The provider worker keeps
+    // endpoint references and memory retained until completion is proven.
+    let large_bytes = 64 * 1024 * 1024usize;
+    let large_data = vec![0x66u8; large_bytes];
+    let mut large_source = runtime
+        .allocate_host_pinned(device, large_bytes as u64)
+        .expect("large pinned source");
+    let mut large_destination = runtime
+        .allocate_device(device, large_bytes as u64)
+        .expect("large device destination");
+    large_source
+        .write_host(0, &large_data)
+        .expect("write large source");
+    let large_stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("large transfer stream");
+    let mut large_transfer = runtime
+        .submit_transfer(
+            &large_stream,
+            GpuTransferRequest::between(
+                &large_source,
+                0,
+                &large_destination,
+                0,
+                large_bytes as u64,
+            ),
+        )
+        .expect("submit large H2D");
+    // Timeout/abandonment of a wait does not cancel native work; repeated
+    // cancellation requests remain honest and non-destructive.
+    assert!(matches!(
+        large_transfer.wait_timeout(Duration::from_millis(1)),
+        Err(GpuError::NotReady(_))
+    ));
+    assert_eq!(
+        large_transfer.request_cancel().unwrap(),
+        GpuCancellationOutcome::CancellationRequestedNotInterruptible
+    );
+    assert_eq!(
+        large_transfer.request_cancel().unwrap(),
+        GpuCancellationOutcome::CancellationRequestedNotInterruptible
+    );
+    assert_eq!(
+        large_transfer.abandon().unwrap(),
+        GpuCancellationOutcome::AbandonedPendingCompletion,
+        "64 MiB H2D should still be pending at immediate abandon"
+    );
+    assert!(matches!(large_source.release(), Err(GpuError::Busy(_))));
+    assert!(matches!(
+        large_destination.release(),
+        Err(GpuError::Busy(_))
+    ));
+    large_stream
+        .synchronize()
+        .expect("synchronize abandoned operation stream");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if large_source.info().unwrap().release_eligible
+            && large_destination.info().unwrap().release_eligible
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "abandoned transfer resources were not released after completion"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    large_source.release().expect("release large source");
+    large_destination
+        .release()
+        .expect("release large destination");
+    let mut large_stream = large_stream;
+    large_stream
+        .release()
+        .expect("release large transfer stream");
+
+    let mut source = source;
+    let mut destination = destination;
+    source.release().expect("release source");
+    destination.release().expect("release destination");
+    let mut stream = stream;
+    stream.release().expect("release stream");
+    runtime
+        .shutdown()
+        .expect("shutdown after abandonment drain");
 }

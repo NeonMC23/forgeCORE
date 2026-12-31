@@ -11,7 +11,8 @@ use std::sync::Barrier;
 use std::time::Duration;
 
 use forge_core::{
-    GpuBackend, GpuDeviceId, GpuError, GpuExpertTransferJobId, GpuExpertTransferState,
+    GpuBackend, GpuCancellableSubmission, GpuCancellationOutcome, GpuCancellationRequest,
+    GpuDeviceId, GpuError, GpuExpertTransferJobId, GpuExpertTransferState,
     GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuRuntime,
     GpuStreamKind, GpuTransferRequest, GPU_EXPERT_TRANSFER_CONTRACT_VERSION,
     MAX_EXPERT_TRANSFER_HISTORY,
@@ -741,4 +742,138 @@ fn expert_transfer_endpoint_reservations_are_exclusive_across_threads_and_generi
     runtime
         .shutdown()
         .expect("shutdown after reservations drain");
+}
+
+#[test]
+#[ignore = "requires CUDA driver (libcuda.so) and a CUDA GPU"]
+fn expert_transfer_cancellable_cancel_and_abandon_contracts() {
+    let (runtime, device) = mapped_cuda();
+    let bytes = 256 * 1024usize;
+    let data = pattern(bytes, 31);
+    let source = runtime
+        .allocate_host_pinned(device, bytes as u64)
+        .expect("pinned source");
+    let destination = runtime
+        .allocate_device(device, bytes as u64)
+        .expect("device destination");
+    source.write_host(0, &data).expect("write source");
+    let before_stats = runtime.expert_transfer_stats().expect("stats");
+    let before_transport = runtime.stats().expect("transport stats");
+
+    // Pre-submission cancellation after temporary reservation/stream setup
+    // releases every temporary provider resource with no job/accounting residue.
+    let pre_cancel = GpuCancellationRequest::new();
+    assert_eq!(
+        pre_cancel.request_cancel(),
+        GpuCancellationOutcome::CancelledBeforeSubmission
+    );
+    let cancelled = runtime
+        .submit_expert_transfer_cancellable(&source, 0, &destination, 0, bytes as u64, &pre_cancel)
+        .expect("pre-submission expert cancellation");
+    assert!(matches!(
+        cancelled,
+        GpuCancellableSubmission::Cancelled(GpuCancellationOutcome::CancelledResourcesReleased)
+    ));
+    assert!(source.info().unwrap().release_eligible);
+    assert!(destination.info().unwrap().release_eligible);
+    let after_stats = runtime.expert_transfer_stats().expect("stats after cancel");
+    assert_eq!(after_stats.submitted_jobs, before_stats.submitted_jobs);
+    assert_eq!(after_stats.unresolved_jobs, 0);
+    assert_eq!(after_stats.inflight_jobs, before_stats.inflight_jobs);
+    let after_transport = runtime.stats().expect("transport after cancel");
+    assert_eq!(
+        after_transport.streams_created - before_transport.streams_created,
+        after_transport.streams_destroyed - before_transport.streams_destroyed,
+        "temporary provider stream must be released on pre-submission cancellation"
+    );
+
+    // Token commit prevents cancellation after submission; completion observed
+    // through the fence before the handle is queried must still be reported as
+    // CompletedBeforeCancellation.
+    let token = GpuCancellationRequest::new();
+    let submitted = runtime
+        .submit_expert_transfer_cancellable(&source, 0, &destination, 0, bytes as u64, &token)
+        .expect("submitted expert transfer");
+    let mut job = match submitted {
+        GpuCancellableSubmission::Submitted(job) => job,
+        GpuCancellableSubmission::Cancelled(outcome) => {
+            panic!("unexpected cancellable submit outcome: {outcome:?}")
+        }
+    };
+    assert_eq!(
+        token.request_cancel(),
+        GpuCancellationOutcome::CancellationRequestedNotInterruptible
+    );
+    job.completion_fence()
+        .expect("pending completion fence")
+        .wait()
+        .expect("wait provider completion fence directly");
+    // Intentionally not job.query(): request_cancel itself must poll and
+    // classify completion before classifying cancellation.
+    assert_eq!(
+        job.request_cancel().unwrap(),
+        GpuCancellationOutcome::CompletedBeforeCancellation
+    );
+    assert_eq!(job.state(), GpuExpertTransferState::Completed);
+    assert_eq!(job.cancel().unwrap(), GpuExpertTransferState::Completed);
+    drop(job);
+    assert!(source.info().unwrap().release_eligible);
+    assert!(destination.info().unwrap().release_eligible);
+    drop(source);
+    drop(destination);
+
+    // Pending abandonment returns immediately; native endpoint reservations
+    // stay retained until the provider worker proves completion.
+    let large_bytes = 64 * 1024 * 1024usize;
+    let mut large_source = runtime
+        .allocate_host_pinned(device, large_bytes as u64)
+        .expect("large pinned source");
+    let mut large_destination = runtime
+        .allocate_device(device, large_bytes as u64)
+        .expect("large device destination");
+    let large_data = vec![0x3cu8; large_bytes];
+    large_source
+        .write_host(0, &large_data)
+        .expect("write large source");
+    let before_abandon_stats = runtime
+        .expert_transfer_stats()
+        .expect("stats before abandon");
+    let job = runtime
+        .submit_expert_transfer(&large_source, 0, &large_destination, 0, large_bytes as u64)
+        .expect("large expert transfer job");
+    let outcome = job.abandon().expect("abandon pending expert transfer");
+    assert_eq!(
+        outcome,
+        GpuCancellationOutcome::AbandonedPendingCompletion,
+        "64 MiB H2D should still be pending at immediate abandon"
+    );
+    assert!(matches!(large_source.release(), Err(GpuError::Busy(_))));
+    assert!(matches!(
+        large_destination.release(),
+        Err(GpuError::Busy(_))
+    ));
+    assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let stats = runtime
+            .expert_transfer_stats()
+            .expect("stats after abandon");
+        if stats.completed_jobs == before_abandon_stats.completed_jobs + 1
+            && stats.unresolved_jobs == 0
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "abandoned expert transfer did not complete: {stats:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    large_source.release().expect("release large source");
+    large_destination
+        .release()
+        .expect("release large destination");
+    runtime
+        .shutdown()
+        .expect("shutdown after abandoned job completion");
 }

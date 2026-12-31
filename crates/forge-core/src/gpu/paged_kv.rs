@@ -28,6 +28,7 @@ use crate::gpu::backend::{
     GpuGgmlDeviceMapping, GpuGgmlDeviceMappingState, GpuGgmlResourceContract, GpuGgmlSession,
     GpuGgmlSynchronization,
 };
+use crate::gpu::cancellation::GpuCancellationOutcome;
 use crate::gpu::safety::{
     self, GpuFailure, GpuFailureCause, GpuFailureSource, GpuOperationObservation,
     GpuOperationSafetyState, GpuRecoveryRequirement, GpuResourceSafetyObservation, GpuScopeHealth,
@@ -676,6 +677,81 @@ impl GpuPagedKvCopyOperation {
                 ));
             }
             std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+
+    /// Request cancellation with an explicit additive outcome.
+    ///
+    /// Completion/failure is polled before classification. An in-flight D2D
+    /// copy cannot be interrupted and remains pending/retained; a completed
+    /// copy reports completion before the request; failed transactional copies
+    /// distinguish proven rollback/release from fail-closed retained failure.
+    pub fn request_cancel(&mut self) -> Result<GpuCancellationOutcome, GpuError> {
+        match self.state.get() {
+            GpuPagedKvCopyState::Completed => {
+                return Ok(GpuCancellationOutcome::CompletedBeforeCancellation)
+            }
+            GpuPagedKvCopyState::Failed => {
+                return Ok(if self.byte_restored.get() {
+                    GpuCancellationOutcome::FailedRolledBack
+                } else {
+                    GpuCancellationOutcome::FailedRetained
+                })
+            }
+            GpuPagedKvCopyState::Pending => {}
+        }
+        match self.query() {
+            Ok(GpuPagedKvCopyState::Pending) => {
+                Ok(GpuCancellationOutcome::CancellationRequestedNotInterruptible)
+            }
+            Ok(GpuPagedKvCopyState::Completed) => {
+                Ok(GpuCancellationOutcome::CompletedBeforeCancellation)
+            }
+            Ok(GpuPagedKvCopyState::Failed) => Ok(if self.byte_restored.get() {
+                GpuCancellationOutcome::FailedRolledBack
+            } else {
+                GpuCancellationOutcome::FailedRetained
+            }),
+            Err(error) => {
+                if self.state.get() == GpuPagedKvCopyState::Failed {
+                    Ok(if self.byte_restored.get() {
+                        GpuCancellationOutcome::FailedRolledBack
+                    } else {
+                        GpuCancellationOutcome::FailedRetained
+                    })
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// Legacy cancellation result shape for a paged-KV copy operation.
+    ///
+    /// Pending in-flight D2D copies report `CancellationUnsupported` and are
+    /// unchanged; completed copies return `Completed`; failed copies return
+    /// their stable failure error.
+    pub fn cancel(&mut self) -> Result<GpuPagedKvCopyState, GpuError> {
+        match self.state.get() {
+            GpuPagedKvCopyState::Completed => return Ok(GpuPagedKvCopyState::Completed),
+            GpuPagedKvCopyState::Failed => return Err(self.failure_error()),
+            GpuPagedKvCopyState::Pending => {}
+        }
+        match self.request_cancel()? {
+            GpuCancellationOutcome::CancellationRequestedNotInterruptible => {
+                Err(GpuError::CancellationUnsupported(
+                    "in-flight paged KV D2D copy cancellation is not supported".to_string(),
+                ))
+            }
+            GpuCancellationOutcome::CompletedBeforeCancellation => {
+                Ok(GpuPagedKvCopyState::Completed)
+            }
+            GpuCancellationOutcome::FailedRolledBack | GpuCancellationOutcome::FailedRetained => {
+                Err(self.failure_error())
+            }
+            _ => Err(GpuError::Internal(
+                "unexpected paged KV copy cancellation outcome".to_string(),
+            )),
         }
     }
 
@@ -4456,6 +4532,33 @@ mod tests {
     }
 
     #[test]
+    fn paged_copy_cancel_reports_completed_and_rolled_back_failures() {
+        let mut completed = build_copy_operation();
+        completed.mark_completed();
+        assert_eq!(
+            completed.request_cancel().unwrap(),
+            GpuCancellationOutcome::CompletedBeforeCancellation
+        );
+        assert_eq!(completed.cancel().unwrap(), GpuPagedKvCopyState::Completed);
+
+        let mut rolled_back = build_copy_operation();
+        let failure = safety::new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::StagingRuntime,
+            "paged copy rolled back in cancel test",
+        );
+        rolled_back.mark_failed_restored(failure);
+        assert_eq!(
+            rolled_back.request_cancel().unwrap(),
+            GpuCancellationOutcome::FailedRolledBack
+        );
+        assert!(matches!(
+            rolled_back.cancel(),
+            Err(GpuError::DeviceUnavailable(_))
+        ));
+    }
+
+    #[test]
     fn oversized_paged_copy_wait_timeout_is_rejected_without_mutating_state() {
         let mut operation = build_copy_operation();
         assert!(matches!(
@@ -4497,6 +4600,10 @@ mod tests {
         op.mark_failed(failure.clone());
         op.mark_failed(failure.clone());
         assert_eq!(op.state(), GpuPagedKvCopyState::Failed);
+        assert_eq!(
+            op.request_cancel().unwrap(),
+            GpuCancellationOutcome::FailedRetained
+        );
         let failed = op.safety();
         assert_eq!(failed.state, GpuOperationSafetyState::FailedRetained);
         assert_eq!(failed.retained_transfer_operations, 2);

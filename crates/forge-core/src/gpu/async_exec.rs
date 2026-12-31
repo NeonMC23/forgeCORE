@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use forge_staging::gpu_driver as raw;
 
 use crate::gpu::backend::GpuGgmlSession;
+use crate::gpu::cancellation::GpuCancellationOutcome;
 use crate::gpu::safety::{
     self, GpuFailure, GpuFailureCause, GpuFailureSource, GpuOperationObservation,
     GpuOperationSafetyState, GpuRecoveryRequirement,
@@ -354,16 +355,57 @@ impl GpuAsyncOperation {
         }
     }
 
+    /// Request cancellation with an explicit additive outcome.
+    ///
+    /// Completion/failure is polled first. In-flight CUDA work cannot be
+    /// interrupted; a pending operation remains pending/retained. Completed
+    /// operations report completion before the request, failed operations
+    /// report fail-closed retention, and repeated requests are idempotent.
+    pub fn request_cancel(&mut self) -> Result<GpuCancellationOutcome, GpuError> {
+        match self.state {
+            GpuAsyncState::Completed => {
+                return Ok(GpuCancellationOutcome::CompletedBeforeCancellation)
+            }
+            GpuAsyncState::Failed => return Ok(GpuCancellationOutcome::FailedRetained),
+            GpuAsyncState::Pending => {}
+        }
+        match self.query() {
+            Ok(GpuAsyncState::Pending) => {
+                Ok(GpuCancellationOutcome::CancellationRequestedNotInterruptible)
+            }
+            Ok(GpuAsyncState::Completed) => Ok(GpuCancellationOutcome::CompletedBeforeCancellation),
+            Ok(GpuAsyncState::Failed) => Ok(GpuCancellationOutcome::FailedRetained),
+            Err(error) => {
+                if self.state == GpuAsyncState::Failed {
+                    Ok(GpuCancellationOutcome::FailedRetained)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
     /// Cancel this operation when safe. In-flight CUDA operations cannot be
     /// cancelled; returns `CancellationUnsupported` and leaves the operation
     /// pending. An already completed/failed operation returns its state.
     pub fn cancel(&mut self) -> Result<GpuAsyncState, GpuError> {
-        let state = self.query()?;
-        match state {
-            GpuAsyncState::Pending => Err(GpuError::CancellationUnsupported(
-                "in-flight native operation cancellation is not supported".to_string(),
-            )),
-            other => Ok(other),
+        match self.state {
+            GpuAsyncState::Completed => Ok(GpuAsyncState::Completed),
+            GpuAsyncState::Failed => Ok(GpuAsyncState::Failed),
+            GpuAsyncState::Pending => match self.request_cancel()? {
+                GpuCancellationOutcome::CancellationRequestedNotInterruptible => {
+                    Err(GpuError::CancellationUnsupported(
+                        "in-flight native operation cancellation is not supported".to_string(),
+                    ))
+                }
+                GpuCancellationOutcome::CompletedBeforeCancellation => Ok(GpuAsyncState::Completed),
+                GpuCancellationOutcome::FailedRetained => Err(GpuError::DeviceUnavailable(
+                    "async operation failed; completion/resources are retained".to_string(),
+                )),
+                _ => Err(GpuError::Internal(
+                    "unexpected async cancellation outcome".to_string(),
+                )),
+            },
         }
     }
 }
@@ -462,6 +504,10 @@ impl GpuAsyncTensor {
         self.operation_mut().wait_timeout(timeout)
     }
 
+    pub fn request_cancel(&mut self) -> Result<GpuCancellationOutcome, GpuError> {
+        self.operation_mut().request_cancel()
+    }
+
     pub fn cancel(&mut self) -> Result<GpuAsyncState, GpuError> {
         self.operation_mut().cancel()
     }
@@ -552,6 +598,32 @@ mod tests {
         NativeStreamingResourceRef,
     };
     use crate::streaming::StreamingResourceKind;
+
+    #[test]
+    fn completed_async_operation_cancel_reports_completion_before_cancellation() {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let stream = runtime.default_stream(cpu).expect("default stream");
+        let event = runtime.create_event(cpu).expect("event");
+        event.record(&stream).expect("record event");
+        let fence = GpuResourceFence::from_event(event);
+        let mut operation = GpuAsyncOperation::new(fence, Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(
+            operation.request_cancel().unwrap(),
+            GpuCancellationOutcome::CompletedBeforeCancellation
+        );
+        assert_eq!(operation.state(), GpuAsyncState::Completed);
+        assert_eq!(
+            operation.cancel().expect("legacy cancel completed"),
+            GpuAsyncState::Completed
+        );
+    }
 
     #[test]
     fn oversized_async_operation_wait_timeout_is_rejected_before_polling() {
@@ -649,6 +721,10 @@ mod tests {
             "failed completion must not record consumption"
         );
         assert_eq!(registry.state().total_consumptions, 0);
+        assert_eq!(
+            operation.request_cancel().unwrap(),
+            GpuCancellationOutcome::FailedRetained
+        );
         let safety = operation.safety();
         assert_eq!(safety.state, GpuOperationSafetyState::FailedRetained);
         assert_eq!(safety.retained_operation_leases, 1);

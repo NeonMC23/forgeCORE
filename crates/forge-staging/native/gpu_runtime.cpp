@@ -4075,6 +4075,10 @@ int32_t fgpu_transfer_cancel(uint64_t runtime_handle, uint64_t operation_id,
     if (runtime == nullptr) {
         return fail(FGPU_NOT_FOUND, "runtime handle is not live");
     }
+    // Observe completion/failure before classifying cancellation. A copy may
+    // already be complete on the device while the caller has not polled it;
+    // reporting that operation as non-interruptible would be misleading.
+    poll_all_locked(*runtime);
     auto it = runtime->operations.find(operation_id);
     if (it == runtime->operations.end()) {
         return fail(FGPU_NOT_FOUND, "operation id is not live");

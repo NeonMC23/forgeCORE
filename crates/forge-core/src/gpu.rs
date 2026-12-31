@@ -27,10 +27,14 @@ use std::time::{Duration, Instant};
 
 use forge_staging::gpu_driver as raw;
 
+use crate::gpu::cancellation::{
+    GpuCancellableSubmission, GpuCancellationCommit, GpuCancellationOutcome, GpuCancellationRequest,
+};
 use crate::streaming::StreamingResourceKind;
 
 pub mod async_exec;
 pub mod backend;
+pub mod cancellation;
 pub mod expert;
 pub mod expert_demand;
 pub mod expert_transfer;
@@ -1972,7 +1976,28 @@ impl GpuRuntime {
         stream: &GpuStream,
         request: GpuTransferRequest<'_>,
     ) -> Result<GpuTransfer, GpuError> {
-        self.submit_transfer_inner(stream, request, false)
+        match self.submit_transfer_inner(stream, request, false, None)? {
+            GpuCancellableSubmission::Submitted(transfer) => Ok(transfer),
+            GpuCancellableSubmission::Cancelled(_) => Err(GpuError::Internal(
+                "non-cancellable transfer submission returned cancellation".to_string(),
+            )),
+        }
+    }
+
+    /// Submit a transfer with a pre-submission cancellation token.
+    ///
+    /// Validation and endpoint checks run first. If cancellation wins before
+    /// the provider submission commit point, no native operation is created and
+    /// the result is `Cancelled(CancelledBeforeSubmission)`. Once committed,
+    /// later cancellation requests return
+    /// `CancellationRequestedNotInterruptible` and the transfer continues.
+    pub fn submit_transfer_cancellable(
+        &self,
+        stream: &GpuStream,
+        request: GpuTransferRequest<'_>,
+        cancellation: &GpuCancellationRequest,
+    ) -> Result<GpuCancellableSubmission<GpuTransfer>, GpuError> {
+        self.submit_transfer_inner(stream, request, false, Some(cancellation))
     }
 
     /// Submit the transfer belonging to an exclusively retained expert-transfer
@@ -1983,7 +2008,12 @@ impl GpuRuntime {
         stream: &GpuStream,
         request: GpuTransferRequest<'_>,
     ) -> Result<GpuTransfer, GpuError> {
-        self.submit_transfer_inner(stream, request, true)
+        match self.submit_transfer_inner(stream, request, true, None)? {
+            GpuCancellableSubmission::Submitted(transfer) => Ok(transfer),
+            GpuCancellableSubmission::Cancelled(_) => Err(GpuError::Internal(
+                "reserved transfer submission returned cancellation".to_string(),
+            )),
+        }
     }
 
     fn submit_transfer_inner(
@@ -1991,7 +2021,8 @@ impl GpuRuntime {
         stream: &GpuStream,
         request: GpuTransferRequest<'_>,
         reserved_endpoints: bool,
-    ) -> Result<GpuTransfer, GpuError> {
+        cancellation: Option<&GpuCancellationRequest>,
+    ) -> Result<GpuCancellableSubmission<GpuTransfer>, GpuError> {
         if !Arc::ptr_eq(&self.inner, &stream.inner) {
             return Err(GpuError::InvalidArgument(
                 "stream belongs to a different GPU runtime".to_string(),
@@ -2020,6 +2051,22 @@ impl GpuRuntime {
             return Err(GpuError::AlreadyReleased(
                 "transfer buffer has been released".to_string(),
             ));
+        }
+        if let Some(cancellation) = cancellation {
+            match cancellation.try_commit() {
+                GpuCancellationCommit::Committed => {}
+                GpuCancellationCommit::CancelledBeforeSubmission => {
+                    return Ok(GpuCancellableSubmission::Cancelled(
+                        GpuCancellationOutcome::CancelledBeforeSubmission,
+                    ));
+                }
+                GpuCancellationCommit::AlreadyCommitted => {
+                    return Err(GpuError::InvalidState(
+                        "cancellation request is already attached to another submission"
+                            .to_string(),
+                    ));
+                }
+            }
         }
         let previous_epoch = self.inner.native_quarantine_epoch();
         let submit = if reserved_endpoints {
@@ -2066,12 +2113,12 @@ impl GpuRuntime {
         };
         let report = GpuTransferReport::from_raw(report)?;
         let _ = completed;
-        Ok(GpuTransfer {
+        Ok(GpuCancellableSubmission::Submitted(GpuTransfer {
             inner: Arc::clone(&self.inner),
             operation_id,
             device: stream.device(),
             initial_report: report,
-        })
+        }))
     }
 }
 
@@ -3405,6 +3452,67 @@ impl GpuTransfer {
                 return Err(GpuError::NotReady("transfer wait timed out".to_string()));
             }
             std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+
+    /// Request cancellation and return the explicit cancellation outcome.
+    ///
+    /// Completion/failure is polled first so an operation that already
+    /// completed is reported as `CompletedBeforeCancellation` rather than
+    /// non-interruptible. Pending CUDA transfers cannot be interrupted and
+    /// remain pending/retained; repeated requests return the same outcome.
+    pub fn request_cancel(&mut self) -> Result<GpuCancellationOutcome, GpuError> {
+        match self.cancel() {
+            Ok(_) => Ok(GpuCancellationOutcome::CompletedBeforeCancellation),
+            Err(GpuError::CancellationUnsupported(_)) => {
+                Ok(GpuCancellationOutcome::CancellationRequestedNotInterruptible)
+            }
+            Err(error) => match self.safety() {
+                Ok(observation)
+                    if observation.state == safety::GpuOperationSafetyState::FailedRetained =>
+                {
+                    Ok(GpuCancellationOutcome::FailedRetained)
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
+    /// Abandon caller waiting/ownership without claiming cancellation.
+    ///
+    /// If completion/failure is already observable, returns the corresponding
+    /// terminal outcome and releases this handle. If still pending, transfers
+    /// handle ownership to a provider-owned background observer and returns
+    /// immediately with `AbandonedPendingCompletion`; native endpoint
+    /// references and memory remain retained until completion/failure is
+    /// proven, and a fail-closed quarantine is retained on failure.
+    pub fn abandon(self) -> Result<GpuCancellationOutcome, GpuError> {
+        match self.query() {
+            Ok(Some(_)) => Ok(GpuCancellationOutcome::CompletedBeforeCancellation),
+            Ok(None) => {
+                let worker = std::thread::Builder::new()
+                    .name("forge-transfer-abandon".to_string())
+                    .spawn(move || loop {
+                        match self.query() {
+                            Ok(None) => std::thread::sleep(Duration::from_micros(100)),
+                            _ => break,
+                        }
+                    });
+                match worker {
+                    Ok(_) => Ok(GpuCancellationOutcome::AbandonedPendingCompletion),
+                    Err(error) => Err(GpuError::Internal(format!(
+                        "failed to spawn transfer abandonment worker: {error}"
+                    ))),
+                }
+            }
+            Err(error) => match self.safety() {
+                Ok(observation)
+                    if observation.state == safety::GpuOperationSafetyState::FailedRetained =>
+                {
+                    Ok(GpuCancellationOutcome::FailedRetained)
+                }
+                _ => Err(error),
+            },
         }
     }
 
