@@ -14,6 +14,7 @@ pub const TINY_TOK: &str = "tiny-tok.gguf";
 pub const TINY_BPE: &str = "tiny-bpe.gguf";
 pub const TINY_DSV4: &str = "tiny-dsv4.gguf";
 pub const TINY_QWEN2MOE: &str = "tiny-qwen2moe.gguf";
+pub const TINY_GPTNEOX: &str = "tiny-gptneox.gguf";
 
 fn repo_fixture(default_file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

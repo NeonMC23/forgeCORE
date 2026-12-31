@@ -15,7 +15,7 @@
 //! performs one token decode at a bounded context size.
 //! `paged_kv_context_rejects_out_of_scope_artifact` checks the fail-closed
 //! native paged-KV gate for an artifact outside the documented
-//! llama/qwen2/qwen2moe scope.
+//! llama/qwen2/qwen2moe/gptneox scope.
 
 mod support;
 
@@ -193,7 +193,7 @@ fn bounded_cuda_offload_real_model_decode() {
 }
 
 #[test]
-#[ignore = "requires FORGE_REAL_GGUF_MODEL=<an artifact outside llama/qwen2/qwen2moe paged-KV scope>"]
+#[ignore = "requires FORGE_REAL_GGUF_MODEL=<an artifact outside llama/qwen2/qwen2moe/gptneox paged-KV scope>"]
 fn paged_kv_context_rejects_out_of_scope_artifact() {
     set_log_quiet(true);
     let path = model_path();
@@ -203,7 +203,7 @@ fn paged_kv_context_rejects_out_of_scope_artifact() {
         .and_then(|value| value.as_str())
         .unwrap_or("<absent>");
     assert!(
-        !matches!(architecture, "llama" | "qwen2" | "qwen2moe"),
+        !matches!(architecture, "llama" | "qwen2" | "qwen2moe" | "gptneox"),
         "artifact architecture {architecture} is inside the documented paged-KV scope"
     );
     let mut model_options = ModelOptions::default().without_cpu_weight_repacking();

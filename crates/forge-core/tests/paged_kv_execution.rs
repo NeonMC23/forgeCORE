@@ -3,9 +3,9 @@
 //! These tests prove that the patched native CPU attention graph stores K/V
 //! directly into caller-supplied host blocks and reads them through the bound
 //! per-sequence block table. They compare paged execution against the ordinary
-//! contiguous native path on the committed tiny-llama fixture across block
-//! boundaries, incremental decode, multiple sequences, shared prefix/COW,
-//! truncation, failure recovery and lifecycle validation.
+//! contiguous native path on the committed tiny-llama and tiny-gptneox
+//! fixtures across block boundaries, incremental decode, multiple sequences,
+//! shared prefix/COW, truncation, failure recovery and lifecycle validation.
 
 mod support;
 
@@ -14,7 +14,7 @@ use forge_core::{
     BatchBuilder, Context, ContextOptions, DType, FlashAttnType, Model, PagedKvBlockId,
     PagedKvError, PagedKvExecutionBlock, PagedKvFormat, PagedKvHostBytes, PagedKvLayout,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn fixture() -> PathBuf {
     support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA)
@@ -139,9 +139,9 @@ fn bind_sequence(
         .unwrap_or_else(|error| panic!("bind sequence {sequence}: {error}"));
 }
 
-fn run_parity_case(flash: FlashAttnType, dtype: DType) {
+fn run_parity_case_at(path: &Path, flash: FlashAttnType, dtype: DType) {
     set_log_quiet(true);
-    let model = Model::load(&fixture()).expect("fixture model");
+    let model = Model::load(path).expect("fixture model");
     let vocab = model.vocab_size().unwrap();
     let format = PagedKvFormat::from_dtype(dtype).expect("format");
     let layout = layout_for(&model, format, 2);
@@ -222,11 +222,25 @@ fn run_parity_case(flash: FlashAttnType, dtype: DType) {
     );
 }
 
+fn run_parity_case(flash: FlashAttnType, dtype: DType) {
+    run_parity_case_at(&fixture(), flash, dtype);
+}
+
 #[test]
 fn native_paged_matches_contiguous_f32_f16_bf16() {
     for flash in [FlashAttnType::Disabled, FlashAttnType::Enabled] {
         for dtype in [DType::F32, DType::F16, DType::BF16] {
             run_parity_case(flash, dtype);
+        }
+    }
+}
+
+#[test]
+fn gptneox_paged_matches_contiguous_f32_f16_bf16() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_GPTNEOX", support::TINY_GPTNEOX);
+    for flash in [FlashAttnType::Disabled, FlashAttnType::Enabled] {
+        for dtype in [DType::F32, DType::F16, DType::BF16] {
+            run_parity_case_at(&path, flash, dtype);
         }
     }
 }

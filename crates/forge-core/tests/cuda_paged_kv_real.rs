@@ -359,15 +359,12 @@ fn run_tiny_model_paged_case(
     )
 }
 
-#[test]
-#[ignore = "requires R12.4 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
-fn native_cuda_model_paged_kv_qwen2moe_prefill_decode_append() {
-    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+fn run_tiny_model_cuda_paged(path: &Path) {
     let gpu = forge_core::enumerate_devices()
         .into_iter()
         .find(|device| matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu))
         .expect("CUDA GPU device");
-    let model = load_model(&path, Some(gpu));
+    let model = load_model(path, Some(gpu));
     assert!(model.effective_gpu_layers().unwrap() > 0);
     for (dtype, tolerance) in [(DType::F32, 1e-4), (DType::F16, 2e-4), (DType::BF16, 5e-3)] {
         let (runtime, device) = mapped_cuda();
@@ -375,6 +372,20 @@ fn native_cuda_model_paged_kv_qwen2moe_prefill_decode_append() {
         runtime.shutdown().expect("runtime shutdown");
         println!("{line}");
     }
+}
+
+#[test]
+#[ignore = "requires R12.4 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_paged_kv_qwen2moe_prefill_decode_append() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_QWEN2MOE", support::TINY_QWEN2MOE);
+    run_tiny_model_cuda_paged(&path);
+}
+
+#[test]
+#[ignore = "requires R12.4 CUDA-enabled native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_model_paged_kv_gptneox_prefill_decode_append() {
+    let path = support::fixture_path("FORGE_TEST_MODEL_GPTNEOX", support::TINY_GPTNEOX);
+    run_tiny_model_cuda_paged(&path);
 }
 
 fn f32_value(layer: u32, pos: u32, h: u32, d: u32, salt: u32) -> f32 {

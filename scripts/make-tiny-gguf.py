@@ -11,7 +11,9 @@ fixture (vocab 11: `<unk> <s> </s>`, `h e l o`, `he lo hel hello`)
 with no add_bos/add_eos. `--dsv4` writes the DeepSeek-V4 KV fixture.
 `--qwen2moe` writes a standard-attention Qwen2MoE fixture with routed and
 shared experts, dense layer matrices and paged-KV geometry for the R11.9
-three-resource CPU combination matrix.
+three-resource CPU combination matrix. `--gptneox` writes a minimal
+standard-attention GPT-NeoX fixture (fused QKV, partial RoPE, parallel
+residual) for paged-KV capability-gate and parity coverage.
 The committed test fixtures under `crates/forge-core/tests/fixtures/gguf/`
 are generated with this script (padded to a 4096-byte boundary); an explicit
 output path can also be used for ad-hoc fixtures (e.g. under
@@ -28,6 +30,8 @@ Usage:
         "$FORGE_LLAMA_DIR/models/tiny-bpe.gguf"
     PYTHONPATH="$FORGE_LLAMA_DIR/py" python3 scripts/make-tiny-gguf.py --qwen2moe \
         "$FORGE_LLAMA_DIR/models/tiny-qwen2moe.gguf"
+    PYTHONPATH="$FORGE_LLAMA_DIR/py" python3 scripts/make-tiny-gguf.py --gptneox \
+        "$FORGE_LLAMA_DIR/models/tiny-gptneox.gguf"
 """
 import sys
 
@@ -302,6 +306,68 @@ def main_qwen2moe(path):
     print(f"wrote {path}")
 
 
+# GPT-NeoX fixture: standard homogeneous attention with fused QKV, partial
+# RoPE (4 of 8 head dimensions) and parallel residual. Deterministic (seed 12).
+GNX_VOCAB, GNX_EMBD, GNX_HEAD, GNX_LAYER, GNX_FF, GNX_ROT = 11, 32, 4, 2, 64, 4
+
+
+def main_gptneox(path):
+    local_rng = np.random.default_rng(12)
+
+    def grand(*shape):
+        return (local_rng.standard_normal(shape) * 0.1).astype(np.float32)
+
+    E, V, H, F = GNX_EMBD, GNX_VOCAB, GNX_HEAD, GNX_FF
+    writer = gguf.GGUFWriter(path, arch="gptneox", use_temp_file=False)
+    writer.add_vocab_size(V)
+    writer.add_context_length(N_CTX)
+    writer.add_embedding_length(E)
+    writer.add_block_count(GNX_LAYER)
+    writer.add_feed_forward_length(F)
+    writer.add_head_count(H)
+    writer.add_rope_freq_base(10000.0)
+    writer.add_float32("gptneox.attention.layer_norm_epsilon", 1e-5)
+    writer.add_bool("gptneox.use_parallel_residual", True)
+    writer.add_uint32("gptneox.rope.dimension_count", GNX_ROT)
+
+    writer.add_tokenizer_model("gpt2")
+    writer.add_tokenizer_pre("default")
+    writer.add_token_list(BPE_TOKENS)
+    writer.add_token_scores([0.0] * BPE_VOCAB)
+    writer.add_token_types([2, 3, 3] + [1] * (BPE_VOCAB - 3))
+    writer.add_token_merges(BPE_MERGES)
+    writer.add_bos_token_id(1)
+    writer.add_eos_token_id(2)
+    writer.add_unk_token_id(0)
+    writer.add_add_bos_token(False)
+    writer.add_add_eos_token(False)
+
+    writer.add_tensor("token_embd.weight", grand(V, E))
+    writer.add_tensor("output_norm.weight", grand(E))
+    writer.add_tensor("output_norm.bias", grand(E))
+    writer.add_tensor("output.weight", grand(V, E))
+    for i in range(GNX_LAYER):
+        p = f"blk.{i}."
+        writer.add_tensor(p + "attn_norm.weight", grand(E))
+        writer.add_tensor(p + "attn_norm.bias", grand(E))
+        writer.add_tensor(p + "attn_qkv.weight", grand(3 * E, E))
+        writer.add_tensor(p + "attn_qkv.bias", grand(3 * E))
+        writer.add_tensor(p + "attn_output.weight", grand(E, E))
+        writer.add_tensor(p + "attn_output.bias", grand(E))
+        writer.add_tensor(p + "ffn_norm.weight", grand(E))
+        writer.add_tensor(p + "ffn_norm.bias", grand(E))
+        writer.add_tensor(p + "ffn_up.weight", grand(F, E))
+        writer.add_tensor(p + "ffn_up.bias", grand(F))
+        writer.add_tensor(p + "ffn_down.weight", grand(E, F))
+        writer.add_tensor(p + "ffn_down.bias", grand(E))
+
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    print(f"wrote {path}")
+
+
 # DSV4 fixture: minimal loadable DeepSeek-V4 GGUF exercising the
 # llama_kv_cache_dsv4 memory class (arch-gated seq < n_seq_max
 # invariant). Two layers (ratios 4 and 128: every compressor cache
@@ -476,6 +542,10 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "--qwen2moe":
         target = sys.argv[2]
         main_qwen2moe(target)
+        pad_to_page(target)
+    elif len(sys.argv) == 3 and sys.argv[1] == "--gptneox":
+        target = sys.argv[2]
+        main_gptneox(target)
         pad_to_page(target)
     elif len(sys.argv) == 3 and sys.argv[1] == "--bpe":
         target = sys.argv[2]
