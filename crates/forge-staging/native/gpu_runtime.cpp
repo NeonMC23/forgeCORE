@@ -2406,7 +2406,14 @@ int32_t fgpu_buffer_get_info(uint64_t runtime_handle, uint64_t id, uint64_t gene
     out->active_readers = resource->active_readers;
     out->active_writers = resource->active_writers;
     out->pending_operations = resource->pending_operations;
-    out->release_eligible = resource_reserved(*runtime, *resource) ? 0u : 1u;
+    const bool release_blocked =
+            resource->drop_requested ||
+            resource->quarantined ||
+            device_is_quarantined(*runtime, resource->device_index) ||
+            resource->handle_refs > 1 ||
+            (resource->underlying_id == 0 && resource->view_count > 0) ||
+            resource_reserved(*runtime, *resource);
+    out->release_eligible = release_blocked ? 0u : 1u;
     out->view_count = resource->view_count;
     out->underlying_resource_id = resource->underlying_id;
     out->underlying_generation = resource->underlying_generation;

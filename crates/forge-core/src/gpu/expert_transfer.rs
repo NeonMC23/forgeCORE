@@ -1469,6 +1469,20 @@ mod tests {
     }
 
     #[test]
+    fn retained_job_handle_marks_buffer_not_release_eligible() {
+        let (runtime, cpu) = cpu_runtime();
+        let mut source = cpu_pageable(&runtime, cpu, 128);
+        assert!(source.info().expect("initial info").release_eligible);
+        let retained = source.retain_for_job().expect("retain for job");
+        let retained_info = source.info().expect("retained info");
+        assert!(!retained_info.release_eligible);
+        assert!(matches!(source.release(), Err(GpuError::Busy(_))));
+        drop(retained);
+        let released_info = source.info().expect("released info");
+        assert!(released_info.release_eligible);
+    }
+
+    #[test]
     fn capabilities_and_public_validation_have_no_side_effects() {
         let (runtime, cpu) = cpu_runtime();
         let capabilities = runtime.expert_transfer_capabilities();
