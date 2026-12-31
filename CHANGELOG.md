@@ -1,3 +1,41 @@
+## Unreleased — FC-SESSION-RETIREMENT session retirement coordination and shutdown gating (2026-12-31)
+
+### Added
+
+- **Additive session retirement contract (`4a7d38a`, `4f2b941`):**
+  `GPU_SESSION_RETIREMENT_CONTRACT_VERSION = 1` and
+  `GpuSessionRetirementObservation`; `retirement_observation()` and retryable
+  `try_shutdown(&mut self)` on `GpuDenseStreaming`, `GpuExpertStreaming` and
+  `GpuPagedKv`. Handles created by those sessions carry an internal
+  owner-thread tracker association; retiring them through any
+  `GpuOwnerRetirementQueue` updates the session tracker. `try_shutdown` /
+  `shutdown` return `Busy` while associated retirement is pending and
+  `DeviceUnavailable` after failed-retained retirement; rolled-back and
+  completed terminal retirement is clear. `try_shutdown` leaves the session
+  intact on refusal for repeated attempts; consuming `shutdown(self)` delegates
+  through the same gate but consumes on refusal. `safety_observation().can_shutdown`
+  reflects the retirement gate. Queue/session lifetimes remain independent and
+  wrong-thread access/Drop fails closed; no session-owned queue, background
+  worker, unsafe `Send`/`Sync`, existing signature/C layout/contract-version or
+  native patch/pin change. Sessions not using retirement are unchanged.
+
+### Validation
+
+- CPU and CUDA-linked workspace **618 passed / 0 failed / 97 ignored** each
+  across 61 top-level summaries (58 test binaries + 3 doc-test blocks); targeted
+  RTX 3050 suites **59/0** across 11 suites (including new dense pending
+  retirement gate / repeated `try_shutdown` / consuming-shutdown refusal and
+  queue-outlives-session test, updated paged pre-image/lease retirement gate,
+  and expert session association); ignored expert-transfer lib tests **3/0**;
+  `scripts/verify.sh --cuda` exit 0; rustfmt/docs/fixtures/native-pin/hash/
+  diff checks pass; standard Clippy exit 0 with the same 7 pre-existing library
+  warning lines + 1 ownership-test warning, strict `-D warnings` remains blocked
+  by those 7 pre-existing diagnostics. External-model Qwen2.5 test filtered
+  (`FORGE_PAGED_KV_MODEL` unset); owner-thread queue drain is still required, no
+  automatic background drain or session-owned queue is claimed, manual/
+  real-model/benchmark validation **NOT TESTED**. See
+  [`docs/evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](docs/evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).
+
 ## Unreleased — FC-TRANSFER-RETIREMENT owner-thread retirement for non-Send ggml handles (2026-12-31)
 
 ### Added

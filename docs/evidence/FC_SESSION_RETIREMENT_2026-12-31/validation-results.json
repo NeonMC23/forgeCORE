@@ -1,0 +1,148 @@
+{
+  "campaign": "FC-SESSION-RETIREMENT",
+  "date": "2026-12-31",
+  "issue": 32,
+  "baseline_public_main": "5b480d283ab50784d5bd2b56c8e387a300079f2c",
+  "validated_code_head": "4f2b941ffdd92562d824f46a29397364cf4d41cc",
+  "implementation_commits": [
+    "4a7d38a",
+    "4f2b941"
+  ],
+  "contract": {
+    "session_retirement_contract_version": 1,
+    "new_types": [
+      "GpuSessionRetirementObservation"
+    ],
+    "new_session_methods": [
+      "retirement_observation",
+      "try_shutdown"
+    ],
+    "session_types": [
+      "GpuDenseStreaming",
+      "GpuExpertStreaming",
+      "GpuPagedKv"
+    ],
+    "associated_handle_paths": [
+      "GpuDenseStreaming::matmul_bound_async",
+      "GpuExpertStreaming::mul_mat_id_selected_async",
+      "GpuPagedKv::store_layer_async",
+      "GpuPagedKv::attn_layer_async",
+      "GpuPagedKv::copy_block"
+    ],
+    "public_existing_signatures_changed": false,
+    "c_abi_layout_changed": false,
+    "native_llama_patch_changed": false,
+    "unsafe_send_sync_added": false,
+    "session_owned_queue_added": false,
+    "automatic_background_drain_claimed": false
+  },
+  "native": {
+    "upstream": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+    "tag": "b13531",
+    "patches": 16,
+    "changed_files": 30,
+    "manifest_sha256": "68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01"
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver": "620.85.02",
+    "compute_capability": "8.6",
+    "total_mib": 4096,
+    "visible_mib": 3790
+  },
+  "toolchain": {
+    "rust_tests": "1.88.0",
+    "rust_clippy_fmt": "1.100.1",
+    "gcc": "16.2.1",
+    "cuda": "13.5.37"
+  },
+  "ownership_finding": {
+    "classification": "genuine session shutdown-lifecycle safety gap",
+    "gap": "GpuOwnerRetirementQueue was owner-thread safe but sessions had no visibility into handles retired to it and could return Ok from shutdown while associated leases/tensors/pre-images remained pending retirement.",
+    "mechanism": "Explicit owner-thread session retirement tracker associated with handles created by GpuDenseStreaming/GpuExpertStreaming/GpuPagedKv; any retirement queue updates the tracker; sessions gate shutdown on pending/failed-retained state without touching or draining non-Send handles.",
+    "lifetime": "Tracker is Rc-shared by session and handles, with no queue reference/cycle; queue can outlive session and session can outlive queue; queue Drop updates tracker with blocking/fail-closed disposition.",
+    "thread_rules": "Session retirement observation/try_shutdown and queue operations reject foreign threads; wrong-thread queue Drop leaks retained handles and leaves pending gate closed; no unsafe Send/Sync.",
+    "fallback": "Consuming shutdown(self) refuses Busy/DeviceUnavailable instead of reporting success; retryable shutdown uses try_shutdown(&mut self); sessions with no retired handles behave unchanged."
+  },
+  "results": {
+    "cpu_check_exit": 0,
+    "cuda_check_exit": 0,
+    "cpu_workspace": {
+      "passed": 618,
+      "failed": 0,
+      "ignored": 97,
+      "top_level_summaries": 61,
+      "test_binaries": 58,
+      "doc_test_blocks": 3
+    },
+    "cuda_workspace": {
+      "passed": 618,
+      "failed": 0,
+      "ignored": 97,
+      "top_level_summaries": 61,
+      "test_binaries": 58,
+      "doc_test_blocks": 3
+    },
+    "cpu_retirement_lib_tests": {
+      "passed": 11,
+      "failed": 0
+    },
+    "cpu_paged_kv_lib_tests": {
+      "passed": 7,
+      "failed": 0
+    },
+    "cpu_paged_contract_tests": {
+      "passed": 3,
+      "failed": 0
+    },
+    "rtx3050_session_retirement_tests": {
+      "native_cuda_owner_thread_retirement_pending_session_shutdown": "passed",
+      "native_cuda_consuming_dense_shutdown_refuses_pending_retirement": "passed",
+      "native_cuda_expert_and_paged_kv_async_variants_extended": "passed",
+      "native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases": "passed"
+    },
+    "rtx3050_targeted": {
+      "cuda_paged_kv_ownership_real": {"passed": 7, "failed": 0},
+      "cuda_expert_streaming_real": {"passed": 8, "failed": 0},
+      "cuda_expert_demand_streaming_real": {"passed": 5, "failed": 0},
+      "cuda_async_real": {"passed": 6, "failed": 0},
+      "cuda_deferred_release_real": {"passed": 2, "failed": 0},
+      "gpu_foundation_cuda": {"passed": 7, "failed": 0},
+      "gpu_backend_cuda_real": {"passed": 1, "failed": 0},
+      "cuda_dense_streaming_real": {"passed": 2, "failed": 0},
+      "cuda_expert_transfer_real": {"passed": 5, "failed": 0},
+      "forge_staging_ignored": {"passed": 11, "failed": 0, "filtered": 2},
+      "cuda_paged_kv_real": {"passed": 5, "failed": 0, "filtered": 1, "filtered_reason": "FORGE_PAGED_KV_MODEL unset"},
+      "total_passed": 59,
+      "total_failed": 0
+    },
+    "expert_transfer_lib_ignored": {"passed": 3, "failed": 0},
+    "verify_cuda_script_exit": 0,
+    "fmt_exit": 0,
+    "doc_links": {"checked": 925, "files": 166, "missing": 0, "status": "passed after final docs sync"},
+    "fixtures": "28 structural files and 5 model hashes verified",
+    "native_pin_verify_exit": 0,
+    "native_hash_check_exit": 0,
+    "diff_check_exit": 0,
+    "clippy_standard_exit": 0,
+    "clippy_standard_warning_lines": {"lib": 7, "test": 1},
+    "clippy_strict_exit": 101,
+    "clippy_strict_library_errors": 7
+  },
+  "not_run": [
+    "native_cuda_model_paged_kv_qwen25_real_prefill_decode_append (FORGE_PAGED_KV_MODEL unset)",
+    "hardware session fault injection causing failed-retained retirement (deterministic tracker/child path only)",
+    "automatic session-owned queue or background owner-thread drain",
+    "hardware device-loss/reset/power-loss/soak or arbitrary CUDA driver fault injection",
+    "model-level Context paged-KV session shutdown coordination (no session shutdown-result API)",
+    "real-model/inference/manual validation",
+    "benchmarks/VRAM measurements"
+  ],
+  "limitations": [
+    "Owner thread must still call queue drain/try_shutdown; no background worker or automatic drain was added.",
+    "Consuming shutdown(self) returns Busy/DeviceUnavailable without success but consumes the session; use try_shutdown(&mut self) for repeated attempts.",
+    "Failed-retained session outcome is validated via deterministic tracker and real failed-operation child path, not hardware session fault injection.",
+    "Context::gpu_paged_kv_copy_block operations remain caller-owned external retirement handles without a session tracker because Context has no streaming-session shutdown result API.",
+    "Sessions with no retired handles retain existing shutdown behavior; no RAMforge policy/adoption or native pin change is claimed."
+  ]
+}

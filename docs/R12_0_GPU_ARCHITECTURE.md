@@ -204,7 +204,14 @@ D2D copies and peer access allocations are explicitly unsupported.
     or applies fail-closed failure disposition. Wrong-thread access is
     rejected, queue Drop on the owner thread preserves existing safe handle
     Drop, and non-`Send` handles are never destroyed on a background thread.
-    See [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
+    Session-created handles additionally carry an internal owner-thread
+    tracker association: dense/expert/paged sessions expose
+    `retirement_observation()` and retryable `try_shutdown`, refusing `Busy`
+    for pending associated retirement and `DeviceUnavailable` for retained
+    failure before synchronization/registry teardown. Queue/session lifetimes
+    remain independent; no session owns or drains the queue.
+    See [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md)
+    and [`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).
 - `GpuStreamingBinding`: binds a runtime buffer to `GpuResourceKind`
   (`Dense`, `Expert`, `PagedKv`, `Staging`; existing
   `StreamingResourceKind` maps to the first three). It uses the same lease

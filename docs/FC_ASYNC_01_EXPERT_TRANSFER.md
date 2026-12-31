@@ -431,3 +431,34 @@ a not-`Send` compile-fail doctest, dense pending/session-shutdown and paged-copy
 pre-image/lease RTX 3050 tests; full CPU/CUDA workspace **614/0/96** each and
 RTX targeted suites **58/0**. Evidence:
 [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
+
+## 14. Session retirement coordination and shutdown gating (FC-SESSION-RETIREMENT, 2026-12-31)
+
+A second lifecycle gap remained after FC-TRANSFER-RETIREMENT: `GpuDenseStreaming`,
+`GpuExpertStreaming` and `GpuPagedKv` had no visibility into handles retired
+through an external `GpuOwnerRetirementQueue`, so `shutdown` could return `Ok`
+while those handles still retained session leases, tensors, pre-images and
+memory. Additive **`GPU_SESSION_RETIREMENT_CONTRACT_VERSION = 1`** adds
+`GpuSessionRetirementObservation` and `retirement_observation()` plus retryable
+`try_shutdown(&mut self)` on those three sessions.
+
+Session-created handles automatically carry an internal owner-thread tracker
+association. Retiring such a handle through any `GpuOwnerRetirementQueue`
+updates the session tracker; queue `drain()` and owner-thread queue `Drop`
+record terminal disposition. `pending > 0` makes `try_shutdown`/`shutdown`
+return `Busy`; `failed_retained > 0` returns `DeviceUnavailable`; completed or
+rolled-back transactional retirement is clear and allows shutdown. `try_shutdown`
+is repeatable and leaves the session intact on refusal; consuming `shutdown(self)`
+delegates through the same gate but consumes on refusal. `safety_observation().can_shutdown`
+is false while the retirement gate blocks.
+
+No session-owned queue, background worker, unsafe `Send`/`Sync`, existing
+signature/C layout/contract-version or native patch/pin change is introduced.
+Queue and session lifetimes remain independent and wrong-thread access/Drop
+fails closed; sessions that never retire handles retain existing behavior.
+Model-level `Context::gpu_paged_kv_copy_block` operations stay caller-owned
+external retirement handles without a session association because Context has
+no streaming-session shutdown-result API. Validation: CPU/CUDA workspace
+**618/0/97** each, RTX 3050 targeted suites **59/0**, CPU retirement unit tests
+**11/0**. Evidence:
+[`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).

@@ -30,6 +30,20 @@ including pending dense retirement/session-shutdown and paged-copy
 pre-image/lease retention. See
 [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
 
+**FC-SESSION-RETIREMENT update (2026-12-31):** additive
+`GPU_SESSION_RETIREMENT_CONTRACT_VERSION = 1` adds
+`GpuSessionRetirementObservation` and `retirement_observation()` plus retryable
+`try_shutdown(&mut self)` on `GpuDenseStreaming`, `GpuExpertStreaming` and
+`GpuPagedKv`. Handles created by those sessions carry an internal owner-thread
+association so any `GpuOwnerRetirementQueue` retiring/draining them updates the
+session tracker; pending retirement returns `Busy`, failed-retained retirement
+returns `DeviceUnavailable`, and completed/rolled-back retirement is clear.
+Consuming `shutdown(self)` delegates through the same gate. Queue/session
+lifetimes stay independent and no background worker or unsafe `Send`/`Sync` is
+added. Validation: CPU/CUDA workspace **618/0/97** each; RTX 3050 targeted
+suites **59/0**. See
+[`evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md`](evidence/FC_SESSION_RETIREMENT_2026-12-31/README.md).
+
 ## 1. Scope, baseline and boundary
 
 - Repository: `/home/neon/Documents/CODE LOCAL/forge/forgeCORE`, branch `main`.
@@ -227,7 +241,8 @@ Explicit limits / non-claims:
 - Non-`Send` ggml-backed async handles stay owner-thread bound. They can be
   handed to `GpuOwnerRetirementQueue` on that owner thread to stop waiting,
   but require an owner-thread `drain()` for release; no background thread owns
-  or destroys them.
+  or destroys them. Session shutdown observes associated retirement state and
+  refuses while pending/failed-retained; there is no automatic drain.
 - No overlapped scheduling/policy or general overlap/speedup claim (R14). The
   benchmark's manual concurrent submission is one measured observation only.
 - No SSD/storage placement tier, unified RAM/VRAM transition API or per-tier
