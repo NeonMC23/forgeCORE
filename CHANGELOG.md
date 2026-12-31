@@ -1,3 +1,41 @@
+## Unreleased — Full FC-PAGED-KV CPU/CUDA/RTX 3050 validation (2026-12-31)
+
+### Fixed
+
+- **CPU context CUDA event-interop classification (`6fe9a7d`):** a CUDA-enabled
+  native build can expose a CUDA scheduler compute entry in
+  `Context::memory_breakdown()` even for a CPU-loaded context;
+  `validate_context_cuda_device` now gates on `self.uses_gpu()` before scanning
+  backend ordinals so CPU contexts return the documented
+  `GpuError::Unsupported` instead of `InvalidArgument`.
+- **Retained-handle release eligibility (`dc56d64`):** native
+  `fgpu_buffer_get_info` now reports `release_eligible = false` when
+  `handle_refs > 1` (including job-retained handles), matching true release
+  blocking conditions; duplicate pending expert-transfer endpoint submission
+  is rejected as `Busy` as specified. Added CPU regression
+  `retained_job_handle_marks_buffer_not_release_eligible`.
+- **Expert-transfer accounting test race (`2b8a296`):** the hardware
+  multi-job test now asserts the truthful invariant that two submitted
+  operations are accounted exactly once as completed + inflight (submission
+  polling can promote a fast copy), without weakening duplicate-rejection,
+  retention, ordering, completion or shutdown assertions.
+
+### Validation
+
+- Complete B1/FC-PAGED-FORK-01, B2, B3, D08, D09 and D10 series validated on
+  isolated fresh native trees at exact upstream `b13531`
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5` + 16 patches / 30 files (manifest
+  `68576294...`) and RTX 3050: CPU and CUDA-linked workspace **589 passed / 0
+  failed / 90 ignored** across 61 top-level binaries each; 53 targeted RTX
+  3050 GPU tests passed / 0 failed; `sh scripts/verify.sh --cuda` exit 0;
+  rustfmt/docs (832 links/161 files/0 missing)/fixtures/native-pin/diff checks
+  passed. Standard Clippy exit 0 with pre-existing warnings; strict `-D
+  warnings` remains blocked on 7 pre-existing library diagnostics.
+  External-model `native_cuda_model_paged_kv_qwen25_real_prefill_decode_append`
+  was not run (`FORGE_PAGED_KV_MODEL` unset); manual/real-model/performance
+  validation is **NOT TESTED**. See
+  [`docs/evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](docs/evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
+
 # Changelog
 
 All notable changes to forgeCORE are recorded here. The crate versions are kept

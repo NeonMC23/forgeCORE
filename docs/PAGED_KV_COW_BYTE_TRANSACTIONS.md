@@ -1,9 +1,11 @@
 # Transactional paged-KV copy and COW destination bytes (FC-PAGED-KV-D08)
 
-**Status:** **implemented in source pending validation** (compilation, native
-patch replay/build, ABI probes, tests, benchmarks, hardware checks, GPU
-workloads and verification scripts NOT EXECUTED in this campaign; manual
-validation **NOT TESTED**).  
+**Status:** **validated on CPU, CUDA and RTX 3050 (2026-12-31)**; D08
+destination-byte staging/restoration and fail-closed paths passed the full
+validation campaign (`cuda_paged_kv_ownership_real` **6/0**, including
+`native_cuda_paged_kv_byte_transaction_restores_destinations`; CPU/CUDA
+workspace **589/0/90** each). Manual validation **NOT TESTED**; no performance
+claim. The publication-time status below is retained as history.
 **Campaign:** `FC-PAGED-KV-D08` (forgeCORE issue
 [#24](https://github.com/NeonMC23/forgeCORE/issues/24)).  
 **Public baseline:** `5dc46bfb8b175473baa30bfc55b1bc06509863af`
@@ -14,6 +16,8 @@ validation **NOT TESTED**).
 files**, manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
 **Evidence:** [`evidence/FC_PAGED_KV_D08_2026-12-28/README.md`](evidence/FC_PAGED_KV_D08_2026-12-28/README.md).
+**Full validation (2026-12-31):**
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 **D09 update (2026-12-31):** pre-image scratch buffers are now leased from a
 bounded per-session reusable pool instead of being freshly allocated for every
@@ -240,12 +244,14 @@ is ever reported as a successful destination state.
   `d2d_bytes` to include both pre-image staging and payload commit copies
   (`2 * payload bytes` on success).
 
-## 7. Deferred validation and unresolved risks
+## 7. Validation and unresolved risks
 
-- **NOT EXECUTED:** compilation, native patch replay/build, ABI probes, unit
-  tests, ignored RTX tests, benchmarks, hardware checks, GPU workloads and
-  verification scripts. Only `rustfmt` formatting and `git diff --check` on
-  touched Rust files were run. Manual validation **NOT TESTED**.
+- **Executed 2026-12-31:** CPU/CUDA workspace check/tests (**589/0/90** each),
+  native 16-patch replay/build, and RTX 3050
+  `native_cuda_paged_kv_byte_transaction_restores_destinations` passed. Manual
+  validation remains **NOT TESTED**; benchmarks and arbitrary CUDA driver fault
+  injection are not claimed. Publication-time deferred commands are recorded in
+  the evidence report and full validation record.
 - **Compile/type risk:** the new `PagedKvPreimages`/RefCell-based copy
   operation state machine, helper ownership transfers, and new tests are
   uncompiled; `cargo check`/Clippy and the native Docker/RTX suites must run

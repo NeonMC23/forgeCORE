@@ -1,7 +1,10 @@
 # Populated model-level GPU paged-KV sequence fork (FC-PAGED-FORK-01)
 
-**Status:** implemented source/API/native contract, **validation deferred / NOT
-EXECUTED** in this campaign. **Date:** 2026-12-27.
+**Status:** implemented source/API/native contract; **validated on CPU, CUDA
+and RTX 3050 (2026-12-31)** — native patch 0015 replay/build and
+`native_cuda_model_paged_kv_populated_fork` passed in
+`cuda_paged_kv_ownership_real` **6/0**; publication-time text below is retained
+as history. **Date:** 2026-12-27.
 **Campaign:** `FC-PAGED-FORK-01` (forgeCORE issue #21).
 **Baseline public `main`:** `2c854f8c198dc3592b255174e7c53fe0011f611a`.
 **Native pin:** unchanged `b13531`
@@ -15,6 +18,8 @@ Related records: [`PAGED_KV.md`](PAGED_KV.md),
 [`R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md`](R14_PAGED_KV_OWNERSHIP_AND_DEFERRED_RELEASE.md),
 [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md) and
 [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
+**Full validation (2026-12-31):**
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 ## 1. Problem and ownership boundary
 
@@ -149,26 +154,27 @@ required or permitted for populated forks on this provider revision.
   `Context::memory()` mutations, legacy host paged-KV bridge and generic state
   I/O fail closed while a model-level GPU paged-KV session is active, and
   provider operations/observations validate native/mirror coherence with
-  explicit mirror committed-token sync. Validation deferred; see
+  explicit mirror committed-token sync. Validated 2026-12-31; see
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
 - **B3 follow-up:** expert group mutations were per-resource native calls at
   this publication; they are subsequently implemented in source by
   FC-PAGED-KV-B3 (additive native patch 0016, staged Rust prepare/commit,
-  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred;
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validated 2026-12-31;
   see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
 - **COW byte rollback (D08) follow-up:** at this publication failed multi-block
   COW copies still left already-copied spare destination blocks modified; it is
   subsequently implemented in source by FC-PAGED-KV-D08 (device-local
   pre-image staging + verified dirty-range restoration + fail-closed
   quarantine; `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
-  `GpuOperationSafetyState::FailedRolledBack`, validation deferred; see
+  `GpuOperationSafetyState::FailedRolledBack`, validated 2026-12-31; see
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 - The fork shares mutable blocks; writes to shared blocks still require COW
   via the existing `gpu_paged_kv_cow_prepare_write` workflow.
 - No populated-fork support is added to the CPU R11.7 host paged-KV metadata
   API path (that path has its own R11.7 contract and is unchanged).
-- **Validation is NOT EXECUTED.** Native compilation/replay, `forge-sys`
-  header/ABI probe, Rust compile/tests and RTX 3050 populated fork/COW
-  hardware evidence are deferred; exact commands and risks are recorded in the
-  evidence report. No RAMforge adoption or pin update is claimed; manual
-  validation is **NOT TESTED**.
+- **Validation (executed 2026-12-31):** native 16-patch replay/build,
+  `forge-sys`/Rust compile/workspace tests and RTX 3050 populated fork/COW
+  evidence passed (`native_cuda_model_paged_kv_populated_fork` in
+  `cuda_paged_kv_ownership_real` 6/0); manual validation remains **NOT TESTED**
+  and no RAMforge adoption/pin update is claimed. Publication-time deferred
+  commands are preserved in the evidence report and full validation record.

@@ -1,8 +1,11 @@
 # Pressure-aware transactional scratch reclamation (FC-PAGED-KV-D10)
 
-**Status:** implemented in source with **unexecuted** regression coverage;
-validation and benchmarks **NOT EXECUTED** under explicit task constraint.
-Manual validation **NOT TESTED**.
+**Status:** **validated on CPU and CUDA-linked workspace (2026-12-31)**;
+OOM-reclaim/single-retry unit and failure-injection tests passed in both
+workspace runs (**589/0/90** each), and RTX 3050 paged-KV suites passed
+(ownership **6/0**). No real CUDA allocator-OOM pressure, benchmark/VRAM
+measurement or manual validation was performed; publication-time text below is
+retained as history.
 **Date:** 2026-12-31.
 **Campaign:** `FC-PAGED-KV-D10` (forgeCORE issue
 [#27](https://github.com/NeonMC23/forgeCORE/issues/27)).
@@ -15,6 +18,8 @@ Manual validation **NOT TESTED**.
 files**, manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
 **Evidence:** [`evidence/FC_PAGED_KV_D10_2026-12-31/README.md`](evidence/FC_PAGED_KV_D10_2026-12-31/README.md).
+**Full validation (2026-12-31):**
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 ## 1. Investigation result
 
@@ -175,7 +180,9 @@ All added tests are unexecuted under the explicit validation constraint:
 - Existing D08/D09 tests (staged-restore guard, released leases, fail-closed
   forgetting) remain unchanged; CPU contract constants updated.
 
-Deferred validation must run check, unit/contract/workspace tests, Clippy,
-rustfmt/diff and authorized GPU/failure-injection tests before treating D10 as
-validated. No measured VRAM savings, allocation-time reduction or performance
-claim is made.
+Post-publication validation (2026-12-31) passed CPU and CUDA-linked workspace
+check/tests (**589/0/90** each), including the OOM-reclaim/failure-injection
+unit tests, plus RTX 3050 paged-KV suites. No real CUDA allocator-OOM pressure,
+measured VRAM savings, allocation-time reduction or performance claim is made;
+manual validation remains **NOT TESTED**. See
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).

@@ -1,5 +1,12 @@
 # FC-PAGED-FORK-01 — Transactional populated model-level GPU paged-KV fork
 
+> **Post-publication validation addendum (2026-12-31):** this dated
+> publication-time record is preserved as history. Full CPU/CUDA/RTX 3050
+> validation is recorded in
+> [`../FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](../FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md);
+> that campaign supersedes the deferred/unexecuted validation status below and
+> includes focused defect corrections `6fe9a7d`, `dc56d64` and `2b8a296`.
+
 **Date:** 2026-12-27
 **Repository:** forgeCORE (`NeonMC23/forgeCORE`), issue
 [#21](https://github.com/NeonMC23/forgeCORE/issues/21)

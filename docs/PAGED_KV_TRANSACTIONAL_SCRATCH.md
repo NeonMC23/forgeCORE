@@ -1,8 +1,10 @@
 # Transactional paged-KV scratch resource management (FC-PAGED-KV-D09)
 
-**Status:** implemented in source and **CPU-validated** (workspace/all-target
-check, focused unit/contract tests, full CPU workspace suite and Clippy passed;
-**CUDA/GPU hardware validation NOT EXECUTED**, manual validation **NOT TESTED**).
+**Status:** **validated on CPU, CUDA and RTX 3050 (2026-12-31)**; scratch
+pool/reuse/lease/accounting and paged-KV rollback cleanup passed CPU/CUDA
+workspace tests (**589/0/90** each) and the RTX 3050 paged-KV ownership/real
+suites (ownership **6/0**). Manual validation **NOT TESTED**; no performance
+claim. Publication-time text below is retained as history.
 **Date:** 2026-12-31.
 **Campaign:** `FC-PAGED-KV-D09` (forgeCORE issue
 [#26](https://github.com/NeonMC23/forgeCORE/issues/26)).
@@ -15,6 +17,8 @@ check, focused unit/contract tests, full CPU workspace suite and Clippy passed;
 files**, manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
 **Evidence:** [`evidence/FC_PAGED_KV_D09_2026-12-31/README.md`](evidence/FC_PAGED_KV_D09_2026-12-31/README.md).
+**Full validation (2026-12-31):**
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 **D10 update (2026-12-31):** pressure-aware reclaim-and-single-retry on typed
 `OutOfMemory` is documented in
@@ -186,5 +190,8 @@ CPU validation was executed against a separated temporary 16-patch CPU native
 tree (`/var/tmp/ramforge-native-n50-cpu16`); the canonical native tree was not
 modified. Results and exact commands are in
 [`evidence/FC_PAGED_KV_D09_2026-12-31/README.md`](evidence/FC_PAGED_KV_D09_2026-12-31/README.md).
-CUDA/GPU tests (including updated ignored RTX scratch assertions), hardware
-failure injection, benchmarks and manual validation remain **NOT EXECUTED**.
+The subsequent 2026-12-31 full campaign also passed CUDA-linked workspace
+**589/0/90** and RTX 3050 paged-KV ownership/real suites including scratch
+accounting; benchmarks, real allocator-OOM pressure and manual validation
+remain **NOT EXECUTED / NOT TESTED**. See
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).

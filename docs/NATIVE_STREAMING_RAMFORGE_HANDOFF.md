@@ -1,6 +1,6 @@
 # Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` transactional destination-byte pre-image/restore semantics and `GpuOperationSafetyState::FailedRolledBack` with no native change; validation deferred). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` transactional destination-byte pre-image/restore semantics and `GpuOperationSafetyState::FailedRolledBack` with no native change; 2026-12-31 full B1/B2/B3/D08/D09/D10 CPU/CUDA/RTX 3050 validation passed — CPU/CUDA workspace **589/0/90** each, targeted GPU **53/0**, `verify.sh --cuda` exit 0; see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -25,7 +25,8 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   transaction (`llama_context_stream_bind_expert_group`/
   `llama_context_stream_unbind_expert_group`, patch 0016) with staged Rust
   prepare/commit and fail-closed outcome verification
-  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation deferred.
+  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validated
+  2026-12-31 (RTX 3050 `native_cuda_model_expert_group_atomicity` passed).
 - **Usable now for RAMforge-owned CUDA paged KV and native attention (R12.4):**
   standalone `forge_core::GpuPagedKv` + `GpuPagedKvLayout` /
   `GpuPagedKvBlockDescriptor`, and model-level `Context::gpu_paged_kv_*` on a
@@ -57,7 +58,7 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   model-level populated sources are now supported by the native transaction
   `llama_context_paged_kv_fork_sequence` / additive
   `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`, replacing the legacy
-  placeholder + `Memory::copy_seq` workaround; validation deferred, see
+  placeholder + `Memory::copy_seq` workaround; validated 2026-12-31, see
   [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)), transactional
   COW write preparation (`cow_prepare_write`/`gpu_paged_kv_cow_prepare_write`),
   and shared-block observations (`shared_blocks`,
@@ -75,8 +76,9 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   public API, contract, B1/B2/B3/D08 semantics or native change), with
   follow-up all-target test compile fixes at `954bbb6`. CPU check, Clippy and
   workspace/contract/unit validation passed against a separated temporary
-  16-patch CPU native tree; **GPU/CUDA hardware validation remains deferred**.
-  RAMforge must separately pin and validate a published revision before
+  16-patch CPU native tree; subsequent 2026-12-31 validation passed CUDA-linked
+  workspace and RTX 3050 suites. RAMforge must separately pin and validate a
+  published revision before
   treating integration as unblocked. **FC-PAGED-KV-D09 scratch update
   (2026-12-31):** D08 pre-image buffers now reuse a bounded per-session scratch
   pool with exclusive leases and full-overwrite/staged guards; additive
@@ -85,7 +87,7 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   counters, and `gpu_paged_kv_scratch_pool_observation` /
   `set_gpu_paged_kv_scratch_cache_limit` let consumers observe and bound idle
   retention without changing active transactions or D08 failure semantics.
-  CPU validation passed; GPU/CUDA hardware validation remains deferred.
+  CPU/CUDA workspace and RTX 3050 paged-KV validation passed 2026-12-31.
   **FC-PAGED-KV-D10 pressure update (2026-12-31):** on typed
   `GpuError::OutOfMemory` only, idle same-device/placement cached scratch
   buffers are reclaimed outside the pool lock and one bounded allocation retry
@@ -93,8 +95,9 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   never reclaimed and non-OOM errors never retry. Additive
   `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1` and
   `GpuPagedKvScratchObservation` retry/reclamation/failure counters expose
-  pressure behavior; source-only/unvalidated, no measured VRAM/performance
-  claim.
+  pressure behavior; OOM-reclaim unit/failure-injection tests passed in both
+  CPU and CUDA-linked workspaces 2026-12-31; no real CUDA allocator-OOM
+  pressure, measured VRAM/performance claim or manual validation.
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,
@@ -688,7 +691,7 @@ impl Context {
 }
 
 pub const CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION: u32 = 1;
-pub const CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION: u32 = 1; // FC-PAGED-FORK-01, validation deferred
+pub const CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION: u32 = 1; // FC-PAGED-FORK-01, validated 2026-12-31
 pub enum GpuPagedKvCopyState { Pending, Completed, Failed }
 pub struct GpuPagedKvCopyObservation { /* source/dest resource+block id/gen, k/v/total bytes,
     async_d2d, k/v directions, host_staging_bytes */ }
@@ -794,7 +797,7 @@ any registered layout supported by R12.4 (F32/F16/BF16 K/V) with matching
 layout geometry; actual D2D byte copy is dtype-agnostic.
 
 **9. Limitations.** No new llama/ggml patch at the R14 baseline (FC-PAGED-FORK-01
-adds patch 0015 for populated model-level fork; validation deferred); no state
+adds patch 0015 for populated model-level fork; validated 2026-12-31); no state
 for arbitrary raw CUDA pointers; no host-staged fallback; direct `copy_block`
 destination must be unmapped/mutable; `cow_prepare_write` is a synchronous
 transactional preparation call (targeted waits) and does not implement
@@ -802,21 +805,23 @@ scheduling/overlap or async commit; no CUDA fault injection; no concurrent
 multi-thread scheduler (handles remain single-threaded); no claim of host-free
 copy for anything other than registered device-local blocks. Generic
 `Context::memory()` mutation while GPU paged-KV is active is now guarded and
-native/mirror coherence validated in source by FC-PAGED-KV-B2 (validation
-deferred); native expert group atomicity (B3) is implemented in source by
+native/mirror coherence validated by FC-PAGED-KV-B2 (validated 2026-12-31);
+native expert group atomicity (B3) is implemented and validated by
 FC-PAGED-KV-B3 (patch 0016, `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION =
-1`, validation deferred; see
-[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md));
-copy/COW destination-byte rollback (D08) is implemented in source by
+1`; see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md));
+copy/COW destination-byte rollback (D08) is implemented and validated by
 FC-PAGED-KV-D08 (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
-pre-image staging + verified dirty-range restoration + `FailedRolledBack`,
-validation deferred; see
-[`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
+pre-image staging + verified dirty-range restoration + `FailedRolledBack`;
+see [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 D09 adds bounded per-session scratch reuse for those pre-images
 (`CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`, read-only
-`gpu_paged_kv_scratch_pool_observation` and cache-limit control; CPU
-validated, GPU hardware validation deferred; see
+`gpu_paged_kv_scratch_pool_observation` and cache-limit control; CPU/CUDA/RTX
+3050 validated 2026-12-31; see
 [`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md)).
+D10 adds pressure-aware typed-OOM idle reclaim/single retry
+(`CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1`; CPU/CUDA workspace
+validated 2026-12-31, no real allocator-OOM/VRAM performance claim; see
+[`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md)).
 
 **10. RAMforge M3 integration and validation criteria.** Use only public
 `forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`

@@ -1,6 +1,17 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes, validation deferred; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool, CPU validated/GPU deferred; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation, source-only/unvalidated).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation; 2026-12-31 full B1/B2/B3/D08/D09/D10 validation on CPU/CUDA/RTX 3050).
+
+> **Validation update (2026-12-31):** the full FC-PAGED-KV series (B1/B2/B3/
+> D08/D09/D10) was validated on isolated CPU and CUDA 13.5 native builds
+> (16 patches/30 files on exact `b13531`) and RTX 3050: CPU and CUDA-linked
+> workspace **589/0/90** each, 53 targeted GPU tests **53/0**, and
+> `sh scripts/verify.sh --cuda` exit 0. See
+> [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
+> Publication-time deferred/source-only statements below are superseded for
+> those features; external-model Qwen2.5 test was not run (`FORGE_PAGED_KV_MODEL`
+> unset), strict Clippy remains blocked by pre-existing warnings and manual
+> validation is **NOT TESTED**.
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -172,10 +183,11 @@ While a model-level GPU paged-KV session is active:
 - Native provenance was unchanged for B2 (15 patches / 30 files, upstream
   `b13531`, no new C ABI symbol; subsequently FC-PAGED-KV-B3 adds additive
   native patch 0016 for model-level expert group atomicity — 16 patches /
-  30 files — with validation deferred; see
+  30 files — validated 2026-12-31 with the full campaign; see
   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
-  Validation is deferred/NOT EXECUTED; see
-  [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
+  Validated on CPU/CUDA/RTX 3050 2026-12-31 (`native_cuda_model_paged_kv_mutation_integrity_guards`
+  passed); see [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md)
+  and the full validation report.
 - **Compile correction (2026-12-31, forgeCORE issue #25):** at public baseline
   `5e80585`, B2's borrowed operation label and two count-mismatch formatting
   calls caused five Rust compile errors (`E0521`/`E0502`) in
@@ -184,9 +196,10 @@ While a model-level GPU paged-KV session is active:
   details, verdicts, public APIs/contracts and B1/B3/D08 semantics are
   unchanged. Correction `ba4c740` plus follow-up all-target test fixes
   `954bbb6` passed CPU workspace/check/Clippy/unit/contract validation on a
-  separated temporary 16-patch CPU native tree; **GPU/CUDA hardware validation
-  remains deferred / NOT TESTED**. See
-  [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
+  separated temporary 16-patch CPU native tree; subsequent 2026-12-31 full
+  validation also passed CUDA-linked workspaces and RTX 3050 suites. See
+  [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md)
+  and [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 ### Transactional copy and COW destination bytes (FC-PAGED-KV-D08, 2026-12-28)
 
@@ -207,9 +220,11 @@ semantics to `GpuPagedKv::copy_block`/`Context::gpu_paged_kv_copy_block` and
   restoration on failure) copies, so successful direct-copy/single-copy COW
   D2D deltas include both pre-image and payload copies;
 - existing `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` signatures/structs
-  and native 16-patch/30-file series are unchanged. Validation is
-  deferred/NOT EXECUTED; see
-  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md).
+  and native 16-patch/30-file series are unchanged. Validated on CPU/CUDA/RTX
+  3050 2026-12-31 (`native_cuda_paged_kv_byte_transaction_restores_destinations`
+  passed); see
+  [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)
+  and the full validation report.
 
 ### Transactional scratch resource management (FC-PAGED-KV-D09, 2026-12-31)
 
@@ -229,9 +244,10 @@ bytes and reuse/allocation/failure/release/discard counters;
 disable the idle cache without affecting active leases. Existing public
 signatures/layouts, B1/B2/B3/D08 `FailedRolledBack` versus
 `FailedRetained`/`ProcessRestart` semantics and native provenance are
-unchanged. CPU check/Clippy/unit/contract/workspace validation passed (see
-evidence); **CUDA/GPU hardware validation remains deferred/NOT TESTED**. See
-[`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md).
+unchanged. CPU and CUDA-linked workspace validation plus RTX 3050 paged-KV
+suites passed 2026-12-31 (see evidence); no performance/VRAM claim. See
+[`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md)
+and the full validation report.
 
 ### Pressure-aware transaction scratch reclamation (FC-PAGED-KV-D10, 2026-12-31)
 
@@ -246,9 +262,11 @@ idle cache and are never reclaimed. `GpuPagedKvScratchObservation` adds
 `allocation_retries`, `allocation_retry_failures`,
 `pressure_reclaim_events`, `pressure_reclaimed_buffers` and
 `pressure_reclaimed_bytes`; no existing signatures/contracts or D08/D09
-staging/lease/fail-closed guarantees change. Source-only/unvalidated; no
-measured VRAM/performance claim. See
-[`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md).
+staging/lease/fail-closed guarantees change. OOM-reclaim/single-retry
+unit/failure-injection tests passed in CPU and CUDA-linked workspaces
+2026-12-31; no real CUDA allocator-OOM pressure or measured VRAM/performance
+claim. See [`PAGED_KV_PRESSURE_RECLAMATION.md`](PAGED_KV_PRESSURE_RECLAMATION.md)
+and the full validation report.
 
 ### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)
 
@@ -265,9 +283,11 @@ existing ownership/streaming contract versions remain 1. The legacy
 placeholder + `Context::memory().copy_seq` workaround is no longer required for
 model-level CUDA paged KV and generic `Memory` surgery still carries the B2
 mirror-divergence hazard. Native series is **15 patches / 30 changed files** on
-unchanged pin `b13531`. Validation is deferred/NOT EXECUTED; see
-[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
-[`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
+unchanged pin `b13531`. Validated on CPU/CUDA/RTX 3050 2026-12-31
+(`native_cuda_model_paged_kv_populated_fork` passed); see
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md),
+[`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
+and the full validation report.
 
 ## 3. Public API (`forge-core`)
 

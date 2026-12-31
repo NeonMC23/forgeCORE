@@ -1,7 +1,10 @@
 # Context memory mutation integrity for model-level GPU paged KV (FC-PAGED-KV-B2)
 
-**Status:** implemented provider capability, **validation deferred / NOT
-EXECUTED** in this campaign. **Date:** 2026-12-28.
+**Status:** implemented provider capability; **validated on CPU, CUDA and RTX
+3050 (2026-12-31)** — mutation guards/coherence checks passed full workspace
+tests and `native_cuda_model_paged_kv_mutation_integrity_guards` in
+`cuda_paged_kv_ownership_real` **6/0**; publication-time text below is retained
+as history. **Date:** 2026-12-28.
 **Campaign:** `FC-PAGED-KV-B2` (forgeCORE issue #22).
 **Baseline public `main`:** `5cf13040fe104dd3c5780559f5b56eafdd694cfc`.
 **Native provenance:** unchanged — upstream `b13531`
@@ -18,6 +21,8 @@ Related records: [`PAGED_KV.md`](PAGED_KV.md),
 [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md)
 and
 [`evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
+**Full validation (2026-12-31):**
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 ## 1. Problem and mutation-path inventory
 
@@ -200,21 +205,22 @@ Provider mutation checks:
 - **B3** (native single-call expert group atomicity) was not expanded here and
   remains out of scope for B2; it is subsequently implemented in source by
   FC-PAGED-KV-B3 (additive native patch 0016 + staged Rust prepare/commit,
-  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred;
+  `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validated 2026-12-31;
   see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
   **D08** (paged-KV copy/COW destination-byte rollback) is subsequently
   implemented in source by FC-PAGED-KV-D08 (device-local pre-image staging +
   dirty-range verified restoration + fail-closed quarantine for provider
   `copy_block`/`cow_prepare_write`;
   `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
-  `GpuOperationSafetyState::FailedRolledBack`, validation deferred; see
+  `GpuOperationSafetyState::FailedRolledBack`, validated 2026-12-31; see
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 - Raw FFI mutations are outside the safe provider contract; coherence checks
   detect their resulting drift at the next provider observation/mutation and
   fail closed rather than repairing it automatically.
-- No hardware/performance/failure-injection evidence is claimed in this
-  campaign. Validation is deferred; exact commands and unresolved risks are in
-  the evidence report. Manual validation **NOT TESTED**.
+- Post-publication validation (2026-12-31) passed CPU/CUDA workspace tests and
+  RTX 3050 `native_cuda_model_paged_kv_mutation_integrity_guards`; no
+  performance/failure-injection claim beyond executed tests is made, and manual
+  validation remains **NOT TESTED**.
 
 ## 5. B2 compile correction (2026-12-31, forgeCORE issue #25)
 

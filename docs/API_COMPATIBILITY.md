@@ -1,6 +1,6 @@
 # Public API, compatibility, and release policy
 
-Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validation deferred; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validation deferred; 2026-12-28 FC-PAGED-KV-B3 adds additive native patch 0016/C symbols for atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and `GpuOperationSafetyState::FailedRolledBack` for transactional paged-KV copy/COW destination bytes with no native change, validation deferred; 2026-12-31 FC-PAGED-KV-D09 adds additive bounded paged-KV scratch-pool observation/cache-limit APIs and contract constant with no native change, CPU validated and GPU validation deferred; 2026-12-31 FC-PAGED-KV-D10 adds pressure-aware OOM reclaim/retry of idle scratch buffers and additive observation counters/contract constant with no native change, unvalidated).
+Status: **current reference** (FC-2, updated R11.8/R11.9/R12.0/R12.1/R12.1.1/R12.2/R12.3/R12.4/R13/R14/R15/R15.1; 2026-12-19 addenda add callback-scoped CUDA expert demand/native fallback observations and engineering stabilization corrections; 2026-12-22 N2.2 advances the pinned native baseline to `b13531` `517de4be...` and updates raw `forge-sys` mirrors/probes only; 2026-12-23 FC-ASYNC-01/02/03/05/06 add the additive expert-transfer and host-resident MoE cache/provider surfaces; 2026-12-27 FC-N3.5-01 adds additive provider operation observation APIs with no native ABI/patch change; 2026-12-27 FC-PAGED-FORK-01 adds atomic populated model-level GPU paged-KV fork with additive patch 0015/C symbol and contract constant, validated 2026-12-31; 2026-12-28 FC-PAGED-KV-B2 adds additive mutation-integrity policy/observation APIs and fails-closed generic Memory/legacy-bridge/state-IO guards with no native ABI/patch change, validated 2026-12-31; 2026-12-28 FC-PAGED-KV-B3 adds additive native patch 0016/C symbols for atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validated 2026-12-31; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` and `GpuOperationSafetyState::FailedRolledBack` for transactional paged-KV copy/COW destination bytes with no native change, validated 2026-12-31; 2026-12-31 FC-PAGED-KV-D09 adds additive bounded paged-KV scratch-pool observation/cache-limit APIs and contract constant with no native change, validated 2026-12-31 on CPU/CUDA/RTX 3050; 2026-12-31 FC-PAGED-KV-D10 adds pressure-aware OOM reclaim/retry of idle scratch buffers and additive observation counters/contract constant with no native change, CPU/CUDA workspace validated 2026-12-31 with no real allocator-OOM/perf claim). Full validation evidence: [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 This document is the consumption contract for `forge-core` (the crate
 RAMforge consumes) and records the role and stability of `forge-sys` and
@@ -32,7 +32,7 @@ pinned upstream is tag `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`
 current ordered series is **16 patches / 30 changed files**, manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01` (additive
 patch 0015 populated paged-KV fork and additive patch 0016 atomic model-level
-expert group bind/replace/unbind; both validation deferred/NOT EXECUTED, see
+expert group bind/replace/unbind; both validated 2026-12-31, see
 [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
 [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)). N2.2/N2.3 raw
 `forge-sys` mirrors/probe/layout tests were updated for target ABI drift
@@ -304,7 +304,7 @@ lockstep.
   binding is not provided by R12.3. See
   [`R12_3_CUDA_EXPERT_STREAMING.md`](R12_3_CUDA_EXPERT_STREAMING.md) and
   [`NATIVE_STREAMING_RAMFORGE_HANDOFF.md`](NATIVE_STREAMING_RAMFORGE_HANDOFF.md).
-  **FC-PAGED-KV-B3 (additive, 2026-12-28, validation deferred):**
+  **FC-PAGED-KV-B3 (additive, 2026-12-28, validated 2026-12-31):**
   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1` and native patch 0016
   add single native transactions (`llama_context_stream_bind_expert_group` /
   `llama_context_stream_unbind_expert_group`) for model-level
@@ -407,7 +407,7 @@ lockstep.
   `Context::gpu_paged_kv_fork_sequence`/`GpuPagedKv::fork_sequence` semantics
   for populated model-level sources using native patch 0015 and additive C
   symbol `llama_context_paged_kv_fork_sequence`; signature and ownership/COW
-  rules unchanged, validation deferred. **FC-PAGED-KV-B2 (additive, 2026-12-28,
+  rules unchanged, validated 2026-12-31. **FC-PAGED-KV-B2 (additive, 2026-12-28,
   no native change):** `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`,
   `MemoryMutationPolicy`, `MemoryMutationIntegrityObservation`,
   `Context::memory_mutation_integrity()`, `Memory::{mutation_policy,
@@ -418,8 +418,8 @@ lockstep.
   legacy host paged-KV bridge mutations/state copy and generic context state
   I/O fail closed with typed errors and no native side effects; existing
   `Memory::clear` signature is preserved with documented no-op refusal, and
-  provider observations/mutations validate native/mirror coherence. Validation
-  deferred. **FC-PAGED-KV-B3 (additive, 2026-12-28):** native patch 0016 adds
+  provider observations/mutations validate native/mirror coherence. Validated
+  2026-12-31. **FC-PAGED-KV-B3 (additive, 2026-12-28):** native patch 0016 adds
   single-call atomic model-level expert group bind/replace/unbind with staged
   Rust prepare/commit (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`);
   paged-KV contracts are unchanged. **FC-PAGED-KV-D08 (additive, 2026-12-28,
@@ -428,6 +428,7 @@ lockstep.
   staging/verified dirty-range restoration for `copy_block` and
   `cow_prepare_write` (standalone + model-level); existing signatures,
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1` and C layouts preserved.
+  Validated 2026-12-31 on CPU/CUDA/RTX 3050.
   **FC-PAGED-KV-D09 (additive, 2026-12-31, no native change):**
   `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`, non-exhaustive
   `GpuPagedKvScratchObservation`,
@@ -436,8 +437,8 @@ lockstep.
   `GpuPagedKv::set_scratch_cache_limit` and
   `Context::set_gpu_paged_kv_scratch_cache_limit`; D08 pre-images reuse bounded
   per-session scratch leases without changing existing signatures/layouts,
-  B1/B2/B3/D08 semantics or native provenance; CPU validated, GPU validation
-  deferred. **FC-PAGED-KV-D10 (additive, 2026-12-31, no native change):**
+  B1/B2/B3/D08 semantics or native provenance; validated 2026-12-31 on
+  CPU/CUDA/RTX 3050. **FC-PAGED-KV-D10 (additive, 2026-12-31, no native change):**
   `CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION = 1` and additive
   `GpuPagedKvScratchObservation` counters `allocation_retries`,
   `allocation_retry_failures`, `pressure_reclaim_events`,
@@ -445,7 +446,8 @@ lockstep.
   `OutOfMemory` only, idle same-device/placement cached buffers are dropped
   outside the pool lock and one bounded allocation retry is attempted.
   Active/forgotten/quarantined resources are never reclaimed; non-OOM errors
-  never retry; source-only/unvalidated. See
+  never retry; CPU/CUDA workspace validated 2026-12-31, no real allocator-OOM
+  or performance claim. See
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md),
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md),

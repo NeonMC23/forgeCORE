@@ -3,6 +3,17 @@
 **Status:** **PROPOSAL / INITIAL-SCOPE DECISION — design only, not implementation authorization.** Decisions below are forgeCORE's proposed initial pipeline scope and remain subject to RAMforge convergence through the Hub; excluding an item does **not** resolve the underlying limitation.  
 **Baseline:** forgeCORE initial public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f9`; native series 14 patches/29 files at `635cc40`, 13/29 at RAMforge pin `55166f9`); prior stabilization audit/remediation records at `docs/ENGINEERING_STABILIZATION_AUDIT.md`, `docs/ENGINEERING_STABILIZATION_REMEDIATION.md`; RAMforge reconciliation `CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19` (public RAMforge `main` `49b2521`) and RAMforge independent async-design proposal/preliminary comparison (`dc84cb1`/`f2d76ec`/`497d73a`, read-only). **Manual validation:** **NOT TESTED**.
 
+> **Validation update (2026-12-31, full FC-PAGED-KV campaign, issue #28):**
+> B1/FC-PAGED-FORK-01, B2, B3 and D08 plus D09/D10 source implementations are
+> now validated on isolated CPU/CUDA 13.5 builds (exact `b13531` + 16 patches /
+> 30 files) and RTX 3050: CPU and CUDA-linked workspace **589/0/90** each,
+> 53 targeted GPU tests **53/0**, `scripts/verify.sh --cuda` exit 0. The
+> 2026-12-27/28 notes below preserve publication-time deferred status and are
+> superseded on validation status; raw-FFI limits, external-model skip
+> (`FORGE_PAGED_KV_MODEL` unset), strict-Clippy pre-existing diagnostics and
+> manual validation **NOT TESTED** remain. Evidence:
+> [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
+
 > **Update (2026-12-27, FC-PAGED-FORK-01):** B1 / `FC-STAB-D01` populated
 > model-level fork is now implemented as a provider-owned native transaction
 > (`llama_context_paged_kv_fork_sequence`, patch 0015) exposed through the
@@ -16,7 +27,7 @@
 > body below preserves the 2026-12-19 decision history; see
 > [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
 > [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
-> (validation deferred/NOT EXECUTED).
+> (validated 2026-12-31).
 
 > **Update (2026-12-28, FC-PAGED-KV-B2):** B2 / `FC-STAB-D02` is now
 > implemented in source as a generic mutation-integrity contract
@@ -26,9 +37,9 @@
 > reject while GPU paged-KV owns the native tables, and provider observations/
 > mutations validate native/mirror coherence with explicit mirror committed-token
 > synchronization (`gpu_paged_kv_mirror_integrity`, `gpu_paged_kv_sync_mirror`).
-> Validation is deferred/NOT EXECUTED; B3 and D08 were open at that
-> publication (subsequently implemented in source by FC-PAGED-KV-B3 and
-> FC-PAGED-KV-D08 respectively, validation deferred), while raw-FFI limits
+> Validated 2026-12-31; B3 and D08 were open at that
+> publication (subsequently implemented and validated 2026-12-31 by
+> FC-PAGED-KV-B3 and FC-PAGED-KV-D08 respectively), while raw-FFI limits
 > remain open.
 > See [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md) and
 > [`evidence/FC_PAGED_KV_B2_2026-12-28/README.md`](evidence/FC_PAGED_KV_B2_2026-12-28/README.md).
@@ -42,9 +53,9 @@
 > map/table state and commits all-or-nothing with one generation bump; Rust
 > stages a side-effect-free `ExpertStore` plan, invokes the single native
 > transaction, commits only after success and quarantines fail-closed on an
-> unprovable commit or outcome mismatch. Validation is deferred/NOT EXECUTED;
+> unprovable commit or outcome mismatch. Validated 2026-12-31;
 > D08 (COW destination-byte rollback) was open at that publication
-> (subsequently implemented in source by FC-PAGED-KV-D08, validation deferred);
+> (subsequently implemented and validated 2026-12-31 by FC-PAGED-KV-D08);
 > raw-FFI limits and the historical initial-pipeline exclusion remain recorded
 > below. See
 > [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
@@ -62,7 +73,7 @@
 > unchanged sequence tables/refcounts/mirror and no quarantine), and fails
 > closed with retained resources when quiescence/restoration cannot be proven.
 > `host_staging_bytes` remains zero; runtime `d2d_bytes` includes internal
-> pre-image/restoration copies. Validation is deferred/NOT EXECUTED; see
+> pre-image/restoration copies. Validated 2026-12-31; see
 > [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md) and
 > [`evidence/FC_PAGED_KV_D08_2026-12-28/README.md`](evidence/FC_PAGED_KV_D08_2026-12-28/README.md).
 > The historical initial-pipeline exclusion and raw-FFI limits remain recorded
@@ -215,10 +226,12 @@ Initial pipeline scope is **single process, single device/context owner thread, 
 
 | Item | Initial-scope decision | Underlying blocker status | Owner | Follow-up |
 |---|---|---|---|---|
-| **B1** Populated model-level GPU paged-KV fork | **Explicitly excluded from first pipeline** | Blocked/unsupported (`FC-STAB-D01`; RAMforge workaround outside guarantee `XR-02`); exclusion does not resolve it | forgeCORE native/Rust; RAMforge consumer | Separate prerequisite milestone for native populated cell-copy/fork contract + tests; remove workaround reliance; document/guard |
-| **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** (historical decision) | **Implemented in source pending validation** (`FC-PAGED-KV-B2`, 2026-12-28): generic mutations/legacy bridge/state I/O fail closed; provider coherence checks + mirror sync added; validation deferred | forgeCORE provider; RAMforge consumer | Validate on hardware, adopt provider revision, keep using provider-owned `gpu_paged_kv_*` lifecycle/forks/COW |
-| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** (historical initial-pipeline decision; provider capability unchanged) | **Implemented in source pending validation** (`FC-PAGED-KV-B3`, 2026-12-28): additive native patch 0016 single-call expert group bind/replace/unbind transaction + staged Rust prepare/commit/outcome verification (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); validation deferred | forgeCORE native/provider; RAMforge scheduler | Validate/publish provider revision; keep owner-thread serialization policy in scheduler; coordinate adoption before any concurrency widening |
-| **D08** Paged-KV copy/COW destination-byte rollback | **Explicitly excluded from first pipeline** (historical initial-pipeline decision) | **Implemented in source pending validation** (`FC-PAGED-KV-D08`, 2026-12-28): device-local pre-image staging + dirty-range verified restoration + fail-closed quarantine for `copy_block`/`cow_prepare_write` (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`, `FailedRolledBack`); validation deferred | forgeCORE provider; RAMforge consumer | Validate on hardware (including failure injection), account for temporary pre-image device memory/D2D traffic, adopt provider revision deliberately |
+| **B1** Populated model-level GPU paged-KV fork | **Explicitly excluded from first pipeline** (historical decision) | **Implemented and validated 2026-12-31** (`FC-PAGED-FORK-01`, native patch 0015): populated fork/shared refs/cell membership/rollback passed `native_cuda_model_paged_kv_populated_fork` (`cuda_paged_kv_ownership_real` 6/0) | forgeCORE native/Rust; RAMforge consumer | Adopt provider revision; retire legacy workaround in consumer campaign |
+| **B2** Generic `Context::memory()` surgery while GPU paged-KV active | **Explicitly excluded from first pipeline** (historical decision) | **Implemented and validated 2026-12-31** (`FC-PAGED-KV-B2`): generic mutations/legacy bridge/state I/O fail closed; provider coherence checks + mirror sync passed CPU/CUDA/RTX 3050 (`native_cuda_model_paged_kv_mutation_integrity_guards`) | forgeCORE provider; RAMforge consumer | Adopt provider revision; keep using provider-owned `gpu_paged_kv_*` lifecycle/forks/COW |
+| **B3** Native single-call group atomicity | **Explicitly excluded from first pipeline** (historical initial-pipeline decision; provider capability unchanged) | **Implemented and validated 2026-12-31** (`FC-PAGED-KV-B3`, 2026-12-28): additive native patch 0016 single-call expert group bind/replace/unbind transaction + staged Rust prepare/commit/outcome verification (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`); `native_cuda_model_expert_group_atomicity` passed | forgeCORE native/provider; RAMforge scheduler | Adopt published provider revision; keep owner-thread serialization policy in scheduler; coordinate adoption before any concurrency widening |
+| **D08** Paged-KV copy/COW destination-byte rollback | **Explicitly excluded from first pipeline** (historical initial-pipeline decision) | **Implemented and validated 2026-12-31** (`FC-PAGED-KV-D08`, 2026-12-28): device-local pre-image staging + dirty-range verified restoration + fail-closed quarantine for `copy_block`/`cow_prepare_write` (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`, `FailedRolledBack`); `native_cuda_paged_kv_byte_transaction_restores_destinations` passed | forgeCORE provider; RAMforge consumer | Adopt provider revision deliberately, accounting for temporary pre-image/scratch memory and D2D traffic; real CUDA allocator-OOM/benchmarks not claimed |
+| **D09** Transactional scratch resource management | **Explicitly excluded from first pipeline** (historical provider hardening) | **Implemented and validated 2026-12-31** (`FC-PAGED-KV-D09`): bounded exclusive scratch pool/reuse/staged guard/accounting; CPU/CUDA workspace and RTX paged-KV suites passed | forgeCORE provider; RAMforge consumer | Adopt provider revision; account cached scratch bytes via observation; no measured performance claim |
+| **D10** Pressure-aware scratch reclamation | **Explicitly excluded from first pipeline** (historical provider hardening) | **Implemented and CPU/CUDA workspace validated 2026-12-31** (`FC-PAGED-KV-D10`): typed-OOM-only idle reclaim and single retry; failure-injection tests passed; no real CUDA allocator-OOM pressure/VRAM measurement | forgeCORE provider; RAMforge consumer | Adopt if desired; no performance/VRAM improvement claim |
 
 These decisions are **forgeCORE proposed initial scope**; RAMforge acceptance is recorded separately in [`RAMFORGE_PROVIDER_CONTRACT.md`](RAMFORGE_PROVIDER_CONTRACT.md) and is not assumed.
 
@@ -238,10 +251,12 @@ RAMforge `Memory::copy_seq` workaround are required. The separate B2 provider
 fail-closed guard milestone remains required before combining GPU paged-KV
 with async jobs; any future inclusion requires a separate provider contract/
 validation milestone. Initial contract scope is H2D expert transfer only, not
-paged-KV D2D/COW/fork. **Provider follow-ups (2026-12-27/28):** B1, B2, B3
-and D08 are now implemented in source by FC-PAGED-FORK-01, FC-PAGED-KV-B2,
-FC-PAGED-KV-B3 and FC-PAGED-KV-D08 respectively, all pending validation;
+paged-KV D2D/COW/fork. **Provider follow-ups (2026-12-27/28, validated
+2026-12-31):** B1, B2, B3 and D08 are implemented by FC-PAGED-FORK-01,
+FC-PAGED-KV-B2, FC-PAGED-KV-B3 and FC-PAGED-KV-D08 and passed the full
+CPU/CUDA/RTX 3050 validation campaign; D09/D10 provider scratch hardening is
+also implemented and validated to the documented CPU/CUDA scope. The
 convergence note remains historical and initial-pipeline scope decisions are
 unchanged. D08 byte rollback applies only to provider copy/COW APIs and does
-not change raw-FFI limits.
+not change raw-FFI limits; external-model/manual validation remains NOT TESTED.
 

@@ -10,18 +10,18 @@ semantics. B1/B2/B3/COW exclusions and device-loss recovery limitations remain
 at that historical baseline; **update (2026-12-27, FC-PAGED-FORK-01):** B1
 populated model-level GPU paged-KV fork is now implemented by native patch
 0015/`llama_context_paged_kv_fork_sequence` plus the additive
-`CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` (validation deferred);
+`CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` (validated 2026-12-31);
 B2 generic `Memory` mutation is now guarded and mirror coherence validated in
 source by FC-PAGED-KV-B2
-(`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred);
+(`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validated 2026-12-31);
 **update (2026-12-28, FC-PAGED-KV-B3):** native expert group atomicity is now
 implemented in source by additive patch 0016 / staged Rust prepare-commit
-(`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred);
+(`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validated 2026-12-31);
 **update (2026-12-28, FC-PAGED-KV-D08):** copy/COW destination-byte
 transaction with pre-image staging, verified dirty-range restoration and
 fail-closed quarantine is implemented in source
 (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
-`GpuOperationSafetyState::FailedRolledBack`, validation deferred). Pre-images
+`GpuOperationSafetyState::FailedRolledBack`, validated 2026-12-31). Pre-images
 are provider runtime-owned device-local buffers held until completion/restore;
 fail-closed retains leases/pre-images. See
 [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md),

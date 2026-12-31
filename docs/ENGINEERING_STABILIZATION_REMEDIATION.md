@@ -18,6 +18,15 @@ pin unchanged `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`).
 still pins forgeCORE `55166f9`; no RAMforge/Studio/root edits were made.
 **Manual validation:** NOT TESTED.
 
+> **Post-publication validation addendum (2026-12-31):** sections below retain
+> the 2026-12-19 remediation and 2026-12-27/28 implementation records. The full
+> 2026-12-31 validation campaign passed CPU/CUDA/RTX 3050 validation for
+> B1/FC-PAGED-FORK-01, B2, B3, D08 and provider D09/D10 (CPU and CUDA-linked
+> workspace **589/0/90** each; 53 targeted GPU tests **53/0**;
+> `verify.sh --cuda` exit 0). See
+> [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
+> Manual and external-model validation remain NOT TESTED.
+
 ## 1. Corrections
 
 ### 1.1 Context teardown ordering and fail-closed cleanup (FC-STAB-001)
@@ -250,30 +259,30 @@ These were identified and are documented rather than silently weakened:
 1. **Model-level populated GPU paged-KV fork (FC-STAB-D01):** *(Update
    2026-12-27, FC-PAGED-FORK-01: resolved in source by additive native patch
    0015 `llama_context_paged_kv_fork_sequence` and Rust mirror/source-fact
-   synchronization; validation deferred/NOT EXECUTED; see
+   synchronization; validated 2026-12-31; see
    [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md).)*
    `Context::gpu_paged_kv_fork_sequence` at the historical baseline maps a
    source sequence's block table/cells using `paged_kv_set_sequence`; native
    requires destination committed cells to equal committed tokens. Empty
    sequence fork was tested; populated fork needed native paged cell/metadata
    copy. Do not use the legacy generic `Memory` workaround; B2 is now guarded
-   in source by FC-PAGED-KV-B2 (validation deferred).
+   and validated 2026-12-31 by FC-PAGED-KV-B2.
 2. **Generic `Memory` operations during active model-level GPU paged KV
    (FC-STAB-D02):** *(Update 2026-12-28, FC-PAGED-KV-B2: implemented in source
    as fail-closed generic `Memory`/legacy-bridge/state-IO guards plus
    native/mirror coherence validation under
-   `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`; validation deferred/NOT
-   EXECUTED, see [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).)*
+   `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`; validated 2026-12-31,
+   see [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).)*
    `clear`/`copy_seq`/`keep_seq`/`remove_range`/`shift` historically mutated
    native metadata without updating `PagedKvStore` mirror/refcounts. Use only
    `gpu_paged_kv_*` lifecycle methods on a GPU paged-KV context.
 3. **Group atomicity across native RPCs (FC-STAB-D03):** *(Update
-   2026-12-28, FC-PAGED-KV-B3: implemented in source pending validation as
+   2026-12-28, FC-PAGED-KV-B3: implemented and validated 2026-12-31 as
    additive native patch 0016 `llama_context_stream_bind_expert_group` /
    `llama_context_stream_unbind_expert_group` with staged Rust prepare/commit
    and fail-closed outcome verification under
-   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validation
-   deferred/NOT EXECUTED, see
+   `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validated
+   2026-12-31, see
    [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).)*
    At the historical baseline group bind/unbind issued one native resource
    call per member. Rollback was hardened for the safe single-thread paths,
@@ -286,7 +295,7 @@ These were identified and are documented rather than silently weakened:
    dense counter/overflow; raw-FFI generation `0` wildcard; view/registration
    accounting split; host I/O drop-requested checks; **FC-PAGED-KV-D08
    (2026-12-28): COW/copy destination-byte transaction implemented in source
-   pending validation (pre-image staging, dirty-range verified restoration,
+   and validated 2026-12-31 (pre-image staging, dirty-range verified restoration,
    fail-closed quarantine on unproven quiescence/restoration,
    `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` /
    `FailedRolledBack`; see

@@ -1,0 +1,74 @@
+{
+  "campaign": "FC-PAGED-KV full validation",
+  "date": "2026-12-31",
+  "issue": 28,
+  "baseline_public_main": "73d3bb1ed08b9d5b3987234b745d613476a53bd3",
+  "validated_code_head": "2b8a2964b36bc48e4aa3e23a9c87a0698ca7cdcc",
+  "correction_commits": [
+    "6fe9a7d7df6ee25635d5ee2bd5f2501eff2118f5",
+    "dc56d64c158b21463f57bd37143b8a5ddd524798",
+    "2b8a2964b36bc48e4aa3e23a9c87a0698ca7cdcc"
+  ],
+  "native": {
+    "upstream": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+    "tag": "b13531",
+    "patches": 16,
+    "changed_files": 30,
+    "manifest_sha256": "68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01",
+    "cpu_libllama_sha256": "cf7b281aed81b67703c78eb09697266faa77a2ed37ed972ba161609b01a0d053",
+    "cuda_libllama_sha256": "ad88905845df58b1cc2f93dbc2bce8fcb2b55aed0bf8997af9ed2a87b0b62cd5",
+    "cuda_libggml_cuda_sha256": "c147b9efccdb56d4c4659c8c913c411318ef710f253d1138749baed842818d70"
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver": "620.85.02",
+    "compute_capability": "8.6",
+    "total_mib": 4096,
+    "visible_mib": 3790,
+    "unrelated_processes_disturbed": false
+  },
+  "toolchain": {
+    "rust_tests": "1.88.0",
+    "rust_clippy_fmt": "1.100.1",
+    "cmake": "4.5.1",
+    "gcc": "16.2.1",
+    "cuda": "13.5.37"
+  },
+  "results": {
+    "cpu_check_exit": 0,
+    "cuda_check_exit": 0,
+    "cpu_workspace": {"passed": 589, "failed": 0, "ignored": 90, "top_level_binaries": 61, "all_result_blocks": 76, "including_nested_passed": 604},
+    "cuda_workspace": {"passed": 589, "failed": 0, "ignored": 90, "top_level_binaries": 61, "all_result_blocks": 76, "including_nested_passed": 603},
+    "rtx3050_targeted": {
+      "cuda_paged_kv_ownership_real": {"passed": 6, "failed": 0},
+      "cuda_paged_kv_real": {"passed": 5, "failed": 0, "filtered": 1, "filtered_reason": "FORGE_PAGED_KV_MODEL unset"},
+      "cuda_expert_streaming_real": {"passed": 8, "failed": 0},
+      "cuda_expert_demand_streaming_real": {"passed": 5, "failed": 0},
+      "cuda_async_real": {"passed": 3, "failed": 0},
+      "cuda_deferred_release_real": {"passed": 2, "failed": 0},
+      "gpu_foundation_cuda": {"passed": 7, "failed": 0},
+      "gpu_backend_cuda_real": {"passed": 1, "failed": 0},
+      "cuda_dense_streaming_real": {"passed": 2, "failed": 0},
+      "cuda_expert_transfer_real": {"passed": 3, "failed": 0},
+      "forge_staging_ignored": {"passed": 11, "failed": 0, "filtered": 2},
+      "total_passed": 53,
+      "total_failed": 0
+    },
+    "verify_cuda_script_exit": 0,
+    "fmt_exit": 0,
+    "docs_links": {"checked": 832, "files": 161, "missing": 0},
+    "fixtures": "28 structural files and 5 model hashes verified",
+    "native_pin_verify_exit": 0,
+    "diff_check_exit": 0,
+    "clippy_standard_exit": 0,
+    "clippy_standard_warning_lines": {"lib": 7, "test": 1},
+    "clippy_strict_exit": 101,
+    "clippy_strict_errors": 7
+  },
+  "not_run": [
+    "native_cuda_model_paged_kv_qwen25_real_prefill_decode_append (FORGE_PAGED_KV_MODEL unset)",
+    "real-model/inference/manual validation",
+    "performance/VRAM measurement or real CUDA allocator OOM pressure",
+    "hardware device-loss/reset/power-loss/soak/fault-injection beyond existing test paths"
+  ]
+}

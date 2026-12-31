@@ -2,7 +2,7 @@
 
 Status: **COMPLETE for the RAMforge M3 dependency scope** (2026-12-18;
 populated model-level fork capability added by FC-PAGED-FORK-01 on 2026-12-27
-with validation deferred). This delivery is the ownership/lifetime extension
+and validated 2026-12-31). This delivery is the ownership/lifetime extension
 requested after R13, not the overlapped-scheduler milestone from the earlier
 roadmap. Both scopes are independent and additive; R11.4–R13 APIs, C ABI
 layouts, contract versions and evidence are preserved. No RAMforge file was
@@ -204,25 +204,27 @@ expected_destination_generation)` and
   `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1` is additive. See
   [`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
   [`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md);
-  validation is deferred/NOT EXECUTED.
+  validated 2026-12-31 (RTX 3050 populated-fork test passed).
 - **Update (2026-12-28, FC-PAGED-KV-B2):** generic `Context::memory()` mutation
   and legacy host paged-KV bridge/state I/O paths now fail closed while a
   model-level GPU paged-KV session is active, and provider
   operations/observations validate native/mirror coherence
-  (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred).
+  (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validated 2026-12-31).
   **Update (2026-12-28, FC-PAGED-KV-B3):** model-level expert group
   bind/replace/unbind now use additive native patch 0016 single-call
   transactions and staged Rust prepare/commit
-  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validation deferred).
+  (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`, validated 2026-12-31).
   **Update (2026-12-28, FC-PAGED-KV-D08):** provider `copy_block` and
   `cow_prepare_write` (standalone/model) now stage device-local destination
   pre-images before writes and restore dirty ranges on proven-quiescent
   failures or fail closed when quiescence/restoration is unproven
   (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
-  `GpuOperationSafetyState::FailedRolledBack`, validation deferred). See
+  `GpuOperationSafetyState::FailedRolledBack`, validated 2026-12-31). See
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md),
   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md).
+  Full B1/B2/B3/D08/D09/D10 validation evidence is in
+  [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 - Shared blocks cannot be mutated directly: `store_layer`/`store_layer_async`
   reject immutable blocks and blocks with `sequence_refs > 1` with
   `Unsupported`; releasing a mapped block returns `Busy`.

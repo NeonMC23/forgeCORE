@@ -22,7 +22,8 @@ native integrity validation and CI expectations.
   from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`) with the
   manifest-verified 16-patch / 30-file series applied (FC-PAGED-FORK-01 patch
   0015 added 2026-12-27 and FC-PAGED-KV-B3 patch 0016 added 2026-12-28;
-  validation deferred/NOT EXECUTED in those campaigns).
+  the full 16-patch CPU/CUDA/RTX 3050 validation campaign passed on 2026-12-31,
+  see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)).
 - Python 3 is needed for documentation/fixture checks, regeneration and native
   patch-series apply/verify; running committed fixture tests does not require
   Python packages.

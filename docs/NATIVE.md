@@ -75,9 +75,12 @@ strict Clippy/fmt/rustdoc pass. See
 [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md),
 [`docs/PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
 [`docs/NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
-**FC-PAGED-FORK-01 and FC-PAGED-KV-B3 native/Rust validation is NOT
-EXECUTED/deferred** (patch 0015/0016 replay/build/ABI probe and RTX tests are
-recorded in
+**FC-PAGED-FORK-01 and FC-PAGED-KV-B3 validation was executed on 2026-12-31**
+on the exact 16-patch / 30-file series: fresh CPU and CUDA 13.5 native builds,
+workspace **589/0/90** each and RTX 3050 suites **53/0** including populated
+fork and expert-group atomicity; see
+[`docs/evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)
+(published historical campaigns remain in
 [`docs/evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
 and [`docs/evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md)).
 Historical milestone paragraphs below mentioning `v0.5.0`, 11/12/13/14/15 patches
@@ -714,8 +717,9 @@ The patch adds `llama_context_paged_kv_fork_sequence` and the
 `llama_memory_i`/`llama_kv_cache` fork transaction for populated model-level
 paged-KV sequences. Rust `Context::gpu_paged_kv_fork_sequence` reads native
 source committed-token facts, validates the mirror/generations, invokes the
-native transaction and commits mirror retentions atomically. Validation for
-patch 0015 (manifest replay, CPU/CUDA build, ABI probe, RTX populated-fork
-test) is deferred and **NOT EXECUTED**; see
-[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
-[`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md).
+native transaction and commits mirror retentions atomically. Patch 0015
+validation (16-patch manifest replay, CPU/CUDA builds and RTX populated-fork
+test) passed on 2026-12-31; see
+[`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md),
+[`evidence/FC_PAGED_FORK_01_2026-12-27/README.md`](evidence/FC_PAGED_FORK_01_2026-12-27/README.md)
+and [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).

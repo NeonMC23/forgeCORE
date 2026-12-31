@@ -1,9 +1,11 @@
 # Native expert group atomicity (FC-PAGED-KV-B3)
 
-**Status:** **implemented in source pending validation** (compilation, native
-patch replay/build, ABI probes, tests, benchmarks, hardware checks, GPU
-workloads and verification scripts NOT EXECUTED in this campaign; manual
-validation **NOT TESTED**).  
+**Status:** **validated on CPU, CUDA and RTX 3050 (2026-12-31)**; native patch
+0016 replay/build on exact `b13531` and
+`native_cuda_model_expert_group_atomicity` passed
+(`cuda_expert_streaming_real` **8/0**), together with unit/public/workspace
+coverage. Manual validation **NOT TESTED**; publication-time text below is
+retained as history.
 **Campaign:** `FC-PAGED-KV-B3` (forgeCORE issue
 [#23](https://github.com/NeonMC23/forgeCORE/issues/23)).  
 **Public baseline:** `bf02e85485c469c9ab45969cb370491e5dab5cb9`
@@ -15,6 +17,8 @@ validation **NOT TESTED**).
 manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.  
 **Evidence:** [`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+**Full validation (2026-12-31):**
+[`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 
 ## 1. Problem and scope selection
 
@@ -289,8 +293,10 @@ sides untouched and snapshots restore via the same atomic group call.
   documented in B2.
 - **D08** (paged-KV COW destination-byte rollback on a later copy failure)
   was out of scope for B3 and is subsequently implemented in source by
-  FC-PAGED-KV-D08 pending validation (see
+  FC-PAGED-KV-D08 and validated 2026-12-31 (see
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
-- Validation is **NOT EXECUTED**; see the evidence report for exact deferred
-  commands and risks. Manual validation is **NOT TESTED**; RAMforge adoption
-  is not claimed.
+- Post-publication validation (2026-12-31) passed 16-patch replay/build,
+  CPU/CUDA workspace tests and RTX 3050
+  `native_cuda_model_expert_group_atomicity`; manual validation remains **NOT
+  TESTED** and RAMforge adoption is not claimed. Publication-time deferred
+  commands remain in the evidence report.

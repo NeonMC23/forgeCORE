@@ -5,23 +5,25 @@
 **Consumer observation:** RAMforge `main` `1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e`, pin `55166f9`.  
 **Scope boundary:** This campaign did **not** implement an asynchronous transfer pipeline, scheduler, prefetch/overlap layer or speculative API.
 
-> **Update (2026-12-27, FC-PAGED-FORK-01):** one listed prerequisite is now
-> implemented in source pending validation: model-level populated GPU paged-KV
+> **Validation update (2026-12-31, full FC-PAGED-KV campaign):** B1/FC-PAGED-FORK-01, B2, B3 and D08 (plus provider D09/D10) were validated on isolated CPU/CUDA 13.5 builds at exact `b13531` + 16 patches/30 files and RTX 3050: CPU/CUDA workspace **589/0/90** each, targeted GPU **53/0**, `verify.sh --cuda` exit 0. The 2026-12-27/28 notes below preserve publication-time deferred status and are superseded on validation status; RAMforge adoption, pipeline implementation, hardware fault-injection/device-loss, performance and manual validation remain unclaimed/not performed. See [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
+
+> **Update (2026-12-27, FC-PAGED-FORK-01; validated 2026-12-31):** one listed prerequisite is now
+> implemented: model-level populated GPU paged-KV
 > fork via additive native patch 0015/`llama_context_paged_kv_fork_sequence`
 > and `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`
 > ([`PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md)). The native
-> replay/build/ABI/hardware validation is deferred/NOT EXECUTED; generic
-> `Context::memory()` mutation (B2) is now guarded and mirror coherence
-> validated in source by FC-PAGED-KV-B2
-> (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`, validation deferred);
-> native expert group atomicity (B3) is now implemented in source by
+> replay/build/ABI/hardware validation passed 2026-12-31; generic
+> `Context::memory()` mutation (B2) is guarded and mirror coherence
+> validated by FC-PAGED-KV-B2
+> (`PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1`);
+> native expert group atomicity (B3) is implemented by
 > FC-PAGED-KV-B3 (`NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`,
-> additive patch 0016, validation deferred; see
+> additive patch 0016; see
 > [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md));
-> copy/COW destination-byte rollback (D08) is now implemented in source by
+> copy/COW destination-byte rollback (D08) is implemented by
 > FC-PAGED-KV-D08
 > (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
-> `GpuOperationSafetyState::FailedRolledBack`, validation deferred; see
+> `GpuOperationSafetyState::FailedRolledBack`; see
 > [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
 > Remaining prerequisites below stay open. The readiness verdict itself is
 > unchanged.
@@ -63,7 +65,7 @@ The prerequisites are concrete and bounded:
 | CUDA external routed experts and callback-scoped demand (`ffn_moe_topk` → bind → `MUL_MAT_ID` → `ffn_moe_out`) | **Implemented, Hardware-validated** for F32 fixture, synthetic Q4_K/Q5_0/Q8_0/MLA probes and RAMforge-reported real DeepSeek Q4_K_M partial offload; **Partially validated** across models | Synchronous decode-thread callback with targeted synchronous H2D upload; callback handle cannot escape; sole-context gate; zero native copies; shared experts/dense/MTP fallback counters excluded. |
 | CUDA paged-KV/attention (GQA, partial pages, F32/F16/BF16) | **Implemented, Hardware-validated** on RTX 3050 standalone/model tiny fixtures (`cuda_paged_kv_real`, `cuda_paged_kv_ownership_real`) | Metadata is now stream-ordered by patch 0014; synchronous store/attn retain operation leases and tensors until synchronize; copy/fork/COW metadata paths validated for tested empty-fork case. Populated model fork and generic `Memory` surgery are **Blocked/Unsupported** as documented. |
 | R13 event/fence async primitives and completion handles | **Implemented, Hardware-validated** for event ordering/fences and successful completion/quarantine paths (`cuda_async_real` 3/3, `cuda_deferred_release_real` 2/2) | No in-flight CUDA cancellation; no overlapped scheduler; completion counters are currently incremented at enqueue (P2); no multi-stream model execution policy. |
-| R14 deferred-release completion, D2D copy, fork/COW ownership | **Implemented, Hardware-validated** for tested standalone/model cases (including real/deterministic tests); FC-PAGED-KV-D08 source-only/validation deferred | Copy/COW destination-byte transaction implemented in source by FC-PAGED-KV-D08 (pre-image staging + verified dirty-range restoration + fail-closed quarantine; `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`), validation deferred; populated model fork implemented in source by FC-PAGED-FORK-01, validation deferred. |
+| R14 deferred-release completion, D2D copy, fork/COW ownership | **Implemented, Hardware-validated** for tested standalone/model cases (including real/deterministic tests) and the 2026-12-31 full FC-PAGED-KV series; D08 byte transaction, B1 populated fork, B2 mutation guard, B3 group atomicity and D09/D10 scratch hardening passed CPU/CUDA/RTX 3050 | Copy/COW destination-byte transaction implemented and validated by FC-PAGED-KV-D08 (pre-image staging + verified dirty-range restoration + fail-closed quarantine; `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`); populated model fork implemented and validated by FC-PAGED-FORK-01; manual/external-model/performance claims remain separate. |
 | R15/R15.1 safety observations/gating/quarantine | **Implemented, Tested; partially hardware validated** (normal-path CUDA tests, child-process fault tests; no GPU reset/hardware fault injection) | Process-wide latch is terminal; fatal CUDA aborts remain process-fatal; quarantined resources leak until process exit by design. |
 
 ## 2. Primitives requiring correction or explicit boundary
@@ -81,11 +83,11 @@ declared unsupported:
    those mutators or route them through mirror-aware wrappers before scheduling
    concurrent KV work.
 3. **Per-resource group binding calls (P1):** *(Update 2026-12-28,
-   FC-PAGED-KV-B3: resolved in source pending validation by additive native
+   FC-PAGED-KV-B3: resolved and validated 2026-12-31 by additive native
    patch 0016 `llama_context_stream_bind_expert_group` /
    `llama_context_stream_unbind_expert_group` and staged Rust prepare/commit
-   under `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validation
-   deferred/NOT EXECUTED, see
+   under `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; validated
+   2026-12-31, see
    [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).)*
    At the historical baseline current public safe API confined group calls to
    a context/thread and rollback was hardened, but a future multi-threaded
@@ -215,7 +217,7 @@ native builds, workspace/focused CPU tests (544 passed / 0 failed / 78 ignored) 
 44 RTX 3050 CUDA tests across the documented suites. Audit-only scope: no async
 job/pipeline/scheduler implementation, no source/API/ABI/pin/native patch change,
 no RAMforge edits and no model access. Findings `FC-ASYNC-F01..F10` and blockers
-B1/B2/B3/D08 are now implemented in source pending validation (2026-12-27/28 updates); sequence limits remain open; hardware fault injection/device-loss,
+B1/B2/B3/D08 are implemented and passed the 2026-12-31 CPU/CUDA/RTX 3050 validation campaign (2026-12-27/28 implementation, 2026-12-31 validation); sequence limits remain open; hardware fault injection/device-loss,
 live cancellation, quarantine recovery and manual validation remain untested
 (**NOT TESTED**). Provider baseline adoption readiness for RAMforge's separate
 pin-adoption/native-rebuild milestone is **Go with prerequisites** (see
@@ -264,8 +266,8 @@ accounting for dense/paged online operations and transfer bytes
 identity/epoch (`F02`), cancellation (`F03`), bounded history (`F05`),
 job-aware runtime shutdown (`F06`), event ownership validation (`F07`),
 device-loss/fault injection (`F09`), native single-call group atomicity
-(`B3`/`D03`, now implemented in source by FC-PAGED-KV-B3 pending validation),
-paged-KV blockers (`B1`/`B2`/`D08` implemented in source pending validation);
+(`B3`/`D03`, implemented and validated 2026-12-31 by FC-PAGED-KV-B3),
+paged-KV blockers (`B1`/`B2`/`D08` implemented and validated 2026-12-31);
 a post-completion
 owner-thread publication step; and RAMforge policy/admission/scheduler
 integration plus a real-model hardware validation matrix. Raw C ABI

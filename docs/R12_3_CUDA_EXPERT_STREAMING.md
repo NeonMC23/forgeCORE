@@ -497,7 +497,10 @@ native patch `0016-expert-group-atomicity.patch` adds
 side-effect-free `ExpertStore` plan, invokes one native transaction and commits
 only after native success, quarantining fail-closed on unprovable outcome.
 Existing R12.3 public APIs, error prefixes and layouts are unchanged.
-Validation (native replay/build/ABI/tests/hardware) is deferred/NOT EXECUTED;
-see [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md) and
-[`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md).
+Post-publication validation (2026-12-31) passed 16-patch native replay/build,
+CPU/CUDA workspace tests and RTX 3050
+`native_cuda_model_expert_group_atomicity`; see
+[`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md),
+[`evidence/FC_PAGED_KV_B3_2026-12-28/README.md`](evidence/FC_PAGED_KV_B3_2026-12-28/README.md)
+and [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md).
 This historical R12.3 snapshot otherwise remains as written.
