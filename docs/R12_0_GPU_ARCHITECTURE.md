@@ -129,6 +129,16 @@ D2D copies and peer access allocations are explicitly unsupported.
   mark the native resource dropping and free memory only after all users
   drain. `info()` reports active counts, pending ops, `release_deferred`,
   `release_eligible` and view count.
+  - **Exclusive transfer/job reservation (FC-TRANSFER-LIFECYCLE, 2026-12-31):**
+    a provider transfer job reserves each endpoint atomically under the native
+    runtime mutex. A reserved endpoint reports `release_eligible = false` and
+    rejects duplicate retention, generic transfers, bindings, leases, views and
+    host read/write with `Busy`; job-retained handle release is tracked
+    separately from caller-handle drop so reservation survives deferred caller
+    release until completion or fail-closed retention. The job's own transfer
+    uses the internal reserved path; ordinary public submission cannot use
+    reserved endpoints. Overflowing `wait_timeout` durations return
+    `InvalidArgument` rather than panicking.
 
 ### 2.3 Streams, events and fences
 

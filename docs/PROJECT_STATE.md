@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-31 (full FC-PAGED-KV validation campaign on public baseline `73d3bb1ed08b9d5b3987234b745d613476a53bd3`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; CPU/CUDA workspace **589/0/90** each, RTX 3050 suites **53/0**, `verify.sh --cuda` exit 0; corrections `6fe9a7d`, `dc56d64`, `2b8a296`; see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md); earlier campaign sections preserved below as history)<br>
+**As of:** 2026-12-31 (FC-TRANSFER-LIFECYCLE reservation/timeout hardening on public baseline `f329a44123b09651dbb846dbfca306c0b6161233`: CPU/CUDA workspace **593/0/91** each, RTX 3050 **54/0**, ignored transfer lib tests **3/0**, `verify.sh --cuda` exit 0; corrections `92576c4`, `3b26f1d`; native 16/30 `b13531` unchanged; see [`evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md`](evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md); earlier full FC-PAGED-KV validation campaign on public baseline `73d3bb1ed08b9d5b3987234b745d613476a53bd3`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; CPU/CUDA workspace **589/0/90** each, RTX 3050 suites **53/0**, `verify.sh --cuda` exit 0; corrections `6fe9a7d`, `dc56d64`, `2b8a296`; see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md); earlier campaign sections preserved below as history)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,12 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-TRANSFER-LIFECYCLE exclusive endpoint reservation and timeout hardening (2026-12-31)
+
+- **Gap:** expert-transfer preflight and native retention were separate; native `fgpu_buffer_retain` did not atomically reject an already-retained/reserved/viewed/active endpoint, and `handle_refs > 1` was not durable if the caller dropped its handle while a job was pending. Concurrent submissions could share a source and generic transfer/binding/lease/host-I/O paths did not consistently reject reserved endpoints. `GpuEvent`/`GpuTransfer`/paged-copy/async-operation `wait_timeout` also computed unchecked deadlines and could panic on large durations.
+- **Fix:** `Resource::job_reservations` now makes retention atomically exclusive; additive internal `forge-staging` symbols `fgpu_buffer_release_retained` and `fgpu_transfer_submit_reserved` distinguish job-retained release and the job's own submission from ordinary paths; generic transfer, binding, lease, view and host I/O paths reject reserved endpoints with `Busy`. All four wait helpers return `InvalidArgument` on deadline overflow. No public Rust API/C layout/contract-version or llama patch/pin change.
+- **Validation:** CPU and CUDA-linked workspace **593/0/91** each; targeted RTX 3050 suites **54/0** including a two-thread barrier reservation race; ignored expert-transfer lib tests **3/0**; `verify.sh --cuda` exit 0; standard Clippy pre-existing warning lines only, strict `-D warnings` remains blocked by the same 7 pre-existing diagnostics; external-model Qwen2.5 test filtered (`FORGE_PAGED_KV_MODEL` unset), manual/real-model/performance validation **NOT TESTED**. See [`FC_ASYNC_01_EXPERT_TRANSFER.md`](FC_ASYNC_01_EXPERT_TRANSFER.md), [`evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md`](evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md).
 
 ## Full FC-PAGED-KV validation (2026-12-31; CPU/CUDA/RTX 3050 validated)
 

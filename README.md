@@ -26,7 +26,11 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
-## Current state (updated 2026-12-31; full FC-PAGED-KV validation on CPU/CUDA/RTX 3050; N2.3/N2.2 baseline preserved)
+## Current state (updated 2026-12-31; FC-TRANSFER-LIFECYCLE and full FC-PAGED-KV validation on CPU/CUDA/RTX 3050; N2.3/N2.2 baseline preserved)
+
+### Transfer lifecycle endpoint reservation and timeout hardening (2026-12-31; FC-TRANSFER-LIFECYCLE validated)
+
+`FC-TRANSFER-LIFECYCLE` (forgeCORE issue #29; public baseline `f329a441`) closes a concrete concurrent-submission gap found after the validated FC-PAGED-KV campaign: expert-transfer preflight and native retention were separate, native `fgpu_buffer_retain` did not atomically reject an already-retained/reserved endpoint, and job retention was not durable against caller-handle drop. Native endpoint reservation is now atomic and exclusive, survives caller drop via separate retained-handle release accounting, and blocks generic transfer submission, bindings, leases, views and host read/write with `Busy`. Event, generic-transfer, paged-copy and async-operation `wait_timeout` helpers now reject overflowing deadlines with `InvalidArgument` instead of panicking. No public Rust API/contract version/C struct layout or upstream native patch/pin changed; additive internal `forge-staging` C symbols are limited to `fgpu_buffer_release_retained` and `fgpu_transfer_submit_reserved`. **CPU and CUDA-linked workspace tests 593/0/91 each; targeted RTX 3050 suites 54/0; transfer lib ignored tests 3/0; `scripts/verify.sh --cuda` exit 0**; standard Clippy passes with pre-existing warning lines, strict `-D warnings` remains blocked by the same 7 pre-existing library diagnostics; external-model Qwen2.5 test filtered (`FORGE_PAGED_KV_MODEL` unset) and manual/performance validation **NOT TESTED**. See [`docs/evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md`](docs/evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md). The dated FC-PAGED-KV validation record below remains historical evidence for its baseline.
 
 ### Full FC-PAGED-KV validation (2026-12-31; CPU/CUDA/RTX 3050 validated)
 

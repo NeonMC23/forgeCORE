@@ -315,3 +315,51 @@ with cleanup unsupported. Validation is deferred/not executed in the FC-N3.5-01
 campaign; see
 [`PROVIDER_OPERATION_OBSERVATION.md`](PROVIDER_OPERATION_OBSERVATION.md) and
 [`evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/`](evidence/FC_N3_5_PROVIDER_OPERATION_OBSERVATION_2026-12-27/README.md).
+
+## 11. Transfer endpoint reservation and timeout hardening (FC-TRANSFER-LIFECYCLE, 2026-12-31)
+
+Source inspection found that expert-transfer preflight (`release_eligible`)
+and native job retention were separate operations: `fgpu_buffer_retain` only
+incremented `handle_refs` and did not atomically reject an already-retained or
+active endpoint. Concurrent submissions could pass preflight together; a shared
+source could then be accepted by both jobs because generic native ordering
+allows concurrent read-read operations. `handle_refs > 1` was also not a
+durable job-reservation signal if the caller dropped its original handle while
+a job was pending. Binding/lease/host-I/O and generic transfer paths did not
+consistently reject a job-reserved endpoint.
+
+The correction keeps public Rust APIs, contract version 1, C struct layouts
+and the native llama.cpp pin/patch series unchanged while making reservation
+atomic and exclusive in the native runtime:
+
+- Native `Resource` tracks `job_reservations` separately from `handle_refs`.
+  `fgpu_buffer_retain` atomically requires a base allocation, no live views,
+  the sole live caller handle, no active operations/leases/bindings, no drop
+  request and healthy safety state; duplicate/concurrent retain returns
+  `Busy`. The reservation counters are persistent while the job owns the
+  endpoint.
+- Additive internal `forge-staging` C symbols
+  `fgpu_buffer_release_retained` and `fgpu_transfer_submit_reserved` are used
+  only by the job path. `GpuRuntime::submit_transfer_reserved` is crate-private;
+  public `GpuRuntime::submit_transfer`, binding creation, lease acquisition,
+  view creation, host read/write and strict release reject reserved endpoints
+  (`Busy`) until the job releases its reservation. A private
+  `retained_for_job` marker on `GpuBuffer` routes retained-handle drop to the
+  dedicated release operation so caller-handle drop while pending no longer
+  erases reservation state.
+- Generic wait helpers (`GpuEvent::wait_timeout`, `GpuTransfer::wait_timeout`,
+  `GpuPagedKvCopyOperation::wait_timeout`, `GpuAsyncOperation::wait_timeout`)
+  now use checked deadline arithmetic and return `InvalidArgument` for an
+  overflowing timeout instead of panicking. `wait_timeout` on the expert job
+  already had this guard.
+
+Validation executed 2026-12-31 on isolated CPU/CUDA builds at unchanged
+`b13531` + 16 patches / 30 files and RTX 3050: CPU/CUDA workspace **593/0/91**
+each, targeted RTX 3050 suites **54/0** (including the new two-thread barrier
+exclusive-reservation test and the existing deferred-release/multi-job tests),
+ignored transfer lib tests **3/0**, and `scripts/verify.sh --cuda` exit 0.
+Standard Clippy passes with pre-existing warning lines; strict `-D warnings`
+remains blocked by the same 7 pre-existing library diagnostics. External-model
+Qwen2.5 test was filtered (`FORGE_PAGED_KV_MODEL` unset); manual/real-model/
+performance validation remains **NOT TESTED**. Evidence:
+[`evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md`](evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md).

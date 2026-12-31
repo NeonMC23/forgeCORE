@@ -1,3 +1,37 @@
+## Unreleased — FC-TRANSFER-LIFECYCLE endpoint reservation and timeout hardening (2026-12-31)
+
+### Fixed
+
+- **Atomic exclusive transfer endpoint reservation (`92576c4`):** native
+  `Resource` tracks `job_reservations` separately from `handle_refs`;
+  `fgpu_buffer_retain` atomically requires a base allocation, sole caller
+  handle, no views/reservations/active operations/leases/bindings, no drop and
+  healthy safety state. Additive internal `forge-staging` symbols
+  `fgpu_buffer_release_retained` and `fgpu_transfer_submit_reserved` preserve
+  reservation state across caller-handle drop and limit the reserved
+  submission path to the expert job. Generic transfers, bindings, leases,
+  views, host read/write and strict release reject reserved endpoints with
+  `Busy`. Added deterministic CPU reservation regression and RTX 3050
+  two-thread barrier concurrency/generic-op rejection coverage.
+- **Overflowing wait-timeout panic fix (`3b26f1d`):** `GpuEvent::wait_timeout`,
+  `GpuTransfer::wait_timeout`, `GpuPagedKvCopyOperation::wait_timeout` and
+  `GpuAsyncOperation::wait_timeout` now use checked deadline arithmetic and
+  return `GpuError::InvalidArgument` instead of panicking on large durations.
+  Added CPU event/transfer and async/paged unit coverage.
+
+### Validation
+
+- Executed 2026-12-31 on isolated CPU/CUDA builds at unchanged `b13531` + 16
+  patches / 30 files and RTX 3050: CPU and CUDA-linked workspace **593 passed /
+  0 failed / 91 ignored** each; targeted RTX 3050 suites **54/0**; ignored
+  expert-transfer lib tests **3/0**; `scripts/verify.sh --cuda` exit 0;
+  rustfmt/docs (892 links/163 files/0 missing)/fixtures/native-pin/hash/diff
+  checks pass. Standard Clippy exit 0 with pre-existing warning lines; strict
+  `-D warnings` remains blocked by the same 7 pre-existing library diagnostics.
+  External-model Qwen2.5 test was filtered (`FORGE_PAGED_KV_MODEL` unset);
+  manual/real-model/benchmark validation is **NOT TESTED**. See
+  [`docs/evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md`](docs/evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md).
+
 ## Unreleased — Full FC-PAGED-KV CPU/CUDA/RTX 3050 validation (2026-12-31)
 
 ### Fixed
