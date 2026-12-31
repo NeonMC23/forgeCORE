@@ -24,7 +24,7 @@ use std::path::Path;
 
 use crate::dtype::DType;
 use crate::error::{Error, Result};
-use crate::quant::{block_spec, tensor_bytes, QuantFormat};
+use crate::quant::{inspection_block_spec, tensor_bytes_for_spec, QuantFormat};
 
 /// GGUF file magic (`GGUF`).
 pub const GGUF_MAGIC: [u8; 4] = *b"GGUF";
@@ -202,9 +202,23 @@ impl TensorDescriptor {
             })
     }
 
-    /// Return the checked quantization/storage format for this descriptor.
+    /// Return the checked [`QuantFormat`] mapping for this descriptor.
+    ///
+    /// `QuantFormat` covers the reviewed public format table. MXFP4 descriptors
+    /// are accepted by inspection and expose their checked 32/17 block
+    /// geometry through [`Self::storage_geometry`]; they intentionally have no
+    /// `QuantFormat` mapping so the exhaustive public enum stays unchanged.
     pub fn quant_format(&self) -> Result<QuantFormat> {
         QuantFormat::from_dtype(self.dtype)
+            .map_err(|error| Error::gguf(format!("tensor '{}': {error}", self.name)))
+    }
+
+    /// Return the checked block geometry for this descriptor's dtype.
+    ///
+    /// Covers every [`QuantFormat`] format plus the GGML MXFP4 32-value
+    /// / 17-byte block layout accepted by GGUF inspection.
+    pub fn storage_geometry(&self) -> Result<crate::quant::BlockSpec> {
+        inspection_block_spec(self.dtype)
             .map_err(|error| Error::gguf(format!("tensor '{}': {error}", self.name)))
     }
 }
@@ -617,35 +631,30 @@ fn parse<R: Read + Seek>(reader: R, file_size: u64) -> Result<GgufInspection> {
             )));
         }
 
-        let format = QuantFormat::from_dtype(raw.dtype).map_err(|_| {
+        let spec = inspection_block_spec(raw.dtype).map_err(|_| {
             Error::gguf(format!(
                 "tensor '{}' dtype {} is unsupported by the inspection contract",
                 raw.name,
                 raw.dtype.name()
             ))
         })?;
-        let spec = block_spec(format);
-        let values_per_block = u64::try_from(spec.values_per_block).map_err(|_| {
-            Error::gguf(format!("{} block width does not fit in u64", format.name()))
-        })?;
+        let format_name = raw.dtype.name();
+        let values_per_block = u64::try_from(spec.values_per_block)
+            .map_err(|_| Error::gguf(format!("{format_name} block width does not fit in u64")))?;
         if let Some(&first_dimension) = raw.dimensions.first() {
             if first_dimension % values_per_block != 0 {
                 return Err(Error::gguf(format!(
                     "tensor '{}' first dimension {} is not a multiple of {} block values for {}",
-                    raw.name,
-                    first_dimension,
-                    values_per_block,
-                    format.name()
+                    raw.name, first_dimension, values_per_block, format_name
                 )));
             }
         } else if values_per_block != 1 {
             return Err(Error::gguf(format!(
                 "tensor '{}' has no dimension for {} block geometry",
-                raw.name,
-                format.name()
+                raw.name, format_name
             )));
         }
-        let byte_length = tensor_bytes(format, raw.element_count)
+        let byte_length = tensor_bytes_for_spec(spec, format_name, raw.element_count)
             .map_err(|error| Error::gguf(format!("tensor '{}': {error}", raw.name)))?;
         let file_offset = data_start.checked_add(raw.offset).ok_or_else(|| {
             Error::gguf(format!(
@@ -727,7 +736,7 @@ mod tests {
     use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
     use super::*;
-    use crate::quant::row_bytes;
+    use crate::quant::{block_spec, row_bytes, tensor_bytes};
 
     fn push_u32(bytes: &mut Vec<u8>, value: u32) {
         bytes.extend_from_slice(&value.to_le_bytes());
@@ -1009,6 +1018,37 @@ mod tests {
     }
 
     #[test]
+    fn mxfp4_and_q5_0_tensors_inspect_with_checked_geometry() {
+        let mxfp4 = make_single_tensor(DType::MXFP4.ggml_type() as u32, &[64], 0, 64);
+        let inspection = inspect_bytes(&mxfp4).unwrap();
+        let tensor = &inspection.tensors[0];
+        assert_eq!(tensor.dtype, DType::MXFP4);
+        assert_eq!(tensor.byte_length, 34);
+        assert_eq!(
+            tensor.storage_geometry().unwrap(),
+            crate::quant::BlockSpec {
+                values_per_block: 32,
+                bytes_per_block: 17,
+            }
+        );
+        assert!(tensor.quant_format().is_err());
+
+        let q5_0 = make_single_tensor(DType::Q5_0.ggml_type() as u32, &[64], 0, 64);
+        let inspection = inspect_bytes(&q5_0).unwrap();
+        let tensor = &inspection.tensors[0];
+        assert_eq!(tensor.dtype, DType::Q5_0);
+        assert_eq!(tensor.byte_length, 44);
+        assert_eq!(tensor.quant_format().unwrap(), QuantFormat::Q5_0);
+        assert_eq!(
+            tensor.storage_geometry().unwrap(),
+            block_spec(QuantFormat::Q5_0)
+        );
+
+        let misaligned = make_single_tensor(DType::MXFP4.ggml_type() as u32, &[33], 0, 64);
+        assert!(inspect_bytes(&misaligned).is_err());
+    }
+
+    #[test]
     fn rank_name_and_native_dimension_limits_are_rejected() {
         assert!(inspect_bytes(&make_single_tensor(0, &[1, 1, 1, 1, 1], 0, 0)).is_err());
 
@@ -1073,6 +1113,7 @@ mod tests {
             (QuantFormat::Q2_K, 256, 84),
             (QuantFormat::Q3_K, 256, 110),
             (QuantFormat::Q4_K, 256, 144),
+            (QuantFormat::Q5_0, 32, 22),
             (QuantFormat::Q5_K, 256, 176),
             (QuantFormat::Q6_K, 256, 210),
             (QuantFormat::Q8_K, 256, 292),

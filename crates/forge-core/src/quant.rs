@@ -51,8 +51,11 @@ use crate::reference::shape::MatrixShape;
 ///
 /// Variant names intentionally mirror the GGML format spellings (`Q4_0`,
 /// `Q6_K`, ...) instead of UpperCamelCase so code, errors, and GGUF
-/// tooling all name the same format the same way. The safe inspection subset
-/// is the set accepted by [`QuantFormat::from_dtype`].
+/// tooling all name the same format the same way. The `QuantFormat` table is
+/// the set accepted by [`QuantFormat::from_dtype`]; GGUF inspection
+/// additionally accepts MXFP4 storage geometry through
+/// [`crate::gguf::TensorDescriptor::storage_geometry`] without extending this
+/// exhaustive public enum.
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuantFormat {
@@ -101,12 +104,14 @@ impl QuantFormat {
         }
     }
 
-    /// Convert the GGML dtype set supported by ForgeCore's inspection
-    /// contract into its checked storage-geometry format.
+    /// Convert the GGML dtype set covered by the `QuantFormat` table into its
+    /// checked storage-geometry format.
     ///
-    /// Other GGML ids remain representable by [`DType`] for the native API,
-    /// but are intentionally rejected here until their safe geometry is part
-    /// of this contract.
+    /// GGUF inspection also accepts MXFP4 (32 values / 17-byte block) through
+    /// [`crate::gguf::TensorDescriptor::storage_geometry`]. Other GGML ids
+    /// remain representable by [`DType`] for the native API, but are
+    /// intentionally rejected here until their safe geometry joins this
+    /// table.
     pub fn from_dtype(dtype: DType) -> Result<Self> {
         match dtype {
             DType::F32 => Ok(Self::F32),
@@ -117,6 +122,7 @@ impl QuantFormat {
             DType::Q2_K => Ok(Self::Q2_K),
             DType::Q3_K => Ok(Self::Q3_K),
             DType::Q4_K => Ok(Self::Q4_K),
+            DType::Q5_0 => Ok(Self::Q5_0),
             DType::Q5_K => Ok(Self::Q5_K),
             DType::Q6_K => Ok(Self::Q6_K),
             DType::Q8_K => Ok(Self::Q8_K),
@@ -159,9 +165,14 @@ pub struct BlockSpec {
 ///
 /// The K-quant geometries were cross-checked against the historical RAMforge
 /// source-level format table during the initial audit (documentation
-/// provenance only, not a code dependency). The `Q5_0` geometry is recorded from the GGML
-/// block layout (2-byte scale, 4-byte high bits, 16-byte nibbles) and must
-/// be re-verified against GGML headers when its decoder is implemented.
+/// provenance only, not a code dependency). The `Q5_0` geometry matches
+/// GGML `block_q5_0` (2-byte F16 delta, 4 bytes of fifth-bit high bits, 16
+/// nibble bytes) and is accepted by [`QuantFormat::from_dtype`]. MXFP4 is a
+/// GGUF-inspectable storage format (`block_mxfp4`: 1-byte E8M0 shared
+/// exponent plus 16 bytes of packed E2M1 values, 32 values/17 bytes) whose
+/// checked geometry is exposed through [`crate::gguf::TensorDescriptor::storage_geometry`]
+/// without adding an exhaustive-`QuantFormat` variant; its scalar decoder
+/// remains explicitly unsupported.
 pub const fn block_spec(format: QuantFormat) -> BlockSpec {
     match format {
         QuantFormat::F32 => BlockSpec {
@@ -211,31 +222,53 @@ pub const fn block_spec(format: QuantFormat) -> BlockSpec {
     }
 }
 
+/// Checked storage geometry for a dtype accepted by GGUF inspection.
+///
+/// This extends [`QuantFormat`] with the GGML MXFP4 block layout
+/// (`block_mxfp4`: 32 values per 17-byte block). Other mapped-but-unreviewed
+/// [`DType`] values remain explicitly unsupported.
+pub(crate) fn inspection_block_spec(dtype: DType) -> Result<BlockSpec> {
+    if dtype == DType::MXFP4 {
+        Ok(BlockSpec {
+            values_per_block: 32,
+            bytes_per_block: 17,
+        })
+    } else {
+        QuantFormat::from_dtype(dtype).map(block_spec)
+    }
+}
+
+/// Checked encoded byte length for an explicit block geometry and label.
+pub(crate) fn tensor_bytes_for_spec(
+    spec: BlockSpec,
+    format_name: &str,
+    element_count: u64,
+) -> Result<u64> {
+    let values_per_block = u64::try_from(spec.values_per_block)
+        .map_err(|_| Error(format!("{format_name} block width does not fit in u64")))?;
+    if !element_count.is_multiple_of(values_per_block) {
+        return Err(Error(format!(
+            "{format_name} element count {element_count} is not a multiple of block width {}",
+            spec.values_per_block
+        )));
+    }
+    let blocks = element_count / values_per_block;
+    let bytes_per_block = u64::try_from(spec.bytes_per_block)
+        .map_err(|_| Error(format!("{format_name} block size does not fit in u64")))?;
+    blocks.checked_mul(bytes_per_block).ok_or_else(|| {
+        Error(format!(
+            "{format_name} tensor byte length overflows for {element_count} elements"
+        ))
+    })
+}
+
 /// Checked encoded byte length for `element_count` values.
 ///
 /// Quantized formats require an exact whole-block element count. Plain F32,
 /// F16, and BF16 formats use one value per block. Zero is valid and produces a
 /// zero-length payload, matching GGML's zero-element tensor representation.
 pub fn tensor_bytes(format: QuantFormat, element_count: u64) -> Result<u64> {
-    let spec = block_spec(format);
-    let values_per_block = u64::try_from(spec.values_per_block)
-        .map_err(|_| Error(format!("{} block width does not fit in u64", format.name())))?;
-    if !element_count.is_multiple_of(values_per_block) {
-        return Err(Error(format!(
-            "{} element count {element_count} is not a multiple of block width {}",
-            format.name(),
-            spec.values_per_block
-        )));
-    }
-    let blocks = element_count / values_per_block;
-    let bytes_per_block = u64::try_from(spec.bytes_per_block)
-        .map_err(|_| Error(format!("{} block size does not fit in u64", format.name())))?;
-    blocks.checked_mul(bytes_per_block).ok_or_else(|| {
-        Error(format!(
-            "{} tensor byte length overflows for {element_count} elements",
-            format.name()
-        ))
-    })
+    tensor_bytes_for_spec(block_spec(format), format.name(), element_count)
 }
 
 /// Encoded bytes of one matrix row of width `input_dim`.
@@ -687,6 +720,48 @@ mod tests {
         assert_eq!(row_bytes(QuantFormat::Q8_0, 32).unwrap(), 34);
         assert!(row_bytes(QuantFormat::Q4_0, 33).is_err());
         assert_eq!(row_bytes(QuantFormat::Q6_K, 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn inspection_geometry_formats_round_trip_through_dtype() {
+        for format in [
+            QuantFormat::F32,
+            QuantFormat::F16,
+            QuantFormat::BF16,
+            QuantFormat::Q4_0,
+            QuantFormat::Q8_0,
+            QuantFormat::Q2_K,
+            QuantFormat::Q3_K,
+            QuantFormat::Q4_K,
+            QuantFormat::Q5_0,
+            QuantFormat::Q5_K,
+            QuantFormat::Q6_K,
+            QuantFormat::Q8_K,
+        ] {
+            assert_eq!(QuantFormat::from_dtype(format.dtype()).unwrap(), format);
+        }
+        assert_eq!(
+            QuantFormat::from_dtype(DType::Q5_0).unwrap(),
+            QuantFormat::Q5_0
+        );
+        assert!(QuantFormat::from_dtype(DType::Q4_1).is_err());
+        assert!(QuantFormat::from_dtype(DType::Q5_1).is_err());
+        assert!(QuantFormat::from_dtype(DType::MXFP4).is_err());
+    }
+
+    #[test]
+    fn inspection_geometry_supports_mxfp4_without_changing_quant_format() {
+        let spec = inspection_block_spec(DType::MXFP4).unwrap();
+        assert_eq!(
+            spec,
+            BlockSpec {
+                values_per_block: 32,
+                bytes_per_block: 17,
+            }
+        );
+        assert_eq!(tensor_bytes_for_spec(spec, "MXFP4", 32).unwrap(), 17);
+        assert!(tensor_bytes_for_spec(spec, "MXFP4", 33).is_err());
+        assert!(inspection_block_spec(DType::Q4_1).is_err());
     }
 
     /// Uniform Q6_K block: super-scale `d`, one int8 scale everywhere,
