@@ -16,6 +16,20 @@ handles). Enqueued CUDA work remains non-interruptible; completion is polled
 before reporting a pending request. See
 [`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
 
+**FC-TRANSFER-RETIREMENT update (2026-12-31):** additive
+`GPU_OWNER_RETIREMENT_CONTRACT_VERSION = 1` adds `GpuOwnerRetirementQueue`,
+`GpuOwnerRetirementOutcome` and `GpuOwnerRetirementObservation`. Non-`Send`
+R13 handles (`GpuAsyncOperation`/`GpuAsyncTensor`) and the R14 paged-copy
+handle can be retired on their owner thread: `retire_*` polls once non-blockingly
+and a later owner-thread `drain()` releases completed work or retains
+fail-closed failures while preserving all fences, leases and tensors
+meanwhile. No unsafe `Send`/`Sync` or background ownership of ggml handles is
+introduced; in-flight cancellation remains unsupported. Validation:
+CPU/CUDA workspace **614/0/96** each; RTX 3050 targeted suites **58/0**
+including pending dense retirement/session-shutdown and paged-copy
+pre-image/lease retention. See
+[`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
+
 ## 1. Scope, baseline and boundary
 
 - Repository: `/home/neon/Documents/CODE LOCAL/forge/forgeCORE`, branch `main`.
@@ -210,6 +224,10 @@ Explicit limits / non-claims:
 - In-flight CUDA cancellation is unsupported and reported as
   `CancellationUnsupported`; only safe pre-submission validation/cleanup and
   completed-state cancellation are provided.
+- Non-`Send` ggml-backed async handles stay owner-thread bound. They can be
+  handed to `GpuOwnerRetirementQueue` on that owner thread to stop waiting,
+  but require an owner-thread `drain()` for release; no background thread owns
+  or destroys them.
 - No overlapped scheduling/policy or general overlap/speedup claim (R14). The
   benchmark's manual concurrent submission is one measured observation only.
 - No SSD/storage placement tier, unified RAM/VRAM transition API or per-tier

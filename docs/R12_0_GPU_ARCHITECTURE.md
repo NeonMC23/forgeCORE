@@ -195,6 +195,16 @@ D2D copies and peer access allocations are explicitly unsupported.
     caller to provider-owned completion retention. Query/wait returns complete
     reports with byte counts, direction, asynchronous/pinned flags,
     submit/wait/duration nanoseconds and truthful GPU event timing.
+  - Owner-thread retirement for non-`Send` ggml-backed operation handles
+    (`GpuAsyncOperation`, `GpuAsyncTensor`, `GpuPagedKvCopyOperation`) is
+    provided by the additive `!Send + !Sync` `GpuOwnerRetirementQueue`
+    (`GPU_OWNER_RETIREMENT_CONTRACT_VERSION = 1`): `retire_*` stops waiting
+    without moving handles across threads; pending fences/leases/tensors and
+    pre-images stay retained until an owner-thread `drain()` proves completion
+    or applies fail-closed failure disposition. Wrong-thread access is
+    rejected, queue Drop on the owner thread preserves existing safe handle
+    Drop, and non-`Send` handles are never destroyed on a background thread.
+    See [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
 - `GpuStreamingBinding`: binds a runtime buffer to `GpuResourceKind`
   (`Dense`, `Expert`, `PagedKv`, `Staging`; existing
   `StreamingResourceKind` maps to the first three). It uses the same lease

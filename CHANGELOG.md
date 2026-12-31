@@ -1,3 +1,39 @@
+## Unreleased — FC-TRANSFER-RETIREMENT owner-thread retirement for non-Send ggml handles (2026-12-31)
+
+### Added
+
+- **Additive owner-thread retirement contract (`c86c646`, `2bcb976`, `e733d19`):**
+  `GPU_OWNER_RETIREMENT_CONTRACT_VERSION = 1`, `GpuOwnerRetirementQueue`
+  (`!Send + !Sync`), `GpuOwnerRetirementOutcome` (`PendingOwnerThreadDrain`,
+  `CompletedAndReleased`, `FailedRolledBackAndReleased`, `FailedRetained`) and
+  `GpuOwnerRetirementObservation`. `retire_async_operation`,
+  `retire_async_tensor` and `retire_paged_kv_copy` perform one nonblocking
+  completion poll and retain pending `GpuAsyncOperation`/`GpuAsyncTensor`/
+  `GpuPagedKvCopyOperation` handles with their fences, leases, tensors,
+  pre-images and backing memory. `drain()`/`try_shutdown()` on the owner thread
+  release completed/rolled-back work or dispose failed-retained work through
+  existing fail-closed `Drop`; wrong-thread access and Drop fail closed;
+  queue Drop on the owner thread preserves existing safe handle Drop. No
+  unsafe `Send`/`Sync`, background ownership of non-`Send` ggml handles,
+  existing signature/C layout/contract-version or native patch/pin change.
+
+### Validation
+
+- CPU and CUDA-linked workspace **614 passed / 0 failed / 96 ignored** each
+  (61 top-level summaries: 58 test binaries + 3 doc-test blocks; nested child
+  blocks 631/0/96); targeted RTX 3050 suites **58/0** across 11 suites
+  (including pending dense retirement with session shutdown and paged-copy
+  pre-image/lease retention); ignored expert-transfer lib tests **3/0**;
+  `scripts/verify.sh --cuda` exit 0; rustfmt/docs/fixtures/native-pin/hash/
+  diff checks pass; standard Clippy exit 0 with the same 7 pre-existing
+  library warning lines + 1 ownership-test warning, strict `-D warnings`
+  remains blocked by those 7 pre-existing diagnostics. External-model Qwen2.5
+  test filtered (`FORGE_PAGED_KV_MODEL` unset); owner-thread drain is required
+  and queue destruction before completion is not nonblocking; background
+  retirement of non-`Send` handles, manual/real-model/benchmark validation is
+  **NOT TESTED**. See
+  [`docs/evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](docs/evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
+
 ## Unreleased — FC-TRANSFER-CANCELLATION explicit cancel and abandon contract (2026-12-31)
 
 ### Added
@@ -45,6 +81,7 @@
   abandonment of non-Send ggml lease/tensor handles remain unsupported and
   explicitly documented. See
   [`docs/evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](docs/evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
+  (The FC-TRANSFER-RETIREMENT section above adds an explicit owner-thread retirement queue for those non-`Send` handles; background ownership remains unsupported.)
 
 ## Unreleased — FC-TRANSFER-LIFECYCLE endpoint reservation and timeout hardening (2026-12-31)
 

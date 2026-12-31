@@ -102,6 +102,16 @@ depend on a quarantined GPU scope.
   failed on Drop. If a completion fence cannot be established after native
   work is queued, callers retain their output/input tensors and leases until
   process exit rather than dropping them.
+- **Owner-thread retirement queue (FC-TRANSFER-RETIREMENT, 2026-12-31):**
+  `GpuOwnerRetirementQueue` is `!Send + !Sync` and retains pending
+  `GpuAsyncOperation`, `GpuAsyncTensor` and `GpuPagedKvCopyOperation` handles
+  with their fences/leases/tensors/pre-images until an owner-thread `drain()`
+  proves completion or observes failure. Wrong-thread methods are rejected
+  without touching handles; wrong-thread queue Drop leaks fail-closed. Failed
+  retired handles use the same fail-closed `Drop`/quarantine path and
+  `try_shutdown` returns `DeviceUnavailable`; `Busy` is returned while pending.
+  Queue Drop on the owner thread still falls back to existing blocking/fail-
+  closed handle Drop if callers destroy it before draining.
 - **`NativeStreamingRegistry`:** remains the sole streaming resource registry.
   Quarantine lives in the existing shared metrics/resource records, with a
   hold list of existing `Rc<ResourceCore>` values inside that same registry.
@@ -163,8 +173,12 @@ depend on a quarantined GPU scope.
   fail-closed retained failure and pre-submission cancellation; completion is
   polled first. Explicit abandonment for provider-scheduled `GpuTransfer` and
   `GpuExpertTransferJob` retains ownership until safe completion/failure;
-  owner-thread ggml lease/tensor handles continue to drain on Drop. See
-  [`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
+  owner-thread ggml lease/tensor handles continue to drain on Drop and can also
+  be retired through the explicit `!Send` owner-thread queue added by
+  FC-TRANSFER-RETIREMENT (no background ownership or unsafe `Send`). See
+  [`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md)
+  and
+  [`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
 - Healthy runtime/session/context Drop and shutdown follow existing paths.
   Runtime shutdown remains compatible with healthy live sessions but refuses
   when external streaming guards or quarantine are present. Native destroy is

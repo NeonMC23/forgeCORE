@@ -393,10 +393,41 @@ behavior. `GpuExpertTransferJob` is now move-safe (`Send`) so the provider
 worker can own an abandoned job while the handle remains single-owner.
 
 In-flight CUDA copies remain non-interruptible; no `Cancelled` state is added.
-The owner-thread non-`Send` ggml lease/tensor handles do not offer nonblocking
-abandonment. Validation executed 2026-12-31: CPU/CUDA workspace **604/0/93**
+At FC-TRANSFER-CANCELLATION publication time the owner-thread non-`Send` ggml
+lease/tensor handles did not offer nonblocking abandonment; FC-TRANSFER-RETIREMENT
+section 13 adds an explicit owner-thread retirement queue while preserving the
+existing Drop behavior. Validation executed 2026-12-31: CPU/CUDA workspace **604/0/93**
 each, RTX 3050 targeted **56/0**, ignored transfer lib tests **3/0**,
 `scripts/verify.sh --cuda` exit 0; external-model Qwen2.5 test filtered
 (`FORGE_PAGED_KV_MODEL` unset), manual/performance validation **NOT TESTED**.
 Evidence:
 [`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
+
+## 13. Owner-thread retirement for non-Send ggml handles (FC-TRANSFER-RETIREMENT, 2026-12-31)
+
+`GpuAsyncOperation`, `GpuAsyncTensor` and `GpuPagedKvCopyOperation` own `Rc`-backed
+ggml tensors/leases and remain `!Send + !Sync`; background workers cannot own
+them without an unsound `Send` impl. Additive
+`GPU_OWNER_RETIREMENT_CONTRACT_VERSION = 1` exports `GpuOwnerRetirementQueue`
+(created and used on the owner thread), `GpuOwnerRetirementOutcome`
+(`PendingOwnerThreadDrain`, `CompletedAndReleased`,
+`FailedRolledBackAndReleased`, `FailedRetained`) and
+`GpuOwnerRetirementObservation`.
+
+`retire_async_operation`, `retire_async_tensor` and `retire_paged_kv_copy`
+poll completion once without blocking and return `PendingOwnerThreadDrain`
+while retaining the handle, completion fence, leases, tensors/pre-images and
+backing memory. A later owner-thread `drain()` polls again, releases completed
+or rolled-back work, or disposes failed-retained work through existing
+fail-closed `Drop`. `try_shutdown()` refuses `Busy` while pending and
+`DeviceUnavailable` after failed-retained work; successful completion allows
+the queue to be dropped. Wrong-thread calls are rejected without polling or
+destruction; foreign-thread queue Drop leaks fail-closed. Destroying the queue
+on the owner thread with pending work falls back to existing safe handle Drop
+(blocking/fail-closed), not nonblocking abandonment. In-flight CUDA work
+remains non-interruptible and all FC-TRANSFER-CANCELLATION semantics are
+preserved. Validation: 7 retirement unit tests, 2 paged-copy retirement tests,
+a not-`Send` compile-fail doctest, dense pending/session-shutdown and paged-copy
+pre-image/lease RTX 3050 tests; full CPU/CUDA workspace **614/0/96** each and
+RTX targeted suites **58/0**. Evidence:
+[`evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md`](evidence/FC_TRANSFER_RETIREMENT_2026-12-31/README.md).
