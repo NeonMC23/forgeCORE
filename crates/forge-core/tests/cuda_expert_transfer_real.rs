@@ -203,16 +203,25 @@ fn expert_transfer_h2d_lifecycle_accounting_ordering_and_validation() {
         Err(GpuError::Busy(_))
     ));
 
-    // Pending cancellation is explicitly unsupported and changes nothing.
-    assert!(matches!(
-        job.cancel(),
-        Err(GpuError::CancellationUnsupported(_))
-    ));
-    assert_eq!(job.state(), GpuExpertTransferState::Pending);
-    assert!(job.snapshot().source_retained);
-    assert!(job.snapshot().destination_retained);
-    // Runtime shutdown refuses while the job remains unresolved.
-    assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+    // Cancellation is polled: either the fast copy is still pending and the
+    // request is honestly rejected without mutation, or it completed before
+    // the request and is reported as completed with retentions released.
+    match job.cancel() {
+        Err(GpuError::CancellationUnsupported(_)) => {
+            assert_eq!(job.state(), GpuExpertTransferState::Pending);
+            assert!(job.snapshot().source_retained);
+            assert!(job.snapshot().destination_retained);
+            // Runtime shutdown refuses while the job remains unresolved.
+            assert!(matches!(runtime.shutdown(), Err(GpuError::Busy(_))));
+        }
+        Ok(GpuExpertTransferState::Completed) => {
+            assert_eq!(job.state(), GpuExpertTransferState::Completed);
+            assert!(!job.snapshot().source_retained);
+            assert!(!job.snapshot().destination_retained);
+            assert!(job.snapshot().retentions_released);
+        }
+        other => panic!("unexpected cancellation result: {other:?}"),
+    }
 
     // Targeted completion proof.
     let state = job
