@@ -21,6 +21,14 @@
 //! abandonment remains unchanged. In-flight CUDA work still cannot be
 //! interrupted, and the queue does not claim that it can.
 //!
+//! `GpuDenseStreaming`, `GpuExpertStreaming` and `GpuPagedKv` attach a
+//! session retirement association to handles they create. Retiring such a
+//! handle through any queue updates that session's
+//! [`GpuSessionRetirementObservation`]; the session can therefore refuse
+//! shutdown (`try_shutdown`/`shutdown`) while associated handles remain pending
+//! owner-thread drain or failed closed, without the session taking ownership
+//! of the queue or touching non-`Send` handles itself.
+//!
 //! # Owner-thread example
 //!
 //! ```ignore
