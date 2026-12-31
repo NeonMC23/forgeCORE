@@ -1,6 +1,6 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes, validation deferred).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork, validation deferred; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence, validation deferred; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes, validation deferred; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool, CPU validated/GPU deferred).
 Supersedes the R11.6 capability blocker while preserving the R11.6 public
 copy-bridge APIs; R11.8 exposes the same external blocks through the unified
 streaming resource/state observation contract ([`STREAMING_EXECUTION.md`](STREAMING_EXECUTION.md)),
@@ -210,6 +210,28 @@ semantics to `GpuPagedKv::copy_block`/`Context::gpu_paged_kv_copy_block` and
   and native 16-patch/30-file series are unchanged. Validation is
   deferred/NOT EXECUTED; see
   [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md).
+
+### Transactional scratch resource management (FC-PAGED-KV-D09, 2026-12-31)
+
+Additive `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1` adds bounded
+per-session reuse of D08 pre-image device-local scratch buffers (default
+64 MiB / 32 idle buffers) through generic exclusive `GpuScratchPool` leases.
+Compatible best-fit buffers are reused; active leases are never shared and are
+held until async completion or verified restoration; full overwrite plus a
+`staged` proof guard prevents stale scratch from being restored; allocation
+failure returns before destination writes, and fail-closed forgotten
+preimages never recycle leases. Additive
+`GpuPagedKvScratchObservation` and
+`GpuPagedKv::scratch_pool_observation` /
+`Context::gpu_paged_kv_scratch_pool_observation` report active/cached/peak
+bytes and reuse/allocation/failure/release/discard counters;
+`set_scratch_cache_limit` / `set_gpu_paged_kv_scratch_cache_limit` bound or
+disable the idle cache without affecting active leases. Existing public
+signatures/layouts, B1/B2/B3/D08 `FailedRolledBack` versus
+`FailedRetained`/`ProcessRestart` semantics and native provenance are
+unchanged. CPU check/Clippy/unit/contract/workspace validation passed (see
+evidence); **CUDA/GPU hardware validation remains deferred/NOT TESTED**. See
+[`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md).
 
 ### Populated model-level GPU paged-KV fork (FC-PAGED-FORK-01, 2026-12-27)
 

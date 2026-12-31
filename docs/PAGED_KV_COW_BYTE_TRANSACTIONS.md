@@ -15,6 +15,13 @@ files**, manifest SHA-256
 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
 **Evidence:** [`evidence/FC_PAGED_KV_D08_2026-12-28/README.md`](evidence/FC_PAGED_KV_D08_2026-12-28/README.md).
 
+**D09 update (2026-12-31):** pre-image scratch buffers are now leased from a
+bounded per-session reusable pool instead of being freshly allocated for every
+transaction; see
+[`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md).
+All D08 destination-byte, restore, dirty-range, synchronization and fail-closed
+guarantees described below are unchanged.
+
 ## 1. Investigation result
 
 The D08 limitation was real and concrete in the Rust provider's R12.0 paged-KV
@@ -69,13 +76,16 @@ needed. The transaction is bounded to paged-KV block copies/COW:
    before destination mutation. All leases and registry retentions are retained
    through byte staging, commit and rollback.
 3. **Stage device-local pre-image snapshots** (`PagedKvPreimages`): for every
-   destination block, allocate fresh runtime-owned device-local buffers and
-   copy the destination's exact K and V byte ranges (`destination -> backup`)
-   on the caller stream. Each backup copy is verified as asynchronous D2D and
-   awaited with a targeted transfer wait. Any allocation, validation or
-   pre-image copy failure leaves every destination byte unchanged and releases
-   staged backups/leases cleanly; if backup completion itself cannot be proven,
-   the transaction enters fail-closed quarantine/retention (below).
+   destination block, lease runtime-owned device-local K/V scratch buffers from
+   the bounded D09 session pool (or allocate when no compatible idle buffer is
+   available) and copy the destination's exact K and V byte ranges
+   (`destination -> backup`) on the caller stream. Each backup copy is verified
+   as asynchronous D2D and awaited with a targeted transfer wait; only then is
+   the pre-image marked staged. Any allocation, validation or pre-image copy
+   failure leaves every destination byte unchanged and releases staged
+   backups/leases cleanly; if backup completion itself cannot be proven, the
+   transaction enters fail-closed quarantine/retention (below) and never
+   recycles its scratch leases.
 4. Pre-image staging uses device-local buffers, not host staging:
    `host_staging_bytes` remains 0. `GpuPagedKvCopyObservation.bytes_copied` and
    `GpuPagedKvCowReport.bytes_copied` continue to count payload destination
@@ -179,9 +189,11 @@ is ever reported as a successful destination state.
 ## 5. Ownership implications
 
 - Pre-image buffers are provider runtime-owned device-local `GpuBuffer`s held
-  by the transaction/operation until completion or proven restoration. They
-  are not registered as streaming resources and never enter the sequence block
-  table or Rust block map.
+  through exclusive D09 scratch leases until completion or proven restoration;
+  they may then return to the bounded session scratch cache. They are not
+  registered as streaming resources and never enter the sequence block table
+  or Rust block map. Fail-closed transactions forget their preimages/leases and
+  never recycle them.
 - Destination/source metadata clones in `PagedKvPreimages` hold
   `Rc<GpuBuffer>`/resource identities, preserving payload lifetime while the
   transaction is active and while deferred release is pending. Operation and

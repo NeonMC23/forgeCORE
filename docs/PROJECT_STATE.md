@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-31 (FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction on public baseline `5e805850d0e1eed7a5d6023e69f474b028791665`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; CPU compile/tests validated on the follow-up tree, GPU/hardware validation still deferred; earlier FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, D08 validation deferred)<br>
+**As of:** 2026-12-31 (FC-PAGED-KV-D09 transactional scratch resource management on public baseline `10ed781afb45f712b7628a8b024ed6c9d2a79a70`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; CPU check/Clippy/unit/contract/workspace validated, GPU/hardware validation deferred; earlier FC-PAGED-KV-COMPILE-25/FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -31,7 +31,39 @@ inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
 
-## FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction (2026-12-31; validation deferred)
+## FC-PAGED-KV-D09 Transactional scratch resource management (2026-12-31; CPU validated, GPU deferred)
+
+- **Added:** crate-private generic bounded `GpuScratchPool` / exclusive
+  `GpuScratchLease` layer (`gpu/scratch.rs`) used by D08 copy/COW pre-image
+  staging. Per-session default idle cache is 64 MiB / 32 buffers; compatible
+  device-local buffers are reused best-fit, accounted by active/cached/peak
+  bytes, and never exposed to callers. Release caches only after proven
+  completion/restoration, only when bounds fit and runtime/process safety is
+  healthy; fail-closed forgotten leases are never recycled. Pre-image staging
+  fully overwrites the requested range, marks an entry staged only after both
+  D2D copies complete, and restore rejects any unstaged/undersized entry before
+  writing destination bytes. Allocation failure/exhaustion returns before any
+  destination modification.
+- **Additive contract/API:** `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`,
+  non-exhaustive `GpuPagedKvScratchObservation`,
+  `GpuPagedKv::scratch_pool_observation`,
+  `Context::gpu_paged_kv_scratch_pool_observation`,
+  `GpuPagedKv::set_scratch_cache_limit` and
+  `Context::set_gpu_paged_kv_scratch_cache_limit`. Existing public
+  signatures/layouts, contract versions, B1/B2/B3/D08 semantics,
+  `FailedRolledBack` versus `FailedRetained`/`ProcessRestart` distinction and
+  native 16-patch / 30-file provenance are unchanged.
+- **Validation:** CPU validation with a separated temporary 16-patch CPU native
+  tree passed: workspace/all-target check exit 0; Clippy exit 0 (pre-existing
+  warning patterns only); scratch unit 6/0, paged-KV unit 3/0, context mirror
+  unit 4/0, paged-KV CPU contract 3/0, API contract 6/0; `forge-core --lib`
+  222/0/5; workspace 583/0/90 across 61 top-level test binaries.
+  **CUDA/GPU hardware tests, failure injection, benchmarks and manual
+  validation remain deferred / NOT TESTED.** See
+  [`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md) and
+  [`evidence/FC_PAGED_KV_D09_2026-12-31/README.md`](evidence/FC_PAGED_KV_D09_2026-12-31/README.md).
+
+## FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction (2026-12-31; CPU validated, GPU deferred)
 
 - **Corrected:** forgeCORE issue #25 reported five compile diagnostics in
   `context/gpu_paged_kv.rs`: one `E0521` where B2's borrowed `operation: &str`

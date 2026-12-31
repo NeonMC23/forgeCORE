@@ -77,7 +77,15 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   workspace/contract/unit validation passed against a separated temporary
   16-patch CPU native tree; **GPU/CUDA hardware validation remains deferred**.
   RAMforge must separately pin and validate a published revision before
-  treating integration as unblocked.
+  treating integration as unblocked. **FC-PAGED-KV-D09 scratch update
+  (2026-12-31):** D08 pre-image buffers now reuse a bounded per-session scratch
+  pool with exclusive leases and full-overwrite/staged guards; additive
+  `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1` +
+  `GpuPagedKvScratchObservation` expose active/cached/peak bytes and reuse
+  counters, and `gpu_paged_kv_scratch_pool_observation` /
+  `set_gpu_paged_kv_scratch_cache_limit` let consumers observe and bound idle
+  retention without changing active transactions or D08 failure semantics.
+  CPU validation passed; GPU/CUDA hardware validation remains deferred.
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,
@@ -795,6 +803,11 @@ FC-PAGED-KV-D08 (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`,
 pre-image staging + verified dirty-range restoration + `FailedRolledBack`,
 validation deferred; see
 [`PAGED_KV_COW_BYTE_TRANSACTIONS.md`](PAGED_KV_COW_BYTE_TRANSACTIONS.md)).
+D09 adds bounded per-session scratch reuse for those pre-images
+(`CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`, read-only
+`gpu_paged_kv_scratch_pool_observation` and cache-limit control; CPU
+validated, GPU hardware validation deferred; see
+[`PAGED_KV_TRANSACTIONAL_SCRATCH.md`](PAGED_KV_TRANSACTIONAL_SCRATCH.md)).
 
 **10. RAMforge M3 integration and validation criteria.** Use only public
 `forge_core` APIs. Use `*_with_completion` + `NativeStreamingReleaseCompletion`

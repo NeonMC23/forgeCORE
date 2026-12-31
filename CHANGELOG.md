@@ -5,6 +5,41 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-KV-D09 Transactional scratch resource management (2026-12-31)
+
+### Added
+
+- **Bounded reusable scratch pool (additive contract version 1, no native
+  patch/ABI change):** `CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION = 1`,
+  non-exhaustive `GpuPagedKvScratchObservation`,
+  `GpuPagedKv::scratch_pool_observation` /
+  `Context::gpu_paged_kv_scratch_pool_observation`, and
+  `set_scratch_cache_limit` / `set_gpu_paged_kv_scratch_cache_limit`.
+  D08 paged-KV pre-images now lease exclusive runtime-owned device-local
+  scratch buffers from a bounded per-session pool (default 64 MiB / 32 idle
+  buffers) instead of allocating fresh K/V buffers per transaction. Best-fit
+  compatible buffers are reused; active leases are never shared and remain
+  retained through async completion or rollback. Staging fully overwrites the
+  requested range and restore rejects unstaged/undersized entries before any
+  destination write; allocation failure returns before destination mutation.
+  Fail-closed forgotten preimages never recycle leases. Existing public
+  signatures/layouts, B1/B2/B3/D08 contracts, `FailedRolledBack` versus
+  `FailedRetained`/`ProcessRestart` semantics and native 16-patch/30-file
+  provenance are preserved.
+
+### Validation
+
+- **Executed CPU validation (2026-12-31):** separated temporary 16-patch CPU
+  native tree: `cargo check --workspace --all-targets` exit 0; Clippy exit 0
+  (pre-existing warning patterns only); scratch unit 6/0, paged-KV unit 3/0,
+  context mirror unit 4/0, paged-KV CPU contract 3/0, API contract 6/0;
+  `forge-core --lib` 222/0/5; workspace 583/0/90 across 61 top-level test
+  binaries. **CUDA/GPU hardware tests, hardware failure injection, benchmarks
+  and manual validation NOT EXECUTED / NOT TESTED.** See
+  [`docs/PAGED_KV_TRANSACTIONAL_SCRATCH.md`](docs/PAGED_KV_TRANSACTIONAL_SCRATCH.md)
+  and
+  [`docs/evidence/FC_PAGED_KV_D09_2026-12-31/README.md`](docs/evidence/FC_PAGED_KV_D09_2026-12-31/README.md).
+
 ## Unreleased — FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction (2026-12-31)
 
 ### Fixed
