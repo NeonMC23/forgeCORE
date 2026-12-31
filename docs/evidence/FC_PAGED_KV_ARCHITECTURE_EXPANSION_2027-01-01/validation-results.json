@@ -1,0 +1,400 @@
+{
+  "campaign": "FC-PAGED-KV-ARCHITECTURE-EXPANSION",
+  "date": "2027-01-01",
+  "issue": 36,
+  "baseline_public_main": "d977471be1e89318a1e34c1ff559029c41808c33",
+  "validated_code_head": "594f620885efc54a0de65c944e0e469cc55ed2cc",
+  "implementation_commits": [
+    "86048a1a368b575b032418fb55d6aad511f40d7d",
+    "594f620885efc54a0de65c944e0e469cc55ed2cc"
+  ],
+  "native": {
+    "upstream": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+    "tag": "b13531",
+    "patches": 19,
+    "changed_files": 30,
+    "manifest_sha256": "5db2fecc52d1099b815a346d77540f1bc68e28c0502b6a76d41f55cbabb390d0",
+    "patch_0018_sha256": "45ac393e6f026ee9f22f97b888ca2a4e5663802fb2716a37cb7f156799e847ca",
+    "patch_0019_sha256": "1b3d0b5ed7aac0b687bed336fe667272068e8315730b2d877b34275701199781",
+    "patch_0018_scope": "src/llama-context.cpp, src/llama-kv-cache.cpp, src/llama-model.cpp, src/llama-model.h: shared llama_arch_supports_paged_kv gate (llama/qwen2/qwen2moe/gptneox), explicit nextn/MTP and indexer/sparse-cache rejection; no model-name checks",
+    "patch_0019_scope": "src/llama-kv-cache.cpp CPU paged flash attention only: AVX-512/AVX2 F16-vector and F32-vector FMA V accumulation, graph-equivalent F32-to-F16 V cast, FMA-contracted softmax-sum update with scalar fallback",
+    "verify_series_exit": 0,
+    "verify_applied_exit": 0,
+    "hash_check_exit": 0,
+    "verify_native_pin_exit": 0
+  },
+  "architecture_findings": {
+    "nemochonk": {
+      "artifact": {
+        "name": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL",
+        "files": [
+          {
+            "name": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+            "bytes": 49524185280
+          },
+          {
+            "name": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
+            "bytes": 3858659584
+          }
+        ],
+        "architecture": "nemochonk",
+        "tensors_total": 1048,
+        "dtypes": {
+          "F32": 598,
+          "Q8_0": 394,
+          "MXFP4": 56
+        }
+      },
+      "metadata": {
+        "block_count": 40,
+        "embedding_length": 3072,
+        "attention_head_count": 16,
+        "attention_key_length": 256,
+        "attention_value_length": 256,
+        "attention_head_count_kv_nonzero_layers": [
+          3,
+          7,
+          12,
+          17,
+          22,
+          27,
+          32,
+          36
+        ],
+        "recurrent_layers": 32,
+        "attention_layers": 8,
+        "attention_head_count_kv_per_attention_layer": 1,
+        "rope_type": "LLAMA_ROPE_TYPE_NONE",
+        "indexer_head_count": 4,
+        "indexer_key_length": 128,
+        "indexer_top_k": 2048,
+        "ssm_conv_kernel": 4,
+        "ssm_inner_size": 1536,
+        "ssm_state_size": 128,
+        "ssm_group_count": 24,
+        "hyper_connection_count": 3,
+        "expert_count": 512,
+        "expert_used_count": 10,
+        "expert_shared_count": 1
+      },
+      "native_topology": [
+        "models/nemochonk.cpp sets is_recr_impl[i] = (n_head_kv(i) == 0): 32 recurrent SSM/Gated-DeltaNet layers + 8 attention layers",
+        "llama_memory_hybrid_idx composes recurrent state cache + attention KV cache + separate K-only indexer cache",
+        "models/nemochonk.cpp::get_memory_layers selects indexer cache for dense-attention layers and sets use_idx = true",
+        "build_indexer_mask writes indexer K into the separate cache and, when cache length > top_k=2048, computes lightning-indexer scores/top-k mask consumed by attention",
+        "llama_model_n_head_kv() returns hparams.n_head_kv(0) = 0 because layer 0 is recurrent",
+        "llama_model::create_memory(paged_kv=true) returns one plain llama_kv_cache and bypasses the hybrid-indexer memory path"
+      ],
+      "paged_kv_verdict": "blocked_by_architecture_not_eligibility",
+      "rejection": {
+        "public_test": "real_model_artifacts::paged_kv_context_rejects_out_of_scope_artifact passed for architecture=nemochonk",
+        "public_error": "context error: context creation failed",
+        "verbose_native_error": "paged KV execution is not supported for architecture nemochonk",
+        "diagnostic_gate_bypass": "temporary capability-gate bypass reached fail-closed: paged KV execution does not support separate indexer/sparse-attention caches"
+      },
+      "next_viable_generic_path": "Use the existing non-paged native hybrid contiguous memory (llama_memory_hybrid_idx: recurrent state + attention KV + separate indexer K cache) with current CPU/CUDA placement and MoE cache. Model-level external paged-KV requires a separate hybrid paged-memory contract and kernels covering recurrent state, attention KV pages, indexer K pages, QSA top-k mask generation/consumption and per-sequence tables; not implemented or claimed by this campaign."
+    },
+    "gptneox": {
+      "artifact": {
+        "path": "/mnt/ssd-2tb/models/gpt-neox-20b.i1-Q4_K_M/gpt-neox-20b.i1-Q4_K_M.gguf",
+        "bytes": 13135032320,
+        "architecture": "gptneox",
+        "block_count": 44,
+        "embedding_length": 6144,
+        "feed_forward_length": 24576,
+        "attention_head_count": 64,
+        "attention_head_count_kv_metadata": "absent; native default equals head_count (observed 64)",
+        "head_dim": 96,
+        "rope_dimension_count": 24,
+        "use_parallel_residual": true,
+        "fused_qkv": true,
+        "single_homogeneous_causal_kv_cache": true
+      },
+      "eligibility": "accepted through shared llama_arch_supports_paged_kv gate and existing homogeneous/placement/dtype checks",
+      "cpu_real_parity": {
+        "flash_f16": {
+          "prompt_diff": 0.0,
+          "next_diff": 0.0
+        },
+        "flash_f32": {
+          "prompt_diff": 0.0,
+          "next_diff": 0.0
+        },
+        "noflash_f16": {
+          "prompt_diff": 0.0,
+          "next_diff": 0.0
+        },
+        "noflash_f32": {
+          "prompt_diff": 0.0,
+          "next_diff": 0.0
+        },
+        "next_token": 7785,
+        "next_text": ".",
+        "reads": 59136,
+        "writes": 264,
+        "prompt_tokens": 5,
+        "block_tokens": 4,
+        "blocks": 2
+      }
+    },
+    "other_available_architectures": {
+      "deepseek2": "MLA; rejected fail-closed (verbose: paged KV execution is not supported for architecture deepseek2)",
+      "qwen4exp": "hybrid",
+      "lfm3": "hybrid",
+      "idol": "diffusion/decoder",
+      "whisper": "encoder-decoder",
+      "llama": "already supported",
+      "qwen2": "already supported"
+    }
+  },
+  "defects_fixed": [
+    {
+      "summary": "No generic safe paged-KV eligibility extension can support NemoChonk's hybrid recurrent + attention + separate sparse indexer cache without a new hybrid paged-memory contract",
+      "action": "Kept NemoChonk fail-closed; centralized capability admission and added explicit nextn/MTP and indexer/sparse-cache rejections in patch 0018"
+    },
+    {
+      "summary": "Real GPT-NeoX-20B flash-attention paged CPU logits diverged from contiguous baseline despite no-flash exact parity",
+      "before_failure": "paged_kv_native_real flash-f16 prompt logits differ: max abs diff 0.625267 > 0.0002; probe at 3 KV positions showed 0.626941681 diff for flash-f16/f32 while no-flash was 0.0",
+      "cause": "Baseline ggml-cpu flash kernel is compiled with -march=native and uses FMA V accumulation and FMA-contracted S = S*ms + vs; llama-kv-cache.cpp scalar loop without FMA diverged by 1 ULP at 3+ KV positions, amplified by the 44-layer Q4_K model; BF16/F32 V paths also needed baseline vector FMA parity",
+      "fix": "Patch 0019 adds runtime AVX-512/AVX2 F16/F32 vector FMA mad helpers with scalar fallback, graph-equivalent F32-to-F16 cast for F32 V, and FMA-contracted softmax sum update",
+      "after": "real GPT-NeoX-20B flash-f16/f32 and noflash-f16/f32 prompt/next max abs diff 0.000000000; real Qwen2.5 remains 0.000000000"
+    }
+  ],
+  "contracts": {
+    "new_public_types": [],
+    "new_public_methods": [],
+    "new_contract_version": null,
+    "public_existing_signatures_changed": false,
+    "exhaustive_public_enums_changed": false,
+    "c_abi_layout_changed": false,
+    "native_patch_changed": true,
+    "native_upstream_pin_changed": false,
+    "model_name_branch_added": false,
+    "ramforge_or_studio_edited": false
+  },
+  "fixtures": {
+    "new": "crates/forge-core/tests/fixtures/gguf/tiny-gptneox.gguf",
+    "sha256": "95587a479f83d0b7fd8e4c9cad5b51e1afa47660d185004791faaddfe467e2e1",
+    "spec": {
+      "architecture": "gptneox",
+      "vocab": 11,
+      "embedding": 32,
+      "heads": 4,
+      "layers": 2,
+      "feed_forward": 64,
+      "context": 64,
+      "rope_dimension_count": 4,
+      "use_parallel_residual": true,
+      "fused_qkv": true,
+      "dtype": "F32",
+      "seed": 12
+    }
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver": "620.85.02",
+    "compute_capability": "8.6",
+    "total_mib": 4096,
+    "visible_mib": 3790
+  },
+  "toolchain": {
+    "rust_tests": "1.88.0",
+    "rust_clippy_fmt_doc": "1.100.1",
+    "gcc": "16.2.1",
+    "cmake": "4.5",
+    "cuda": "13.5.37"
+  },
+  "results": {
+    "cpu_check_exit": 0,
+    "cuda_check_exit": 0,
+    "cpu_workspace": {
+      "top_level_summaries": 62,
+      "test_binaries": 59,
+      "doc_test_blocks": 3,
+      "top_level_passed": 623,
+      "top_level_failed": 0,
+      "top_level_ignored": 105,
+      "all_numbered_result_blocks": 79,
+      "all_block_passed": 640,
+      "all_block_failed": 0,
+      "all_block_ignored": 105,
+      "nested_child_blocks": 17
+    },
+    "cuda_workspace": {
+      "top_level_summaries": 62,
+      "test_binaries": 59,
+      "doc_test_blocks": 3,
+      "top_level_passed": 623,
+      "top_level_failed": 0,
+      "top_level_ignored": 105,
+      "all_numbered_result_blocks": 79,
+      "all_block_passed": 640,
+      "all_block_failed": 0,
+      "all_block_ignored": 105,
+      "nested_child_blocks": 17
+    },
+    "paged_kv_cpu": {
+      "paged_kv_execution": {
+        "passed": 12,
+        "failed": 0,
+        "includes_gptneox_f32_f16_bf16_flash_noflash": true
+      },
+      "paged_kv_native_real_gptneox": {
+        "passed": 1,
+        "failed": 0,
+        "all_four_cases_prompt_diff": 0.0,
+        "all_four_cases_next_diff": 0.0,
+        "reads": 59136,
+        "writes": 264,
+        "next_token": 7785
+      },
+      "paged_kv_native_real_qwen25": {
+        "passed": 1,
+        "failed": 0,
+        "all_four_cases_prompt_diff": 0.0,
+        "all_four_cases_next_diff": 0.0,
+        "reads": 7056,
+        "writes": 168,
+        "next_token": 12095
+      },
+      "paged_kv_real_qwen25": {
+        "passed": 1,
+        "failed": 0,
+        "max_abs_diff": 0.0
+      },
+      "streaming_native_real_qwen25": {
+        "passed": 1,
+        "failed": 0,
+        "dense_plus_paged_max_abs_diff": 0.0
+      }
+    },
+    "admission_rejection": {
+      "nemochonk_real_artifact_gate_test": {
+        "passed": 1,
+        "failed": 0,
+        "architecture": "nemochonk",
+        "error": "context error: context creation failed"
+      },
+      "nemochonk_verbose_native_error": "paged KV execution is not supported for architecture nemochonk",
+      "deepseek_real_artifact_gate_test": {
+        "passed": 1,
+        "failed": 0,
+        "architecture": "deepseek2",
+        "error": "context error: context creation failed"
+      },
+      "deepseek_verbose_native_error": "paged KV execution is not supported for architecture deepseek2"
+    },
+    "rtx3050": {
+      "cuda_paged_kv_real": {
+        "passed": 7,
+        "failed": 0,
+        "includes_tiny_gptneox_f32_f16_bf16": true,
+        "includes_tiny_qwen2moe_f32_f16_bf16": true,
+        "includes_real_qwen25": true,
+        "tiny_gptneox": {
+          "F32": {
+            "prompt_diff": 1.5e-08,
+            "fourth_diff": 2.2e-08,
+            "fifth_diff": 2.2e-08,
+            "corruption_diff": 0.014079899,
+            "reads": 168,
+            "writes": 12,
+            "metadata_bytes": 36880
+          },
+          "F16": {
+            "prompt_diff": 6.337e-06,
+            "fourth_diff": 6.717e-06,
+            "fifth_diff": 5.949e-06,
+            "corruption_diff": 0.014077753,
+            "reads": 168,
+            "writes": 12,
+            "metadata_bytes": 36880
+          },
+          "BF16": {
+            "prompt_diff": 1.19e-07,
+            "fourth_diff": 1.04e-07,
+            "fifth_diff": 1.04e-07,
+            "corruption_diff": 0.014104843,
+            "reads": 168,
+            "writes": 12,
+            "metadata_bytes": 36880
+          }
+        },
+        "real_qwen25": {
+          "prompt_diff": 0.304083824,
+          "prompt_spread": 0.318765879,
+          "overlaps": [
+            10,
+            10,
+            8,
+            10
+          ],
+          "remap_diffs": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "corruption_diff": 11.66431427,
+          "reads": 12096,
+          "writes": 224,
+          "metadata_bytes": 517504
+        }
+      },
+      "cuda_paged_kv_ownership_real": {
+        "passed": 10,
+        "failed": 0
+      },
+      "verify_sh_cuda_exit": 0,
+      "verify_sh_cuda_suites": {
+        "accelerator_probe_smoke": {
+          "passed": 1,
+          "failed": 0
+        },
+        "gpu_offload_smoke": {
+          "passed": 1,
+          "failed": 0
+        },
+        "forge_staging_ignored": {
+          "passed": 11,
+          "failed": 0,
+          "filtered": 2
+        }
+      }
+    },
+    "fmt_exit": 0,
+    "rustdoc_exit": 0,
+    "doc_links": {
+      "checked": 971,
+      "files": 169,
+      "missing": 0
+    },
+    "fixtures": "28 structural files and 6 model hashes verified",
+    "verify_native_pin_exit": 0,
+    "diff_check_exit": 0,
+    "clippy_standard_exit": 0,
+    "clippy_standard_warning_lines": {
+      "lib": 7,
+      "ownership_test": 1
+    },
+    "clippy_strict_exit": 101,
+    "clippy_strict_library_errors": 7
+  },
+  "not_run": [
+    "NemoChonk model-level paged-KV execution (blocked by hybrid recurrent + attention + separate sparse indexer cache architecture, not implemented)",
+    "full-model NemoChonk/DeepSeek or GPT-NeoX-20B GPU residency (artifact sizes 50 GB / 9.7 GB / 13 GB exceed RTX 3050 visible 3790 MiB VRAM)",
+    "real GPT-NeoX-20B model-level CUDA paged-KV (13 GB artifact cannot be fully offloaded to 4 GiB VRAM; CUDA kernels validated on tiny-gptneox.gguf instead)",
+    "NemoChonk hybrid paged-memory/indexer design or kernels",
+    "end-to-end generation, sampling/chat-template behavior, long-context/large-batch inference, throughput/VRAM benchmarks or manual validation",
+    "hardware device-loss/reset/soak or arbitrary CUDA allocator OOM/fault injection",
+    "quantized KV formats",
+    "RAMforge/RAMforge Studio edits or adoption"
+  ],
+  "limitations": [
+    "NemoChonk model-level paged-KV is unsupported by architecture; the only immediate generic execution path for it is the existing non-paged native hybrid contiguous memory with CPU/CUDA placement and MoE cache.",
+    "GPT-NeoX real-model paged-KV parity is CPU evidence only; GPU paged-KV kernels are validated on the deterministic tiny-gptneox fixture.",
+    "Strict Clippy -D warnings remains blocked by the same seven pre-existing library diagnostics; standard Clippy has no new warning from touched code.",
+    "Real Qwen2.5 CUDA paged-KV uses allowed flash-vs-nonflash spread, argmax/top-k overlap, exact remapping and corruption sensitivity; it is not a bitwise parity claim.",
+    "No model weights were modified and no unrelated GPU workload was interrupted."
+  ]
+}

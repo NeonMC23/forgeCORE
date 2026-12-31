@@ -26,7 +26,11 @@ exact state sizes, KV cache dtypes), and keeps frozen scalar oracles
 for cross-validation. All execution, quantization, and model loading
 are upstream's job.
 
-## Current state (updated 2026-12-31; FC-REAL-MODEL-VALIDATION, FC-CONTEXT-RETIREMENT, FC-SESSION-RETIREMENT, FC-TRANSFER-RETIREMENT, FC-TRANSFER-CANCELLATION, FC-TRANSFER-LIFECYCLE and full FC-PAGED-KV validation on CPU/CUDA/RTX 3050; N2.2/N2.3 baseline preserved with additive native patch 0017)
+## Current state (updated 2027-01-01; FC-PAGED-KV-ARCHITECTURE-EXPANSION architecture findings and GPT-NeoX paged-KV validation, plus FC-REAL-MODEL-VALIDATION, FC-CONTEXT-RETIREMENT, FC-SESSION-RETIREMENT, FC-TRANSFER-RETIREMENT, FC-TRANSFER-CANCELLATION, FC-TRANSFER-LIFECYCLE and full FC-PAGED-KV validation on CPU/CUDA/RTX 3050; N2.2/N2.3 baseline preserved with additive native patches 0017-0019)
+
+### Paged-KV architecture expansion, NemoChonk findings and GPT-NeoX validation (2027-01-01; FC-PAGED-KV-ARCHITECTURE-EXPANSION validated)
+
+`FC-PAGED-KV-ARCHITECTURE-EXPANSION` (forgeCORE issue #36; public baseline `d977471`) added GPT-NeoX as a verified standard-attention paged-KV architecture and documented why NemoChonk cannot use model-level paged-KV. NemoChonk's actual 40-layer artifact is heterogeneous: 32 recurrent SSM/Gated-DeltaNet layers (`attention.head_count_kv=0`) and 8 attention layers (3/7/12/17/22/27/32/36; 16 heads/1 KV head/head dim 256), no RoPE, plus a separate K-only sparse indexer cache (4 heads, key length 128, top-k 2048) composed by `llama_memory_hybrid_idx` (recurrent state + attention KV + indexer KV). Native model-level paged-KV is a single homogeneous `llama_kv_cache` and `model.n_head_kv()` returns 0 for NemoChonk, so it rejects fail-closed (`paged KV execution is not supported for architecture nemochonk`); a diagnostic gate bypass also rejects `separate indexer/sparse-attention caches`. The next viable path is the existing non-paged hybrid contiguous memory with CPU/CUDA placement and MoE cache; model-level external paged-KV for NemoChonk would require a separate hybrid paged-memory/indexer contract and kernels. Additive native patch `0018` centralizes `llama_arch_supports_paged_kv` (`llama`/`qwen2`/`qwen2moe`/`gptneox`) and explicit nextn/MTP/indexer rejections. Additive patch `0019` matches baseline flash numerical accumulation (F16/F32 vector FMA V accumulation and FMA-contracted softmax sum update) after real GPT-NeoX-20B exposed ~0.63 flash logits divergence; real GPT-NeoX-20B CPU paged-KV now matches `0.000000000` across flash/no-flash F16/F32, and Qwen2.5 remains exact. New deterministic `tiny-gptneox.gguf` (2 layers, fused QKV, partial RoPE 4/8, parallel residual) validates CPU F32/F16/BF16 flash/no-flash parity (`paged_kv_execution` **12/0**) and RTX 3050 model-level CUDA paged-KV (`cuda_paged_kv_real` **7/0** including tiny GPT-NeoX, tiny Qwen2MoE and real Qwen2.5). CPU/CUDA-linked workspace **623/0/105** top-level each across 62 summaries (all numbered blocks 640/0/105); `cuda_paged_kv_ownership_real` **10/0**; `scripts/verify.sh --cuda` exit 0; native provenance upstream `b13531` unchanged with **19 ordered patches / 30 changed files** (manifest `5db2fecc...`); rustfmt/docs/fixtures/native-pin/hash/diff pass; standard Clippy has the same pre-existing warnings and strict `-D warnings` remains blocked on the same 7 pre-existing library diagnostics. No new public Rust API/C ABI/contract-version/exhaustive-enum change, no model-name branch, no RAMforge/Studio edit; full NemoChonk/DeepSeek/GPT-NeoX-20B GPU residency is blocked by 4 GiB VRAM and end-to-end generation/quality/performance/manual validation is **NOT TESTED**. See [`docs/evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](docs/evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
 
 ### Actual GGUF, NemoChonk, control and GPU paged-KV validation (2026-12-31; FC-REAL-MODEL-VALIDATION validated)
 
@@ -598,7 +602,7 @@ Public APIs: standalone `GpuPagedKv` + `GpuPagedKvLayout` /
 `gpu_paged_kv_bind_sequence`, `gpu_paged_kv_unbind_sequence`,
 `gpu_paged_kv_release_block`, observations/resources/state/sequence and
 lease methods); `CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION = 1`. Supported scope
-is standard-attention llama/qwen2/qwen2moe with homogeneous GQA geometry,
+is standard-attention llama/qwen2/qwen2moe/gptneox with homogeneous GQA geometry,
 head_dim <= 256, F32/F16/BF16 K/V, equal model-level K/V dtype, all model
 layers/output CUDA-offloaded for model-level paged_cuda, 128-byte aligned
 external R12.0 device allocations/views, multi-sequence block tables,
@@ -834,7 +838,7 @@ and invalidation assumptions.
   explicit synchronous native sequence-state copy/repack bridge, the R11.7
   native CPU external paged-KV execution path (direct external-block attention
   through per-sequence block tables; no internal contiguous KV allocation/copy
-  in paged mode; CPU llama/qwen2/qwen2moe F32/F16/BF16 scope), the R11.8
+  in paged mode; CPU llama/qwen2/qwen2moe/gptneox F32/F16/BF16 scope), the R11.8
   unified CPU streaming execution contract (model-owned external host buffers
   for dynamic routed experts and dense matrices with direct native consumption,
   `copied_bytes = 0`, unified observations over expert/dense/paged-KV
@@ -997,9 +1001,9 @@ and invalidation assumptions.
   `docs/evidence/R12_4_CUDA_PAGED_KV_ATTENTION/`,
   `docs/evidence/R13_CUDA_ASYNC_EXECUTION/`,
   `docs/evidence/R14_PAGED_KV_OWNERSHIP/` and `docs/VERIFICATION.md`.
-- Deterministic fixtures execute real validation by default: five committed
+- Deterministic fixtures execute real validation by default: six committed
   synthetic model fixtures (`crates/forge-core/tests/fixtures/gguf/`, including
-  R11.9 `tiny-qwen2moe.gguf`) and 28
+  R11.9 `tiny-qwen2moe.gguf` and `tiny-gptneox.gguf`) and 28
   structural/malformed GGUF fixtures
   (`crates/forge-core/tests/fixtures/gguf/structural/`); missing prerequisites
   are reported explicitly and never pass silently.

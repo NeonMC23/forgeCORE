@@ -1,6 +1,6 @@
 # Native Streaming Execution API — RAMforge handoff (R14 ownership extension + R15 operation safety)
 
-Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` transactional destination-byte pre-image/restore semantics and `GpuOperationSafetyState::FailedRolledBack` with no native change; 2026-12-31 full B1/B2/B3/D08/D09/D10 CPU/CUDA/RTX 3050 validation passed — CPU/CUDA workspace **589/0/90** each, targeted GPU **53/0**, `verify.sh --cuda` exit 0; see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)). Read-only for RAMforge; no
+Status: **current handoff for R14 ownership extension + R15 operation safety, including R15.1 corrections** (2026-12-18; 2026-12-27 FC-PAGED-FORK-01 adds model-level populated GPU paged-KV fork via native patch 0015 and additive `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-B2 adds additive `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic-memory/legacy-bridge guards and native/mirror coherence validation with no native change; 2026-12-28 FC-PAGED-KV-B3 adds native patch 0016 atomic model-level expert group bind/replace/unbind and additive `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`; 2026-12-28 FC-PAGED-KV-D08 adds additive `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` transactional destination-byte pre-image/restore semantics and `GpuOperationSafetyState::FailedRolledBack` with no native change; 2026-12-31 full B1/B2/B3/D08/D09/D10 CPU/CUDA/RTX 3050 validation passed — CPU/CUDA workspace **589/0/90** each, targeted GPU **53/0**, `verify.sh --cuda` exit 0; see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md); 2027-01-01 FC-PAGED-KV-ARCHITECTURE-EXPANSION adds native patches 0018/0019, extends model-level paged-KV eligibility to verified standard-attention `gptneox`, keeps NemoChonk/DeepSeek fail-closed, and validates real GPT-NeoX-20B CPU paged-KV plus tiny GPT-NeoX CPU/RTX 3050 CUDA paged-KV; current native series **19 patches / 30 files**, manifest `5db2fecc...`; CPU/CUDA workspace **623/0/105**, `cuda_paged_kv_real` **7/0**, `paged_kv_execution` **12/0**; see [`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md)). Read-only for RAMforge; no
 RAMforge file was modified. This document describes exactly what RAMforge may
 consume today, what remains unsupported, and how to integrate without
 duplicating forgeCORE's ownership/lifetime responsibilities.
@@ -30,7 +30,7 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
 - **Usable now for RAMforge-owned CUDA paged KV and native attention (R12.4):**
   standalone `forge_core::GpuPagedKv` + `GpuPagedKvLayout` /
   `GpuPagedKvBlockDescriptor`, and model-level `Context::gpu_paged_kv_*` on a
-  CUDA-offloaded standard-attention llama/qwen2/qwen2moe model opened with
+  CUDA-offloaded standard-attention llama/qwen2/qwen2moe/gptneox model opened with
   `paged_kv = true`. Native CUDA store/attention kernels read/write external
   R12.0 device K/V pages directly through the bound logical-to-physical block
   table with GQA, causal mask, partial pages, F32/F16/BF16 and zero K/V payload
@@ -412,7 +412,7 @@ Standalone usage:
 
 Model-level usage:
 
-- Open a CUDA-offloaded standard-attention llama/qwen2/qwen2moe context with
+- Open a CUDA-offloaded standard-attention llama/qwen2/qwen2moe/gptneox context with
   `ContextOptions::paged_kv = true` and `type_k == type_v` in F32/F16/BF16.
 - `context.gpu_paged_kv_open(&runtime, device, layout)?` configures the native
   paged cache and attaches the shared registry (head count must match the
@@ -943,8 +943,9 @@ cases. Evidence: `docs/evidence/R14_PAGED_KV_OWNERSHIP/`,
    and zero R12.0 registered/owned bytes, then shut down R12.0 runtime.
 7. For paged KV, choose the placement explicitly: use the R12.4 CUDA
    `GpuPagedKv`/`Context::gpu_paged_kv_*` path for CUDA-offloaded
-   standard-attention llama/qwen2/qwen2moe models, or the CPU R11.7/R11.8/R11.9
-   adapter for CPU paged execution. Allocate external R12.0 device blocks,
+   standard-attention llama/qwen2/qwen2moe/gptneox models, or the CPU
+   R11.7/R11.8/R11.9 adapter for CPU paged execution (CPU paged-KV scope also
+   includes gptneox). Allocate external R12.0 device blocks,
    register/bind sequence tables with generation checks, decode normally,
    observe read/write/metadata counters, then unbind/release/shutdown with zero
    leaks. Report the placement and scope honestly (no quantized KV/MLA/mixed
@@ -976,10 +977,11 @@ GPU streaming API ready:
    ownership, prefix sharing/COW, truncation/replacement, read/write leases,
    per-block observations, generation validation, deferred release and parity
    validated on real GPU. **R12.4 satisfies this for external-device paged KV
-   and native attention on standard-attention llama/qwen2/qwen2moe with
-   F32/F16/BF16 K/V** (standalone GQA/append/lifecycle and remap/corruption
-   proof; tiny-qwen2moe model parity; multi-sequence/COW/error coverage; real
-   Qwen2.5-1.5B behavioral/remapping/corruption validation; 5/5 real tests).
+   and native attention on standard-attention llama/qwen2/qwen2moe/gptneox
+   with F32/F16/BF16 K/V** (standalone GQA/append/lifecycle and remap/corruption
+   proof; tiny-qwen2moe and tiny-gptneox model parity; multi-sequence/COW/error
+   coverage; real Qwen2.5-1.5B behavioral/remapping/corruption validation; 7/7
+   CUDA paged-KV tests with `FORGE_PAGED_KV_MODEL` set).
    Quantized KV, MLA/SWA/PLE/multi-position, mixed CPU/CUDA paged placement,
    strict Qwen2.5 Q4_0 logit parity, async completion/cancellation and speedup
    claims are explicitly not claimed.

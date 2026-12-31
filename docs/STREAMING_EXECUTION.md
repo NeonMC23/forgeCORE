@@ -464,9 +464,9 @@ Commands and machine-readable evidence are in
   reject with `UnsupportedLayout`; they are not silently converted.
 - The R11.7 CPU paged-KV contract retains all model/format/architecture
   constraints and does not support quantized KV, MLA or non-`llama`/`qwen2`/
-  `qwen2moe` attention families; R12.4 adds a separate CUDA external-device
+  `qwen2moe`/`gptneox` attention families; R12.4 adds a separate CUDA external-device
   paged-KV path with its own scope/non-claims (F32/F16/BF16 only, standard
-  llama/qwen2/qwen2moe, no quantized KV/MLA/SWA/PLE/multi-position/mixed
+  llama/qwen2/qwen2moe/gptneox, no quantized KV/MLA/SWA/PLE/multi-position/mixed
   placement/async/speedup). Expert streaming supports routed MoE tensors with
   the native `ffn_moe_topk`/`ffn_moe_out` boundary names, not arbitrary
   architectures.

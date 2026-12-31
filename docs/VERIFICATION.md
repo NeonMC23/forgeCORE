@@ -20,12 +20,15 @@ native integrity validation and CI expectations.
   `scripts/setup-native.sh` and `patches/native-manifest.json` (tag `b13531`,
   commit `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; migrated 2026-12-22
   from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`) with the
-  manifest-verified 17-patch / 30-file series applied (FC-PAGED-FORK-01 patch
-  0015 added 2026-12-27, FC-PAGED-KV-B3 patch 0016 added 2026-12-28 and
-  FC-REAL-MODEL-VALIDATION patch 0017 added 2026-12-31;
-  the full 17-patch CPU/CUDA/RTX 3050 validation campaign passed on 2026-12-31,
-  see [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md)
-  and [`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md)).
+  manifest-verified 19-patch / 30-file series applied (FC-PAGED-FORK-01 patch
+  0015 added 2026-12-27, FC-PAGED-KV-B3 patch 0016 added 2026-12-28,
+  FC-REAL-MODEL-VALIDATION patch 0017 added 2026-12-31 and
+  FC-PAGED-KV-ARCHITECTURE-EXPANSION patches 0018/0019 added 2027-01-01;
+  the full 19-patch CPU/CUDA/RTX 3050 validation campaign passed on
+  2026-12-31/2027-01-01, see
+  [`evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md`](evidence/FC_PAGED_KV_FULL_VALIDATION_2026-12-31/README.md),
+  [`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md) and
+  [`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md)).
 - Python 3 is needed for documentation/fixture checks, regeneration and native
   patch-series apply/verify; running committed fixture tests does not require
   Python packages.
@@ -131,7 +134,9 @@ cargo run --quiet -p forge-core --example devices --locked
    test fails with an actionable message instead of silently passing.
    Committed fixtures: `tiny-llama.gguf` (`FORGE_TEST_MODEL`),
    `tiny-tok.gguf` (`FORGE_TEST_MODEL_TOK`), `tiny-bpe.gguf`
-   (`FORGE_TEST_MODEL_BPE`), `tiny-dsv4.gguf` (`FORGE_TEST_MODEL_DSV4`).
+   (`FORGE_TEST_MODEL_BPE`), `tiny-dsv4.gguf` (`FORGE_TEST_MODEL_DSV4`),
+   `tiny-qwen2moe.gguf` (`FORGE_TEST_MODEL_QWEN2MOE`), `tiny-gptneox.gguf`
+   (`FORGE_TEST_MODEL_GPTNEOX`).
 3. **Opt-in external-model tests (`#[ignore]`):** require a local real GGUF
    that is intentionally not committed:
    - MoE expert-routing observation: `FORGE_TEST_MODEL=<MoE gguf>`,
@@ -146,8 +151,11 @@ cargo run --quiet -p forge-core --example devices --locked
    - Paged-KV real-model parity: `FORGE_PAGED_KV_MODEL=<gguf>` (or
      `FORGE_PAGED_KV_NATIVE_MODEL` for the native test) for
      `paged_kv_native_real` (R11.7 native external paged execution across
-     flash/no-flash F32/F16) and `paged_kv_real` (R11.6 explicit copy/repack
-     bridge preservation).
+     flash/no-flash F32/F16; validated on real Qwen2.5-1.5B and GPT-NeoX-20B)
+     and `paged_kv_real` (R11.6 explicit copy/repack bridge preservation).
+     `cuda_paged_kv_real` also consumes `FORGE_PAGED_KV_MODEL` for its real
+     Qwen2.5 model-level test; tiny GPT-NeoX CUDA coverage requires no model
+     env override.
    - Real GGUF artifact validation: `FORGE_REAL_GGUF_MODEL=<gguf>` for
      `real_model_artifacts` (descriptor geometry including MXFP4/Q5_0,
      bounded CPU load/decode, out-of-scope paged-KV gate rejection and
@@ -193,13 +201,17 @@ requested.
 
 Location: `crates/forge-core/tests/fixtures/gguf/`:
 `tiny-llama.gguf`, `tiny-tok.gguf`, `tiny-bpe.gguf`, `tiny-dsv4.gguf`,
-`tiny-qwen2moe.gguf`, with SHA-256 manifest `SHA256SUMS`. They are synthetic,
-legally redistributable MIT-licensed test data (see `docs/LICENSING.md`),
-generated with fixed seeds and padded with trailing zero bytes to a 4096-byte
-boundary so native page sampling sees page-aligned mapping ranges.
+`tiny-qwen2moe.gguf`, `tiny-gptneox.gguf`, with SHA-256 manifest
+`SHA256SUMS`. They are synthetic, legally redistributable MIT-licensed test
+data (see `docs/LICENSING.md`), generated with fixed seeds and padded with
+trailing zero bytes to a 4096-byte boundary so native page sampling sees
+page-aligned mapping ranges.
 `tiny-qwen2moe.gguf` (`FORGE_TEST_MODEL_QWEN2MOE`) is the R11.9 deterministic
 Qwen2MoE fixture (2 layers, 4 routed experts / 2 used, shared expert) for
 simultaneous dense + dynamic expert + external paged-KV validation.
+`tiny-gptneox.gguf` (`FORGE_TEST_MODEL_GPTNEOX`) is the deterministic
+standard-attention GPT-NeoX fixture (2 layers, fused QKV, partial RoPE 4/8,
+parallel residual) for paged-KV gate/parity and CUDA model-level coverage.
 
 Regeneration (requires `numpy` and `gguf` installed outside the repo):
 
@@ -250,9 +262,9 @@ and checks:
 - native checkout HEAD equals the declared commit SHA and manifest pin;
 - exact tag matches when available;
 - no unexpected untracked/modified files exist in the native source tree;
-- every series patch hash matches the manifest (currently 7 ordered patches);
+- every series patch hash matches the manifest (currently 19 ordered patches);
 - the series applies cleanly in order to a fresh pinned checkout materialized
-  from `git archive` and reproduces all 24 changed files byte-for-byte.
+  from `git archive` and reproduces all 30 changed files byte-for-byte.
 
 If a pin bump occurs, update the scripts/manifest/docs together, port the
 series per [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md),
@@ -262,6 +274,12 @@ failing check.
 
 ## Optional CUDA validation
 
+Current 19-patch series status (2027-01-01): `cuda_paged_kv_real`
+**7/0** with `FORGE_PAGED_KV_MODEL` set (tiny GPT-NeoX, tiny Qwen2MoE,
+standalone GQA/head_dim128, multi-sequence/COW, lease hold, real Qwen2.5),
+`cuda_paged_kv_ownership_real` **10/0**, and `scripts/verify.sh --cuda` exit 0;
+see
+[`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
 CUDA is hardware-dependent and never claimed by the ordinary CPU CI job.
 Required on a dedicated machine/runner:
 
@@ -301,10 +319,11 @@ Required on a dedicated machine/runner:
 
 ## R11.7 native paged-KV verification and evidence
 
-- Deterministic parity/lifecycle coverage is in `paged_kv_execution` (9 tests)
-  and R11.6 bridge preservation in `paged_kv` (8 tests); both are in the default
+- Deterministic parity/lifecycle coverage is in `paged_kv_execution` (12
+  tests, including `tiny-gptneox.gguf` F32/F16/BF16 flash/no-flash) and R11.6
+  bridge preservation in `paged_kv` (8 tests); both are in the default
   workspace suite.
-- Local real Qwen2.5-1.5B-Instruct Q4_0 validation
+- Local real Qwen2.5-1.5B-Instruct Q4_0 and GPT-NeoX-20B validation
   (`paged_kv_native_real`) matched contiguous prompt/next logits with max abs
   diff `0.0` for flash-f16, flash-f32, noflash-f16 and noflash-f32.
 - Evidence JSON:

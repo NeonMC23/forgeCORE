@@ -1,6 +1,24 @@
 # Paged KV execution and copy bridge
 
-Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation; 2026-12-31 full B1/B2/B3/D08/D09/D10 validation on CPU/CUDA/RTX 3050; 2026-12-31 FC-REAL-MODEL-VALIDATION real Qwen2.5 parity patch 0017).
+Status: **current reference** (R11.7 CPU contract, updated R11.8/R11.9/R12.2/R12.3/R12.4 on 2026-12-17; 2026-12-22 N2.2 baseline migration and N2.3 provider assurance; 2026-12-27 FC-PAGED-FORK-01 atomic populated model-level GPU paged-KV fork; 2026-12-28 FC-PAGED-KV-B2 mutation-integrity guards and native/mirror coherence; 2026-12-28 FC-PAGED-KV-D08 transactional copy/COW destination bytes; 2026-12-31 FC-PAGED-KV-D09 bounded transactional scratch pool; 2026-12-31 FC-PAGED-KV-D10 pressure-aware idle scratch reclamation; 2026-12-31 full B1/B2/B3/D08/D09/D10 validation on CPU/CUDA/RTX 3050; 2026-12-31 FC-REAL-MODEL-VALIDATION real Qwen2.5 parity patch 0017; 2027-01-01 FC-PAGED-KV-ARCHITECTURE-EXPANSION GPT-NeoX gate/flash-parity patches 0018-0019, NemoChonk hybrid rejection and tiny-gptneox fixture validation).
+
+> **Architecture-expansion update (2027-01-01, FC-PAGED-KV-ARCHITECTURE-EXPANSION):**
+> NemoChonk is rejected fail-closed because its actual 40-layer artifact is a
+> recurrent SSM/Gated-DeltaNet + attention hybrid (32 recurrent layers with
+> zero KV heads, 8 MQA attention layers, no RoPE) with a separate K-only QSA
+> indexer cache (`llama_memory_hybrid_idx`); the model-level paged path is a
+> single homogeneous `llama_kv_cache` and `n_head_kv()` is 0. Additive native
+> patches 0018 (shared `llama_arch_supports_paged_kv` gate plus explicit
+> nextn/MTP and indexer/sparse-cache rejection; adds `gptneox`) and 0019
+> (baseline flash F16/F32 vector FMA accumulation and FMA softmax-sum parity)
+> bring native provenance to **19 patches / 30 files** (manifest `5db2fecc...`,
+> upstream `b13531` unchanged). Real GPT-NeoX-20B CPU paged-KV now matches
+> `0.000000000` across flash/no-flash F16/F32; deterministic `tiny-gptneox.gguf`
+> passes CPU and RTX 3050 CUDA paged-KV F32/F16/BF16; real Qwen2.5 remains
+> exact. NemoChonk's next viable path is existing non-paged hybrid memory with
+> CPU/CUDA placement and MoE cache; a hybrid paged-memory/indexer contract is
+> separate. See
+> [`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
 
 > **Real-model validation update (2026-12-31, FC-REAL-MODEL-VALIDATION):**
 > Real Qwen2.5-1.5B CPU native paged-KV exposed a current-baseline arithmetic
@@ -52,7 +70,7 @@ remains available separately for migration/checkpoint scenarios.
 
 Validated native scope:
 
-- CPU-only `llama`/`qwen2`/`qwen2moe` standard-attention models with
+- CPU-only `llama`/`qwen2`/`qwen2moe`/`gptneox` standard-attention models with
   homogeneous geometry and no SWA/MLA/PLE/multi-position/ALiBi/soft-cap
   extensions;
 - host blocks in canonical `[layer][slot][kv_head][head_dim]` layout, F32/F16/
@@ -64,7 +82,7 @@ Validated native scope:
   busy lifecycle validation;
 - flash-attention enabled and disabled paths match the contiguous baseline
   bitwise on the validated deterministic and real-model cases (including
-  F16/BF16 CPU dot/softmax/baseline arithmetic after native patch 0017).
+  F16/BF16 CPU dot/softmax/baseline arithmetic after native patches 0017 and 0019).
 
 R12.1 adds the `forge_core::gpu::backend` R12.0↔ggml integration boundary
 with explicit device mapping, separate buffer/stream/event ownership and safe
@@ -92,7 +110,7 @@ bind per-sequence logical-to-physical block tables, and run metadata-only
 native CUDA store/attention kernels that read/write the external pages
 directly with GQA, causal masking, partial pages, F32/F16/BF16 and zero K/V
 payload staging copies. Model-level `paged_cuda` supports CUDA-offloaded
-standard-attention llama/qwen2/qwen2moe models with homogeneous geometry;
+standard-attention llama/qwen2/qwen2moe/gptneox models with homogeneous geometry;
 prefill, decode, incremental append across page boundaries, multi-sequence
 isolation, COW/immutable rejection, remapping and leases/deferred release are
 validated on the RTX 3050 (see
@@ -494,7 +512,7 @@ state counters; copied bytes are zero. See
 
 | Item | R11.7 status |
 |---|---|
-| P1 native attention consumption of external paged KV | **Achieved** for validated CPU llama/qwen2/qwen2moe standard-attention scope; direct external-block custom store + attention ops, no contiguous cache/repack; bitwise parity on validated F32/F16/BF16, real Qwen and deterministic Qwen2MoE all-three cases. |
+| P1 native attention consumption of external paged KV | **Achieved** for validated CPU llama/qwen2/qwen2moe/gptneox standard-attention scope; direct external-block custom store + attention ops, no contiguous cache/repack; bitwise parity on validated F32/F16/BF16, real Qwen, real GPT-NeoX, and deterministic Qwen2MoE all-three/GPT-NeoX cases. |
 | P2 append/read/truncate | **Achieved:** incremental decode writes external blocks dynamically through the bound table; partial final blocks; truncation + table update; stale/generation/capacity failure tests. |
 | P3 sharing/COW/lifecycle | **Achieved:** independent multi-sequence tables, shared prefix refs, explicit COW, immutable rejection, completion/EBUSY gate, refcounted release and double-release rejection. |
 | P4 observation | **Achieved for facts:** execution state reports geometry, registered/active counts, native paged flag and read/write counters; no fabricated VRAM/device residency. |

@@ -1,3 +1,57 @@
+## Unreleased — FC-PAGED-KV-ARCHITECTURE-EXPANSION NemoChonk gate findings and GPT-NeoX paged-KV validation (2027-01-01)
+
+### Added / fixed
+
+- **Architecture capability gate (`86048a1`, native patch 0018):**
+  `llama_arch_supports_paged_kv` centralizes model-level paged-KV admission in
+  `llama-model.cpp` and is used by `llama-context.cpp`, `llama-kv-cache.cpp`
+  and `create_memory`. Eligible architectures remain standard-attention
+  `llama`/`qwen2`/`qwen2moe` and now include `gptneox` after actual artifact
+  and fixture validation; explicit rejections fail closed for nextn/MTP layers
+  and separate indexer/sparse-attention caches. No model-name checks.
+- **NemoChonk finding:** the real 40-layer NemoChonk artifact is a recurrent
+  SSM/Gated-DeltaNet + attention hybrid (32 layers with zero KV heads, 8
+  attention layers with 16 heads/1 KV head/head dim 256, no RoPE) with a
+  separate K-only sparse QSA indexer cache (4 heads, key length 128, top-k
+  2048) in `llama_memory_hybrid_idx`. It rejects model-level paged-KV
+  fail-closed (`paged KV execution is not supported for architecture
+  nemochonk`); a gate-bypass diagnostic also rejects the separate
+  indexer/sparse-attention cache. The next viable path is existing non-paged
+  hybrid contiguous memory with CPU/CUDA placement and MoE cache; model-level
+  paged-KV needs a separate hybrid paged-memory/indexer contract.
+- **Flash numerical parity (`86048a1`, native patch 0019):** real GPT-NeoX-20B
+  exposed flash-attention paged CPU divergence (~0.63) while no-flash was
+  exact. Patch 0019 matches the baseline's AVX-512/AVX2 F16/F32 vector FMA V
+  accumulation (scalar fallback), F32-to-F16 graph cast for F32 V and
+  FMA-contracted softmax sum update. Real GPT-NeoX-20B now matches
+  `0.000000000` across flash/no-flash F16/F32; Qwen2.5 remains exact.
+- **GPT-NeoX fixture and tests (`594f620`):** deterministic
+  `tiny-gptneox.gguf` (2 layers, fused QKV, partial RoPE 4/8, parallel
+  residual, F32) exercises CPU F32/F16/BF16 flash/no-flash paged parity and
+  RTX 3050 model-level CUDA paged-KV; `FORGE_TEST_MODEL_GPTNEOX` overrides it.
+  `real_model_artifacts` out-of-scope test now treats `gptneox` as in scope.
+
+### Validation
+
+- Native provenance upstream `b13531` unchanged, **19 ordered patches / 30
+  changed files**, manifest SHA-256
+  `5db2fecc52d1099b815a346d77540f1bc68e28c0502b6a76d41f55cbabb390d0`
+  (patch 0018 `45ac393e...`, patch 0019 `1b3d0b5e...`).
+- Real GPT-NeoX-20B CPU `paged_kv_native_real` all four cases `0.000000000`
+  prompt/next; real Qwen2.5 CPU paged/streaming and RTX 3050 model-level CUDA
+  paged-KV revalidated (`cuda_paged_kv_real` **7/0**); tiny GPT-NeoX CPU/CUDA
+  F32/F16/BF16 passed; `paged_kv_execution` **12/0**;
+  `cuda_paged_kv_ownership_real` **10/0**; `scripts/verify.sh --cuda` exit 0.
+- NemoChonk and DeepSeek real artifact paged-context gate tests reject
+  fail-closed with verbose native architecture errors; CPU/CUDA-linked
+  workspace **623 passed / 0 failed / 105 ignored** top-level each across 62
+  summaries (all numbered blocks 640/0/105). Rustfmt/docs/fixtures/native-pin/
+  hash/diff pass; standard Clippy same pre-existing warnings and strict
+  `-D warnings` same 7 pre-existing library diagnostics. Full NemoChonk/
+  DeepSeek/GPT-NeoX-20B GPU residency is blocked by 4 GiB VRAM; end-to-end
+  generation/quality/performance/manual validation **NOT TESTED**. See
+  [`docs/evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](docs/evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
+
 ## Unreleased — FC-REAL-MODEL-VALIDATION actual GGUF and GPU paged-KV validation (2026-12-31)
 
 ### Fixed / added

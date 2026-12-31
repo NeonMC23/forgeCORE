@@ -51,10 +51,11 @@ checkout, verifies/skips an already-applied series, and rebuilds incrementally.
 See [`NATIVE_BACKEND_MAINTENANCE.md`](NATIVE_BACKEND_MAINTENANCE.md) for the
 series layout, manifest hashes, upgrade and conflict-porting procedures.
 
-**Current series (2026-12-31, N2.2 baseline + N2.3 assurance +
-FC-PAGED-FORK-01 + FC-PAGED-KV-B3 + FC-REAL-MODEL-VALIDATION):**
-**17 ordered patches / 30 changed files**, manifest SHA-256
-`3fb01a724d1d60d63180556d6c6865e1090c952fe9b40e48cdb3240181fb24ea`, on pinned
+**Current series (2027-01-01, N2.2 baseline + N2.3 assurance +
+FC-PAGED-FORK-01 + FC-PAGED-KV-B3 + FC-REAL-MODEL-VALIDATION +
+FC-PAGED-KV-ARCHITECTURE-EXPANSION):**
+**19 ordered patches / 30 changed files**, manifest SHA-256
+`5db2fecc52d1099b815a346d77540f1bc68e28c0502b6a76d41f55cbabb390d0`, on pinned
 target tag **`b13531`** `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (migrated
 from `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`). Patches 0001–0014
 are the N2.2/N2.3 semantically re-authored target series (split model
@@ -66,8 +67,13 @@ paged-KV sequence fork (`llama_context_paged_kv_fork_sequence`); additive patch
 0016 adds atomic model-level expert group bind/replace/unbind
 (`llama_context_stream_bind_expert_group`,
 `llama_context_stream_unbind_expert_group`); additive patch 0017 aligns CPU
-paged-attention arithmetic with the current `b13531` baseline (see
-[`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md)).
+paged-attention arithmetic with the current `b13531` baseline; additive patch
+0018 centralizes paged-KV architecture admission (`llama`/`qwen2`/`qwen2moe`/
+`gptneox`) and explicitly rejects nextn/MTP layers and separate indexer/
+sparse-attention caches; additive patch 0019 matches the baseline flash
+numerical accumulation path for CPU paged attention (see
+[`evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md`](evidence/FC_REAL_MODEL_VALIDATION_2026-12-31/README.md) and
+[`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md)).
 Raw `forge-sys` mirrors/probes cover the additive symbols. N2.3 historical
 validation: clean CPU/CUDA builds pass; workspace CPU **547/0/78**; RTX 3050
 hardware suites **44/44** (staging 11/11, gpu_foundation_cuda 7/7, CUDA native
@@ -77,6 +83,16 @@ Qwen2.5 model-env test skipped); strict Clippy/fmt/rustdoc pass. See
 [`docs/evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/`](evidence/N22_NATIVE_BASELINE_ADVANCEMENT_2026-12-22/README.md),
 [`docs/PAGED_KV_POPULATED_FORK.md`](PAGED_KV_POPULATED_FORK.md) and
 [`docs/NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md).
+**FC-PAGED-KV-ARCHITECTURE-EXPANSION validation was executed on 2027-01-01**
+on the exact 19-patch / 30-file series: CPU and CUDA-linked workspace
+**623/0/105** top-level each; `paged_kv_execution` **12/0** including
+`tiny-gptneox.gguf` F32/F16/BF16 flash/no-flash CPU parity; real GPT-NeoX-20B
+CPU paged-KV all four cases `0.000000000`; Qwen2.5 CPU/CUDA paged-KV
+revalidated; RTX 3050 `cuda_paged_kv_real` **7/0** including tiny GPT-NeoX
+model-level CUDA paged-KV and `cuda_paged_kv_ownership_real` **10/0**. NemoChonk
+and DeepSeek remain fail-closed (NemoChonk is a recurrent/attention hybrid
+with a separate sparse indexer cache); see
+[`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
 **FC-PAGED-FORK-01, FC-PAGED-KV-B3 and patch 0017 validation was executed on
 2026-12-31** on the exact 17-patch / 30-file series: fresh CPU and CUDA 13.5
 native builds, workspace **622/0/104** top-level each and RTX 3050 paged-KV
@@ -92,6 +108,19 @@ patches or 29/30 files describe their milestone state.
 
 The tracked series adds several narrow capabilities:
 
+- **Paged-KV architecture capability gate (patch 0018, 2027-01-01):**
+  `llama_arch_supports_paged_kv` is the single admission point for `llama`,
+  `qwen2`, `qwen2moe` and verified standard-attention `gptneox` (44 layers,
+  64/64 heads, head dim 96, partial RoPE 24, fused QKV, parallel residual,
+  single homogeneous KV cache); `llama_kv_cache` also explicitly rejects
+  nextn/MTP layers and separate indexer/sparse-attention caches. NemoChonk
+  (32 recurrent SSM layers + 8 attention layers + separate K-only indexer
+  cache) and DeepSeek (MLA) remain fail-closed.
+- **Flash paged-attention numerical parity (patch 0019, 2027-01-01):**
+  matches baseline flash F16/F32 vector FMA V accumulation (AVX-512/AVX2 with
+  scalar fallback) and FMA-contracted softmax sum update; fixes real
+  GPT-NeoX-20B flash logits divergence (~0.63) and preserves exact Qwen2.5
+  parity (`0.000000000` across flash/no-flash F16/F32).
 - **CPU paged-attention baseline parity (patch 0017, 2026-12-31):**
   `src/llama-kv-cache.cpp` paged CPU attention keeps F32 query vectors/softmax
   weights for F16 KV, uses mixed F16-storage × F32-query and BF16×BF16 dots,
@@ -179,8 +208,8 @@ The tracked series adds several narrow capabilities:
   block registry and per-sequence block-table C ABI, direct K/V store and paged
   attention graph custom ops with no contiguous copy/repack, completion/busy
   lifecycle and generation/COW validation. Supported models are CPU `llama`/
-  `qwen2` standard-attention graphs with F32/F16/BF16 host blocks; unsupported
-  models/configs fail explicitly. See [`PAGED_KV.md`](PAGED_KV.md) and
+  `qwen2`/`qwen2moe`/`gptneox` standard-attention graphs with F32/F16/BF16 host
+  blocks; unsupported models/configs fail explicitly. See [`PAGED_KV.md`](PAGED_KV.md) and
   [`RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md`](RAMFORGE_PAGED_KV_INTEGRATION_CONTRACT.md).
 - R11.8 unified streaming execution (CPU, patch 0007): model-scoped external
   resource registry and C ABI v1 for direct host dense-matrix `MUL_MAT` and
@@ -627,6 +656,7 @@ integration tests (no environment variables required):
 | `tiny-bpe.gguf` | `FORGE_TEST_MODEL_BPE` | GPT-2-style BPE fixture (vocab 11, explicit merge ranks) |
 | `tiny-dsv4.gguf` | `FORGE_TEST_MODEL_DSV4` | Minimal `deepseek4` KV-cache architecture fixture |
 | `tiny-qwen2moe.gguf` | `FORGE_TEST_MODEL_QWEN2MOE` | Minimal standard-attention Qwen2MoE fixture (2 layers, 4 routed experts / 2 used, shared expert) for R11.9 dense+expert+paged-KV matrix |
+| `tiny-gptneox.gguf` | `FORGE_TEST_MODEL_GPTNEOX` | Minimal standard-attention GPT-NeoX fixture (2 layers, fused QKV, partial RoPE 4/8, parallel residual) for paged-KV gate/parity and CUDA model-level coverage |
 
 An explicit `FORGE_TEST_MODEL*` variable overrides the committed fixture. The
 files are padded to a 4096-byte boundary so page-sampling tests see a

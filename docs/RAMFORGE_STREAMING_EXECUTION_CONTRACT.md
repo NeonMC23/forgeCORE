@@ -84,7 +84,7 @@ remap/corruption proof, real tiny-qwen2moe F32/F16/BF16 model
 prefill/decode/append and multi-sequence/COW/error coverage, and Qwen2.5-1.5B
 Q4_0 behavioral/remapping/corruption validation (exact `0.0` remapped logits).
 Supported model-level scope is CUDA-offloaded standard-attention
-llama/qwen2/qwen2moe with equal F32/F16/BF16 K/V dtype; quantized KV,
+llama/qwen2/qwen2moe/gptneox with equal F32/F16/BF16 K/V dtype; quantized KV,
 MLA/SWA/PLE/multi-position, mixed CPU/CUDA placement, strict Qwen2.5 Q4_0
 logit parity and async completion/cancellation are not claimed. CPU
 R11.8/R11.9 contracts are unchanged. Follow

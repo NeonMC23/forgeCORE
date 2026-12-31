@@ -46,7 +46,7 @@ kernels directly over the external pages (GQA, causal mask, partial pages,
 F32/F16/BF16, zero K/V payload staging copies) with generation checks,
 COW/immutable rejection, leases/deferred release and native observations.
 Supported model-level scope is CUDA-offloaded standard-attention
-llama/qwen2/qwen2moe with homogeneous geometry, equal K/V dtype and
+llama/qwen2/qwen2moe/gptneox with homogeneous geometry, equal K/V dtype and
 `offload_kqv=true`; prefill/decode/page-boundary append, multi-sequence
 isolation and remapping are validated on the RTX 3050. The CPU R11.7 contract
 below is unchanged. See
@@ -85,7 +85,7 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
   native paged-mode error by itself, but explicit selection is recommended for
   deterministic validation; paged mode works with both enabled and disabled
   flash semantics in the validated CPU path.
-- Supported scope: CPU-placed `llama`/`qwen2`/`qwen2moe` standard-attention
+- Supported scope: CPU-placed `llama`/`qwen2`/`qwen2moe`/`gptneox` standard-attention
   models (R11.9 adds `qwen2moe` via patch 0008) with homogeneous
   geometry/heads/layers, no SWA/MLA/PLE/multi-position/ALiBi/soft-cap, equal
   paged layout format in `F32`, `F16` or `BF16`, and no quantized KV formats.
@@ -93,7 +93,7 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
 - The CPU R11.7 adapter above remains host-block-only. R12.4 adds a separate
   CUDA external-device paged-KV adapter (`GpuPagedKv` standalone and
   `Context::gpu_paged_kv_*` model-level, `CUDA_PAGED_KV_STREAMING_CONTRACT_
-  VERSION = 1`) for CUDA-offloaded standard-attention llama/qwen2/qwen2moe
+  VERSION = 1`) for CUDA-offloaded standard-attention llama/qwen2/qwen2moe/gptneox
   models with F32/F16/BF16 K/V and 128-byte aligned external R12.0 device
   blocks; it has zero K/V payload staging copy and its own explicit scope.
   Async completion/cancellation and quantized KV remain unclaimed on both
@@ -149,7 +149,7 @@ RAMforge must not call `forge-sys`/llama.cpp directly.
 
 1. Open the context with `ContextOptions { paged_kv: true, type_k == type_v in
    F32/F16/BF16, flash_attn: Disabled | Enabled, ... }` on a fully
-   CUDA-offloaded standard-attention llama/qwen2/qwen2moe model
+   CUDA-offloaded standard-attention llama/qwen2/qwen2moe/gptneox model
    (`offload_kqv=true`), then call
    `context.gpu_paged_kv_open(&runtime, device, GpuPagedKvLayout)?` with
    matching model geometry. Mixed CPU/CUDA placement, unsupported

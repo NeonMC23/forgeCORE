@@ -44,6 +44,19 @@ NemoChonk and DeepSeek model-level paged-KV contexts reject fail-closed outside
 the documented architecture scope; NemoChonk's one-layer RTX 3050 CUDA offload
 (`CUDA0` 855,650,432 B) is bounded real-model partial-offload evidence only.
 
+**Architecture expansion update (2027-01-01,
+FC-PAGED-KV-ARCHITECTURE-EXPANSION):** native patch 0018 extends the shared
+paged-KV capability gate to `gptneox` (standard-attention single homogeneous
+KV cache; 44 layers, 64/64 heads, head dim 96, partial RoPE 24, fused QKV,
+parallel residual) and keeps NemoChonk/DeepSeek fail-closed; patch 0019 matches
+baseline flash numerical accumulation for CPU paged attention. RTX 3050
+`cuda_paged_kv_real` is now **7/0** when `FORGE_PAGED_KV_MODEL` is set,
+including the new tiny GPT-NeoX F32/F16/BF16 model-level CUDA paged-KV test in
+addition to tiny Qwen2MoE and real Qwen2.5. Real GPT-NeoX-20B was validated on
+CPU paged-KV only (13 GB artifact cannot be fully offloaded to 4 GiB VRAM);
+see
+[`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
+
 ## 2. Native patch 0011
 
 ### 2.1 Optional CUDA custom-op callback
@@ -164,7 +177,7 @@ mapped device, 128-byte aligned, exact K/V block byte sizes, F32/F16/BF16,
 GQA with `n_head % n_head_kv == 0`, `head_dim` 1..=256, `block_tokens > 0`,
 partial final pages, non-contiguous physical block ids, logical-to-physical
 remapping, causal mask, multiple query tokens, multi-sequence isolation, and
-model-level standard-attention llama/qwen2/qwen2moe with equal model-level K/V
+model-level standard-attention llama/qwen2/qwen2moe/gptneox with equal model-level K/V
 dtype.
 
 Rejected with typed errors/no fallback: unsupported dtypes (e.g. quantized
@@ -362,7 +375,7 @@ Summary for R12.4:
 
 - **Usable now:** standalone `GpuPagedKv` and model-level
   `Context::gpu_paged_kv_*` for externally managed CUDA paged KV blocks with
-  F32/F16/BF16 K/V, standard-attention llama/qwen2/qwen2moe, prefill/decode,
+  F32/F16/BF16 K/V, standard-attention llama/qwen2/qwen2moe/gptneox, prefill/decode,
   incremental append across page boundaries, GQA/causal attention, sequence
   block-table remapping and shared `native_streaming` lifecycle/observations.
   RAMforge supplies R12.0 device allocations/views (no raw foreign pointers),
@@ -391,9 +404,10 @@ Summary for R12.4:
   standalone CPU references.
 - **No quantized KV claim:** F32/F16/BF16 only; Q4_0 KV and other quantized
   KV types are rejected.
-- **No architecture expansion:** model-level paged CUDA supports standard
-  llama/qwen2/qwen2moe only; MLA/SWA/PLE/multi-position and mixed placement
-  remain unsupported.
+- **Limited architecture scope:** model-level paged CUDA supports standard
+  llama/qwen2/qwen2moe/gptneox only after the 2027-01-01 architecture
+  expansion; NemoChonk hybrid/recurrent+indexer, MLA/SWA/PLE/multi-position
+  and mixed placement remain unsupported and fail closed.
 - **No performance claim:** the benchmark reports measured latency; no speedup
   over a contiguous KV cache is claimed.
 - **No async/cancellation claim:** execution is eager/synchronous; shared

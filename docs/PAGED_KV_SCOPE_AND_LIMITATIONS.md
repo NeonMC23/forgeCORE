@@ -3,6 +3,24 @@
 **Status:** **PROPOSAL / INITIAL-SCOPE DECISION — design only, not implementation authorization.** Decisions below are forgeCORE's proposed initial pipeline scope and remain subject to RAMforge convergence through the Hub; excluding an item does **not** resolve the underlying limitation.  
 **Baseline:** forgeCORE initial public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f9`; native series 14 patches/29 files at `635cc40`, 13/29 at RAMforge pin `55166f9`); prior stabilization audit/remediation records at `docs/ENGINEERING_STABILIZATION_AUDIT.md`, `docs/ENGINEERING_STABILIZATION_REMEDIATION.md`; RAMforge reconciliation `CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19` (public RAMforge `main` `49b2521`) and RAMforge independent async-design proposal/preliminary comparison (`dc84cb1`/`f2d76ec`/`497d73a`, read-only). **Manual validation:** **NOT TESTED**.
 
+> **Architecture-expansion update (2027-01-01, FC-PAGED-KV-ARCHITECTURE-EXPANSION):**
+> NemoChonk actual architecture inspection (32 recurrent SSM layers with zero
+> KV heads + 8 MQA attention layers, no RoPE, plus a separate K-only QSA
+> indexer cache in `llama_memory_hybrid_idx`) shows the current single
+> homogeneous paged-KV contract cannot host it; model-level paged context
+> rejects fail-closed (`paged KV execution is not supported for architecture
+> nemochonk`). The next viable path is existing non-paged hybrid contiguous
+> memory with CPU/CUDA placement and MoE cache; a hybrid paged-memory/indexer
+> contract remains a separate design. GPT-NeoX was verified as a genuinely
+> standard-attention homogeneous architecture and added through native patches
+> 0018/0019: real GPT-NeoX-20B CPU paged-KV matches `0.000000000` across
+> flash/no-flash F16/F32, deterministic `tiny-gptneox.gguf` passes CPU/CUDA
+> F32/F16/BF16 paged parity, Qwen2.5 remains exact, and NemoChonk/DeepSeek
+> remain fail-closed. Native provenance is **19 patches / 30 files** (manifest
+> `5db2fecc...`, upstream `b13531` unchanged). No new public API/C ABI/
+> contract version or model-name branch was added. See
+> [`evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md`](evidence/FC_PAGED_KV_ARCHITECTURE_EXPANSION_2027-01-01/README.md).
+
 > **Validation update (2026-12-31, full FC-PAGED-KV campaign, issue #28):**
 > B1/FC-PAGED-FORK-01, B2, B3 and D08 plus D09/D10 source implementations are
 > now validated on isolated CPU/CUDA 13.5 builds (exact `b13531` + 16 patches /
