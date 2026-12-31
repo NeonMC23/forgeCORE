@@ -3072,7 +3072,11 @@ impl GpuEvent {
     /// `GpuError::NotReady` on timeout while leaving the event pending.
     pub fn wait_timeout(&self, timeout: Duration) -> Result<(), GpuError> {
         self.ensure_active()?;
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(GpuError::InvalidArgument(
+                "event wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             match self.query()? {
                 GpuEventState::Complete => return Ok(()),
@@ -3388,7 +3392,11 @@ impl GpuTransfer {
     /// Poll until the transfer completes or `timeout` elapses. Returns
     /// `GpuError::NotReady` on timeout while leaving the operation pending.
     pub fn wait_timeout(&self, timeout: Duration) -> Result<GpuTransferReport, GpuError> {
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(GpuError::InvalidArgument(
+                "transfer wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             if let Some(report) = self.query()? {
                 return Ok(report);

@@ -660,7 +660,11 @@ impl GpuPagedKvCopyOperation {
         if self.state.get() != GpuPagedKvCopyState::Pending {
             return Ok(self.state.get());
         }
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(GpuError::InvalidArgument(
+                "paged KV D2D copy wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             match self.query() {
                 Ok(GpuPagedKvCopyState::Pending) => {}
@@ -4449,6 +4453,19 @@ mod tests {
             failure: RefCell::new(None),
             byte_restored: Cell::new(false),
         }
+    }
+
+    #[test]
+    fn oversized_paged_copy_wait_timeout_is_rejected_without_mutating_state() {
+        let mut operation = build_copy_operation();
+        assert!(matches!(
+            operation.wait_timeout(Duration::MAX),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert_eq!(operation.state(), GpuPagedKvCopyState::Pending);
+        // Mark the synthetic pending handle completed for clean test teardown;
+        // this test only exercises timeout validation before polling.
+        operation.state.set(GpuPagedKvCopyState::Completed);
     }
 
     #[test]

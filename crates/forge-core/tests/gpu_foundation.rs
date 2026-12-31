@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use forge_core::streaming::StreamingResourceKind;
 use forge_core::{
     GpuBackend, GpuBindingState, GpuCapability, GpuDeviceId, GpuDeviceKind, GpuError,
@@ -526,4 +528,45 @@ fn cpu_placement_errors_cross_runtime_and_shutdown() {
     let mut event = event;
     event.destroy().unwrap();
     assert!(matches!(event.destroy(), Err(GpuError::AlreadyReleased(_))));
+}
+
+#[test]
+fn oversized_event_and_transfer_wait_timeouts_return_invalid_argument() {
+    let (runtime, cpu) = cpu_runtime();
+    let stream = runtime.default_stream(cpu).unwrap();
+    let event = runtime.create_event(cpu).unwrap();
+    event.record(&stream).unwrap();
+    assert_eq!(event.query().unwrap(), GpuEventState::Complete);
+    assert!(matches!(
+        event.wait_timeout(Duration::MAX),
+        Err(GpuError::InvalidArgument(_))
+    ));
+
+    let source = runtime.allocate_host_pageable(cpu, 128).unwrap();
+    let destination = runtime.allocate_host_pageable(cpu, 128).unwrap();
+    source.write_host(0, &[0x44u8; 128]).unwrap();
+    let transfer = runtime
+        .submit_transfer(
+            &stream,
+            GpuTransferRequest::between(&source, 0, &destination, 0, 128),
+        )
+        .unwrap();
+    assert!(matches!(
+        transfer.wait_timeout(Duration::MAX),
+        Err(GpuError::InvalidArgument(_))
+    ));
+    assert!(
+        transfer
+            .wait_timeout(Duration::from_secs(1))
+            .expect("bounded transfer wait")
+            .completed
+    );
+
+    drop(transfer);
+    drop(event);
+    let mut source = source;
+    let mut destination = destination;
+    source.release().unwrap();
+    destination.release().unwrap();
+    runtime.shutdown().unwrap();
 }

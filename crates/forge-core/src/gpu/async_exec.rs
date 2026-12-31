@@ -313,7 +313,11 @@ impl GpuAsyncOperation {
         if self.state != GpuAsyncState::Pending {
             return Ok(self.state);
         }
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(GpuError::InvalidArgument(
+                "async operation wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             let fence = self
                 .fence
@@ -548,6 +552,33 @@ mod tests {
         NativeStreamingResourceRef,
     };
     use crate::streaming::StreamingResourceKind;
+
+    #[test]
+    fn oversized_async_operation_wait_timeout_is_rejected_before_polling() {
+        let runtime = GpuRuntime::new().expect("runtime");
+        let cpu = runtime
+            .devices()
+            .expect("devices")
+            .into_iter()
+            .find(|device| device.backend == GpuBackend::Cpu)
+            .expect("cpu")
+            .id;
+        let stream = runtime.default_stream(cpu).expect("default stream");
+        let event = runtime.create_event(cpu).expect("event");
+        event.record(&stream).expect("record event");
+        let fence = GpuResourceFence::from_event(event);
+        let mut operation = GpuAsyncOperation::new(fence, Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(operation.state(), GpuAsyncState::Pending);
+        assert!(matches!(
+            operation.wait_timeout(Duration::MAX),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert_eq!(operation.state(), GpuAsyncState::Pending);
+        assert_eq!(
+            operation.wait().expect("recorded CPU fence completes"),
+            GpuAsyncState::Completed
+        );
+    }
 
     #[test]
     fn failed_async_operation_retains_resources_in_child_process() {
