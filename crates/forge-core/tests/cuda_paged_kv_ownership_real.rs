@@ -81,6 +81,81 @@ fn f32_value(layer: u32, pos: u32, h: u32, d: u32, salt: u32) -> f32 {
     raw as f32 / 50.0 - 1.0
 }
 
+fn open_model_paged_context_with_blocks(
+    runtime: &GpuRuntime,
+    device: GpuDeviceId,
+    block_tokens: u32,
+    blocks: &[(u64, u64)],
+) -> (Context, Vec<(GpuBuffer, GpuBuffer)>) {
+    set_log_quiet(true);
+    let gpu_info = forge_core::enumerate_devices()
+        .into_iter()
+        .find(|info| {
+            matches!(
+                info.device_type,
+                forge_core::DeviceType::Gpu | forge_core::DeviceType::Igpu
+            )
+        })
+        .expect("gpu info");
+    let mut model_opts = ModelOptions::default().without_cpu_weight_repacking();
+    model_opts.load_mode = ModelLoadMode::MmapNoPrefetch;
+    model_opts.gpu_layers = forge_core::GpuLayers::All;
+    model_opts.split_mode = SplitMode::None;
+    model_opts.devices = Some(vec![gpu_info]);
+    let path = support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA);
+    let model = Model::load_with_options(&path, &model_opts).expect("load model");
+    let mut opts = ContextOptions::default();
+    opts.n_ctx = 64;
+    opts.n_batch = 16;
+    opts.n_ubatch = 16;
+    opts.n_seq_max = 4;
+    opts.n_threads = 1;
+    opts.n_threads_batch = 1;
+    opts.flash_attn = FlashAttnType::Disabled;
+    opts.type_k = DType::F16;
+    opts.type_v = DType::F16;
+    opts.paged_kv = true;
+    let mut context = Context::open(&model, &opts).expect("open context");
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: model.n_head().unwrap(),
+        n_head_kv: model.n_head_kv().unwrap(),
+        head_dim_k: model.n_embd().unwrap() / model.n_head().unwrap(),
+        head_dim_v: model.n_embd().unwrap() / model.n_head().unwrap(),
+        block_tokens,
+        dtype_k: DType::F16,
+        dtype_v: DType::F16,
+    };
+    let derived = layout.validate().unwrap();
+    context
+        .gpu_paged_kv_open(runtime, device, layout)
+        .expect("open model paged KV");
+    let mut owners = Vec::new();
+    for &(block_id, resource_id) in blocks {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        context
+            .gpu_paged_kv_register_block(
+                view_k,
+                view_v,
+                GpuPagedKvBlockDescriptor::new(resource_id, 1, block_id, 1, false),
+            )
+            .unwrap();
+        owners.push((owner_k, owner_v));
+    }
+    (context, owners)
+}
+
 #[test]
 #[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
 fn native_cuda_paged_kv_d2d_copy_and_stream_ordering() {
@@ -1676,6 +1751,204 @@ fn native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases() {
     for (mut k, mut v) in owners {
         assert_eq!(k.info().unwrap().view_count, 0);
         assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().expect("release source/dest K owner");
+        v.release().expect("release source/dest V owner");
+    }
+    let mut stream = stream;
+    stream.release().expect("release stream");
+    let stats = runtime.stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_context_paged_copy_retirement_context_teardown_then_drain() {
+    let (runtime, device) = mapped_cuda();
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("stream");
+    // 64 MiB K + 64 MiB V commit copy; large enough to remain pending at
+    // retirement so Context teardown runs while the operation is unresolved.
+    let (mut context, owners) = open_model_paged_context_with_blocks(
+        &runtime,
+        device,
+        4_194_304,
+        &[(70, 3001), (71, 3002)],
+    );
+    let copy = context
+        .gpu_paged_kv_copy_block(3001, 1, 3002, 1, &stream)
+        .expect("context-created paged copy");
+    assert_eq!(copy.state(), GpuPagedKvCopyState::Pending);
+    let mut retirement = GpuOwnerRetirementQueue::new();
+    assert_eq!(
+        retirement
+            .retire_paged_kv_copy(copy)
+            .expect("retire context copy"),
+        GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
+    );
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+
+    // Drop the owning Context while the retired copy is still pending. Context
+    // has no shutdown result; its teardown must not destroy backing views,
+    // scratch pre-images, leases or fences retained by the operation/queue.
+    drop(context);
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+    assert_eq!(owners[0].0.info().unwrap().view_count, 1);
+    assert_eq!(owners[0].1.info().unwrap().view_count, 1);
+    assert_eq!(owners[1].0.info().unwrap().view_count, 1);
+    assert_eq!(owners[1].1.info().unwrap().view_count, 1);
+
+    // Owner-thread completion/drain releases all operation retentions and the
+    // views kept alive past Context teardown.
+    stream.synchronize().expect("synchronize transfer stream");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let drained = loop {
+        let observation = retirement.drain().expect("drain retired context copy");
+        if observation.pending == 0 {
+            break observation;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "context-created retired copy did not complete after stream sync"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(drained.completed_and_released, 1);
+    assert_eq!(drained.failed_retained, 0);
+    for (k, v) in &owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+    }
+    assert_eq!(
+        retirement
+            .try_shutdown()
+            .expect("shutdown retired context copy queue")
+            .total_retired,
+        1
+    );
+
+    for (mut k, mut v) in owners {
+        k.release().expect("release source/dest K owner");
+        v.release().expect("release source/dest V owner");
+    }
+    let mut stream = stream;
+    stream.release().expect("release stream");
+    let stats = runtime.stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_context_paged_copy_retirement_queue_drop_before_context() {
+    let (runtime, device) = mapped_cuda();
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("stream");
+    let (mut context, owners) = open_model_paged_context_with_blocks(
+        &runtime,
+        device,
+        4_194_304,
+        &[(72, 4001), (73, 4002)],
+    );
+    let copy = context
+        .gpu_paged_kv_copy_block(4001, 1, 4002, 1, &stream)
+        .expect("context-created paged copy");
+    assert_eq!(copy.state(), GpuPagedKvCopyState::Pending);
+    let mut retirement = GpuOwnerRetirementQueue::new();
+    assert_eq!(
+        retirement
+            .retire_paged_kv_copy(copy)
+            .expect("retire context copy"),
+        GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
+    );
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+
+    // Queue destruction on the owner thread performs the safe blocking/fail-
+    // closed operation disposition before Context teardown. The live Context
+    // still owns its registered views until it is dropped.
+    drop(retirement);
+    for (k, v) in &owners {
+        assert_eq!(k.info().unwrap().view_count, 1);
+        assert_eq!(v.info().unwrap().view_count, 1);
+    }
+    drop(context);
+    for (k, v) in &owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+    }
+
+    for (mut k, mut v) in owners {
+        k.release().expect("release source/dest K owner");
+        v.release().expect("release source/dest V owner");
+    }
+    let mut stream = stream;
+    stream.release().expect("release stream");
+    let stats = runtime.stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_context_paged_copy_retirement_drain_before_context_teardown() {
+    let (runtime, device) = mapped_cuda();
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("stream");
+    let (mut context, owners) = open_model_paged_context_with_blocks(
+        &runtime,
+        device,
+        4_194_304,
+        &[(74, 5001), (75, 5002)],
+    );
+    let copy = context
+        .gpu_paged_kv_copy_block(5001, 1, 5002, 1, &stream)
+        .expect("context-created paged copy");
+    assert_eq!(copy.state(), GpuPagedKvCopyState::Pending);
+    let mut retirement = GpuOwnerRetirementQueue::new();
+    assert_eq!(
+        retirement
+            .retire_paged_kv_copy(copy)
+            .expect("retire context copy"),
+        GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
+    );
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+
+    // Drain the retired operation on the owner thread before Context teardown.
+    stream.synchronize().expect("synchronize transfer stream");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let drained = loop {
+        let observation = retirement.drain().expect("drain retired context copy");
+        if observation.pending == 0 {
+            break observation;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "retired context copy did not drain"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(drained.completed_and_released, 1);
+    assert_eq!(drained.failed_retained, 0);
+    assert!(retirement.try_shutdown().is_ok());
+    // The live Context still owns its registered views even though the
+    // operation's retentions have been released.
+    for (k, v) in &owners {
+        assert_eq!(k.info().unwrap().view_count, 1);
+        assert_eq!(v.info().unwrap().view_count, 1);
+    }
+    drop(context);
+    for (k, v) in &owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+    }
+
+    for (mut k, mut v) in owners {
         k.release().expect("release source/dest K owner");
         v.release().expect("release source/dest V owner");
     }

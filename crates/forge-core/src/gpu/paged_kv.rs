@@ -4664,7 +4664,10 @@ mod tests {
             );
             return;
         }
+        // `build_copy_operation` has no session retirement association, the
+        // same ownership shape as Context-created model-level paged copies.
         let failed = build_copy_operation();
+        assert!(failed.retirement_association().is_none());
         let failure = safety::new_failure(
             GpuFailureCause::Unknown,
             GpuFailureSource::StagingRuntime,

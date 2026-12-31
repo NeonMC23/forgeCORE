@@ -1385,4 +1385,32 @@ mod tests {
         assert!(process_safety_observation().restart_required);
         assert_eq!(thread::current().id(), owner);
     }
+
+    #[test]
+    fn unassociated_handle_wrong_thread_queue_drop_is_fail_closed() {
+        // Context-created paged copies are intentionally unassociated
+        // (`retirement: None`); they use the same queue ownership path.
+        let state = SyntheticState {
+            polls: Rc::new(Cell::new(0)),
+            outcome: Rc::new(Cell::new(
+                GpuOwnerRetirementOutcome::PendingOwnerThreadDrain,
+            )),
+            drops: Rc::new(RefCell::new(Vec::new())),
+        };
+        let mut queue = GpuOwnerRetirementQueue::new();
+        let work = synthetic(&state, GpuOwnerRetirementOutcome::PendingOwnerThreadDrain);
+        assert!(work.association.is_none());
+        queue.retire_synthetic(work).unwrap();
+        let wrapped_queue = UnsafeSend(queue);
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    drop(wrapped_queue);
+                })
+                .join()
+                .expect("foreign-drop thread");
+        });
+        assert_eq!(state.polls.get(), 1);
+        assert!(state.drops.borrow().is_empty());
+    }
 }

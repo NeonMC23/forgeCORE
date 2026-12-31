@@ -1223,6 +1223,14 @@ impl Context {
 
     /// Submit a native CUDA D2D copy between two model-level registered
     /// paged-KV blocks (zero host staging).
+    ///
+    /// The returned `GpuPagedKvCopyOperation` is caller-owned and intentionally
+    /// unassociated with a streaming-session retirement tracker. It retains
+    /// its own completion fence, registry operation/read/write leases,
+    /// pre-images and backing views; Context teardown only drops the Context's
+    /// own store references. Retire/drain it through an owner-thread
+    /// `GpuOwnerRetirementQueue` (or wait explicitly) before releasing the
+    /// caller-owned base buffers.
     pub fn gpu_paged_kv_copy_block(
         &mut self,
         source_resource_id: u64,
