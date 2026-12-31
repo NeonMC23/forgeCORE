@@ -88,6 +88,17 @@ pub const CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION: u32 = 1;
 /// copy/COW signatures are unchanged.
 pub const CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION: u32 = 1;
 
+/// Version of the additive pressure-aware scratch reclamation contract (D10).
+///
+/// When a scratch allocation returns typed `OutOfMemory` and idle cached
+/// buffers exist for the same device and placement, those idle buffers are
+/// dropped outside the pool lock and one bounded allocation retry is attempted.
+/// Active, forgotten, quarantined and transaction-retained buffers are never
+/// reclaimed; other allocation errors and device-loss/state failures do not
+/// trigger reclamation. D08 destination-byte and fail-closed guarantees and
+/// D09 scratch-pool/lease contracts are unchanged.
+pub const CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION: u32 = 1;
+
 const PROC_STORE: &str = "ggml_backend_cuda_paged_kv_store";
 const PROC_ATTN: &str = "ggml_backend_cuda_paged_kv_attn";
 const GGML_CUDA_BUFFER_ALIGNMENT: u64 = 128;
@@ -788,6 +799,11 @@ pub struct GpuPagedKvState {
 /// larger reused buffer leased for a smaller request. `cached_bytes` and
 /// `active_capacity_bytes` together are the scratch bytes currently owned by
 /// the paged-KV session; `peak_reserved_bytes` is their high-water mark.
+/// `pressure_reclaim_events`, `pressure_reclaimed_buffers`,
+/// `pressure_reclaimed_bytes` and `allocation_retries` report bounded D10
+/// reclaim/retry activity; `allocation_retry_failures` counts retries that
+/// still failed. `discard_count` remains the D09 non-pressure release/trim
+/// counter and does not include pressure reclamation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GpuPagedKvScratchObservation {
@@ -802,6 +818,11 @@ pub struct GpuPagedKvScratchObservation {
     pub reuse_count: u64,
     pub allocation_requests: u64,
     pub allocation_failures: u64,
+    pub allocation_retries: u64,
+    pub allocation_retry_failures: u64,
+    pub pressure_reclaim_events: u64,
+    pub pressure_reclaimed_buffers: u64,
+    pub pressure_reclaimed_bytes: u64,
     pub release_count: u64,
     pub discard_count: u64,
 }
@@ -1086,6 +1107,11 @@ impl PagedKvStore {
             reuse_count: snapshot.reuse_count,
             allocation_requests: snapshot.allocation_requests,
             allocation_failures: snapshot.allocation_failures,
+            allocation_retries: snapshot.allocation_retries,
+            allocation_retry_failures: snapshot.allocation_retry_failures,
+            pressure_reclaim_events: snapshot.pressure_reclaim_events,
+            pressure_reclaimed_buffers: snapshot.pressure_reclaimed_buffers,
+            pressure_reclaimed_bytes: snapshot.pressure_reclaimed_bytes,
             release_count: snapshot.release_count,
             discard_count: snapshot.discard_count,
         }

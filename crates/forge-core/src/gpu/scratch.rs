@@ -13,6 +13,8 @@
 //! transfers before a scratch buffer becomes eligible for restoration, so
 //! stale bytes from an earlier transaction cannot be read as a pre-image.
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::safety;
@@ -39,6 +41,11 @@ pub(crate) struct GpuScratchSnapshot {
     pub reuse_count: u64,
     pub allocation_requests: u64,
     pub allocation_failures: u64,
+    pub allocation_retries: u64,
+    pub allocation_retry_failures: u64,
+    pub pressure_reclaim_events: u64,
+    pub pressure_reclaimed_buffers: u64,
+    pub pressure_reclaimed_bytes: u64,
     pub release_count: u64,
     pub discard_count: u64,
 }
@@ -51,6 +58,8 @@ pub(crate) struct GpuScratchPool {
 struct GpuScratchPoolInner {
     runtime: Arc<RuntimeInner>,
     state: Mutex<GpuScratchPoolState>,
+    #[cfg(test)]
+    injected_allocation_failures: AtomicUsize,
 }
 
 struct GpuScratchPoolState {
@@ -64,6 +73,11 @@ struct GpuScratchPoolState {
     reuse_count: u64,
     allocation_requests: u64,
     allocation_failures: u64,
+    allocation_retries: u64,
+    allocation_retry_failures: u64,
+    pressure_reclaim_events: u64,
+    pressure_reclaimed_buffers: u64,
+    pressure_reclaimed_bytes: u64,
     release_count: u64,
     discard_count: u64,
 }
@@ -138,11 +152,25 @@ impl GpuScratchPool {
                     reuse_count: 0,
                     allocation_requests: 0,
                     allocation_failures: 0,
+                    allocation_retries: 0,
+                    allocation_retry_failures: 0,
+                    pressure_reclaim_events: 0,
+                    pressure_reclaimed_buffers: 0,
+                    pressure_reclaimed_bytes: 0,
                     release_count: 0,
                     discard_count: 0,
                 }),
+                #[cfg(test)]
+                injected_allocation_failures: AtomicUsize::new(0),
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_allocations(&self, count: usize) {
+        self.inner
+            .injected_allocation_failures
+            .store(count, Ordering::SeqCst);
     }
 
     /// Acquire an exclusive scratch buffer covering `bytes` bytes.
@@ -150,7 +178,12 @@ impl GpuScratchPool {
     /// A compatible idle buffer on the same device, placement and runtime is
     /// reused with best-fit capacity; otherwise a fresh owned buffer is
     /// allocated with the runtime's default alignment and read/write access.
-    /// No caller-visible destination memory is modified by acquisition.
+    /// If that allocation returns typed `OutOfMemory` while idle cached buffers
+    /// for the same device and placement exist, those idle buffers are dropped
+    /// outside the pool lock and one bounded allocation retry is attempted.
+    /// Active, forgotten, quarantined and transaction-retained buffers are never
+    /// in the idle cache and are never reclaimed. No caller-visible destination
+    /// memory is modified by acquisition.
     pub(crate) fn acquire(
         &self,
         runtime: &GpuRuntime,
@@ -212,35 +245,119 @@ impl GpuScratchPool {
             });
         }
 
-        let buffer = match runtime.allocate(
+        let mut retried_after_reclaim = false;
+        loop {
+            match self.allocate_scratch_buffer(runtime, device, placement, bytes) {
+                Ok(buffer) => {
+                    {
+                        let mut state = lock_state(&self.inner);
+                        state.allocation_requests = state.allocation_requests.saturating_add(1);
+                        state.active_leases = state.active_leases.saturating_add(1);
+                        state.active_capacity_bytes =
+                            state.active_capacity_bytes.saturating_add(bytes);
+                        state.update_peak_reserved();
+                    }
+                    return Ok(GpuScratchLease {
+                        inner: Arc::clone(&self.inner),
+                        buffer: Some(buffer),
+                        device,
+                        placement,
+                        capacity_bytes: bytes,
+                    });
+                }
+                Err(error) => {
+                    let failed_retry = retried_after_reclaim;
+                    {
+                        let mut state = lock_state(&self.inner);
+                        state.allocation_requests = state.allocation_requests.saturating_add(1);
+                        state.allocation_failures = state.allocation_failures.saturating_add(1);
+                        if failed_retry {
+                            state.allocation_retry_failures =
+                                state.allocation_retry_failures.saturating_add(1);
+                        }
+                    }
+                    if failed_retry
+                        || !matches!(error, GpuError::OutOfMemory(_))
+                        || runtime.is_shutdown()
+                        || safety::process_restart_required()
+                    {
+                        return Err(error);
+                    }
+                    let reclaimed = self.reclaim_idle_for_pressure(device, placement);
+                    if reclaimed.is_empty() {
+                        return Err(error);
+                    }
+                    drop(reclaimed);
+                    retried_after_reclaim = true;
+                }
+            }
+        }
+    }
+
+    fn allocate_scratch_buffer(
+        &self,
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+        placement: GpuMemoryPlacement,
+        bytes: u64,
+    ) -> Result<GpuBuffer, GpuError> {
+        #[cfg(test)]
+        {
+            if self
+                .inner
+                .injected_allocation_failures
+                .load(Ordering::SeqCst)
+                > 0
+            {
+                self.inner
+                    .injected_allocation_failures
+                    .fetch_sub(1, Ordering::SeqCst);
+                return Err(GpuError::OutOfMemory(
+                    "injected scratch allocation failure".to_string(),
+                ));
+            }
+        }
+        runtime.allocate(
             device,
             placement,
             bytes,
             DEFAULT_GPU_BUFFER_ALIGNMENT,
             GpuMemoryAccess::ReadWrite,
-        ) {
-            Ok(buffer) => buffer,
-            Err(error) => {
-                let mut state = lock_state(&self.inner);
-                state.allocation_requests = state.allocation_requests.saturating_add(1);
-                state.allocation_failures = state.allocation_failures.saturating_add(1);
-                return Err(error);
+        )
+    }
+
+    fn reclaim_idle_for_pressure(
+        &self,
+        device: GpuDeviceId,
+        placement: GpuMemoryPlacement,
+    ) -> Vec<GpuBuffer> {
+        let mut state = lock_state(&self.inner);
+        let cached = std::mem::take(&mut state.cached);
+        let mut kept = Vec::with_capacity(cached.len());
+        let mut reclaimed = Vec::new();
+        let mut reclaimed_bytes = 0u64;
+        for entry in cached {
+            if entry.device == device && entry.placement == placement {
+                reclaimed_bytes = reclaimed_bytes.saturating_add(entry.capacity_bytes);
+                reclaimed.push(entry.buffer);
+            } else {
+                kept.push(entry);
             }
-        };
-        {
-            let mut state = lock_state(&self.inner);
-            state.allocation_requests = state.allocation_requests.saturating_add(1);
-            state.active_leases = state.active_leases.saturating_add(1);
-            state.active_capacity_bytes = state.active_capacity_bytes.saturating_add(bytes);
-            state.update_peak_reserved();
         }
-        Ok(GpuScratchLease {
-            inner: Arc::clone(&self.inner),
-            buffer: Some(buffer),
-            device,
-            placement,
-            capacity_bytes: bytes,
-        })
+        state.cached = kept;
+        if reclaimed.is_empty() {
+            return Vec::new();
+        }
+        state.cached_bytes = state.cached_bytes.saturating_sub(reclaimed_bytes);
+        state.pressure_reclaim_events = state.pressure_reclaim_events.saturating_add(1);
+        state.pressure_reclaimed_buffers = state
+            .pressure_reclaimed_buffers
+            .saturating_add(reclaimed.len() as u64);
+        state.pressure_reclaimed_bytes = state
+            .pressure_reclaimed_bytes
+            .saturating_add(reclaimed_bytes);
+        state.allocation_retries = state.allocation_retries.saturating_add(1);
+        reclaimed
     }
 
     pub(crate) fn acquire_device(
@@ -295,6 +412,11 @@ impl GpuScratchPool {
             reuse_count: state.reuse_count,
             allocation_requests: state.allocation_requests,
             allocation_failures: state.allocation_failures,
+            allocation_retries: state.allocation_retries,
+            allocation_retry_failures: state.allocation_retry_failures,
+            pressure_reclaim_events: state.pressure_reclaim_events,
+            pressure_reclaimed_buffers: state.pressure_reclaimed_buffers,
+            pressure_reclaimed_bytes: state.pressure_reclaimed_bytes,
             release_count: state.release_count,
             discard_count: state.discard_count,
         }
@@ -452,6 +574,150 @@ mod tests {
     }
 
     #[test]
+    fn scratch_pool_reclaims_idle_same_device_placement_on_oom_and_retries_once() {
+        let (runtime, device) = cpu_runtime_and_device();
+        let pool = GpuScratchPool::new(&runtime, 1024, 4);
+        let active = acquire_host_scratch(&pool, &runtime, device, 16);
+        let idle = acquire_host_scratch(&pool, &runtime, device, 64);
+        let idle_id = idle.buffer().id();
+        drop(idle);
+        pool.fail_next_allocations(1);
+        let fresh = acquire_host_scratch(&pool, &runtime, device, 128);
+        assert_eq!(fresh.capacity_bytes(), 128);
+        assert_ne!(fresh.buffer().id(), idle_id);
+        assert_eq!(active.buffer().info().expect("active info").byte_length, 16);
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.active_leases, 2);
+        assert_eq!(snapshot.active_capacity_bytes, 16 + 128);
+        assert_eq!(snapshot.cached_buffers, 0);
+        assert_eq!(snapshot.cached_bytes, 0);
+        assert_eq!(snapshot.allocation_requests, 4);
+        assert_eq!(snapshot.allocation_failures, 1);
+        assert_eq!(snapshot.allocation_retries, 1);
+        assert_eq!(snapshot.allocation_retry_failures, 0);
+        assert_eq!(snapshot.pressure_reclaim_events, 1);
+        assert_eq!(snapshot.pressure_reclaimed_buffers, 1);
+        assert_eq!(snapshot.pressure_reclaimed_bytes, 64);
+        assert_eq!(snapshot.release_count, 1);
+        assert_eq!(snapshot.discard_count, 0);
+        drop(active);
+        drop(fresh);
+    }
+
+    #[test]
+    fn scratch_pool_oom_without_idle_cache_fails_without_retry() {
+        let (runtime, device) = cpu_runtime_and_device();
+        let pool = GpuScratchPool::new(&runtime, 1024, 4);
+        pool.fail_next_allocations(1);
+        let error = match pool.acquire(&runtime, device, GpuMemoryPlacement::HostPageable, 64) {
+            Ok(_) => panic!("injected OOM must fail without cache"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, GpuError::OutOfMemory(_)), "{error:?}");
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.active_leases, 0);
+        assert_eq!(snapshot.cached_buffers, 0);
+        assert_eq!(snapshot.allocation_requests, 1);
+        assert_eq!(snapshot.allocation_failures, 1);
+        assert_eq!(snapshot.allocation_retries, 0);
+        assert_eq!(snapshot.allocation_retry_failures, 0);
+        assert_eq!(snapshot.pressure_reclaim_events, 0);
+        assert_eq!(snapshot.pressure_reclaimed_buffers, 0);
+        assert_eq!(snapshot.pressure_reclaimed_bytes, 0);
+    }
+
+    #[test]
+    fn scratch_pool_bounded_retry_stops_after_second_oom() {
+        let (runtime, device) = cpu_runtime_and_device();
+        let pool = GpuScratchPool::new(&runtime, 1024, 4);
+        let idle = acquire_host_scratch(&pool, &runtime, device, 64);
+        drop(idle);
+        pool.fail_next_allocations(2);
+        let error = match pool.acquire(&runtime, device, GpuMemoryPlacement::HostPageable, 128) {
+            Ok(_) => panic!("second OOM must terminate the bounded retry"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, GpuError::OutOfMemory(_)), "{error:?}");
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.active_leases, 0);
+        assert_eq!(snapshot.cached_buffers, 0);
+        assert_eq!(snapshot.cached_bytes, 0);
+        assert_eq!(snapshot.allocation_requests, 3);
+        assert_eq!(snapshot.allocation_failures, 2);
+        assert_eq!(snapshot.allocation_retries, 1);
+        assert_eq!(snapshot.allocation_retry_failures, 1);
+        assert_eq!(snapshot.pressure_reclaim_events, 1);
+        assert_eq!(snapshot.pressure_reclaimed_buffers, 1);
+        assert_eq!(snapshot.pressure_reclaimed_bytes, 64);
+        assert_eq!(snapshot.release_count, 1);
+        assert_eq!(snapshot.discard_count, 0);
+    }
+
+    #[test]
+    fn scratch_pool_pressure_reclaim_preserves_device_and_placement_compatibility() {
+        let (runtime, device) = cpu_runtime_and_device();
+        let pool = GpuScratchPool::new(&runtime, 1024, 4);
+        let idle = acquire_host_scratch(&pool, &runtime, device, 32);
+        drop(idle);
+        pool.fail_next_allocations(1);
+        let placement_error =
+            match pool.acquire(&runtime, device, GpuMemoryPlacement::DeviceLocal, 64) {
+                Ok(_) => panic!("injected placement OOM must fail"),
+                Err(error) => error,
+            };
+        assert!(
+            matches!(placement_error, GpuError::OutOfMemory(_)),
+            "{placement_error:?}"
+        );
+        let other_device = GpuDeviceId::new(device.index() + 1);
+        pool.fail_next_allocations(1);
+        let device_error =
+            match pool.acquire(&runtime, other_device, GpuMemoryPlacement::HostPageable, 64) {
+                Ok(_) => panic!("injected device OOM must fail"),
+                Err(error) => error,
+            };
+        assert!(
+            matches!(device_error, GpuError::OutOfMemory(_)),
+            "{device_error:?}"
+        );
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.cached_buffers, 1);
+        assert_eq!(snapshot.cached_bytes, 32);
+        assert_eq!(snapshot.allocation_requests, 3);
+        assert_eq!(snapshot.allocation_failures, 2);
+        assert_eq!(snapshot.allocation_retries, 0);
+        assert_eq!(snapshot.allocation_retry_failures, 0);
+        assert_eq!(snapshot.pressure_reclaim_events, 0);
+        assert_eq!(snapshot.pressure_reclaimed_buffers, 0);
+        assert_eq!(snapshot.pressure_reclaimed_bytes, 0);
+        assert_eq!(snapshot.release_count, 1);
+    }
+
+    #[test]
+    fn scratch_pool_non_oom_failure_does_not_reclaim_or_retry() {
+        let (runtime, device) = cpu_runtime_and_device();
+        let pool = GpuScratchPool::new(&runtime, 1024, 4);
+        let idle = acquire_host_scratch(&pool, &runtime, device, 32);
+        drop(idle);
+        let error = match pool.acquire(&runtime, device, GpuMemoryPlacement::DeviceLocal, 64) {
+            Ok(_) => panic!("CPU device must reject device-local scratch allocation"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, GpuError::Unsupported(_)), "{error:?}");
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.cached_buffers, 1);
+        assert_eq!(snapshot.cached_bytes, 32);
+        assert_eq!(snapshot.allocation_requests, 2);
+        assert_eq!(snapshot.allocation_failures, 1);
+        assert_eq!(snapshot.allocation_retries, 0);
+        assert_eq!(snapshot.allocation_retry_failures, 0);
+        assert_eq!(snapshot.pressure_reclaim_events, 0);
+        assert_eq!(snapshot.pressure_reclaimed_buffers, 0);
+        assert_eq!(snapshot.pressure_reclaimed_bytes, 0);
+        assert_eq!(snapshot.release_count, 1);
+    }
+
+    #[test]
     fn scratch_pool_records_allocation_failure_without_lease() {
         let (runtime, device) = cpu_runtime_and_device();
         let pool = GpuScratchPool::new(&runtime, 1024, 4);
@@ -489,15 +755,30 @@ mod tests {
         }
         let (runtime, device) = cpu_runtime_and_device();
         let pool = GpuScratchPool::new(&runtime, 1024, 4);
-        let lease = acquire_host_scratch(&pool, &runtime, device, 64);
+        let forgotten = acquire_host_scratch(&pool, &runtime, device, 64);
+        let forgotten_id = forgotten.buffer().id();
         assert_eq!(pool.snapshot().active_leases, 1);
-        std::mem::forget(lease);
+        std::mem::forget(forgotten);
+        let idle = acquire_host_scratch(&pool, &runtime, device, 32);
+        let idle_id = idle.buffer().id();
+        drop(idle);
+        pool.fail_next_allocations(1);
+        let fresh = acquire_host_scratch(&pool, &runtime, device, 128);
+        assert_ne!(fresh.buffer().id(), forgotten_id);
+        assert_ne!(fresh.buffer().id(), idle_id);
         let retained = pool.snapshot();
-        assert_eq!(retained.active_leases, 1);
-        assert_eq!(retained.active_capacity_bytes, 64);
+        assert_eq!(retained.active_leases, 2);
+        assert_eq!(retained.active_capacity_bytes, 64 + 128);
         assert_eq!(retained.cached_buffers, 0);
         assert_eq!(retained.cached_bytes, 0);
-        assert_eq!(retained.release_count, 0);
+        assert_eq!(retained.release_count, 1);
+        assert_eq!(retained.allocation_requests, 4);
+        assert_eq!(retained.allocation_failures, 1);
+        assert_eq!(retained.allocation_retries, 1);
+        assert_eq!(retained.allocation_retry_failures, 0);
+        assert_eq!(retained.pressure_reclaim_events, 1);
+        assert_eq!(retained.pressure_reclaimed_buffers, 1);
+        assert_eq!(retained.pressure_reclaimed_bytes, 32);
     }
 
     #[test]
