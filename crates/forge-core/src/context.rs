@@ -800,6 +800,16 @@ impl Context {
         runtime_epoch: u64,
         device_info: &crate::gpu::GpuDeviceInfo,
     ) -> std::result::Result<(), GpuError> {
+        // A CUDA-enabled native build can expose a CUDA scheduler compute
+        // entry in memory_breakdown even for a CPU-loaded model/context. The
+        // explicit context capability gate keeps CPU contexts on the documented
+        // Unsupported path instead of treating them as CUDA contexts.
+        if !self.uses_gpu() {
+            return Err(GpuError::Unsupported(
+                "context is not a CUDA-backed GPU context; R13 event interop is unsupported"
+                    .to_string(),
+            ));
+        }
         let ordinals = self.context_cuda_device_ordinals()?;
         if ordinals.is_empty() {
             return Err(GpuError::Unsupported(

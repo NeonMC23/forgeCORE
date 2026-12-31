@@ -308,6 +308,9 @@ fn transfer_accounting_promotes_bytes_only_after_completion_proof() {
 
 #[test]
 fn cpu_context_rejects_cuda_event_interop_truthfully() {
+    // This must hold on both CPU-only and CUDA-enabled native builds: a
+    // CPU-loaded context can still have a CUDA scheduler compute entry in the
+    // native memory breakdown, but it is not a CUDA context for event interop.
     set_log_quiet(true);
     let (runtime, cpu) = cpu_runtime();
     let path = support::fixture_path("FORGE_TEST_MODEL", support::TINY_LLAMA);
