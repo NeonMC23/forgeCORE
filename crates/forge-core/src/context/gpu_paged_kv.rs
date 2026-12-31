@@ -36,7 +36,7 @@ pub(crate) struct ContextGpuPagedKv {
     backend_name: String,
 }
 
-fn map_paged_status(operation: &'static str, status: i32) -> GpuError {
+fn map_paged_status(operation: &str, status: i32) -> GpuError {
     use forge_sys::paged_kv_status as s;
     match status {
         s::OK => GpuError::Internal(format!("paged KV {operation} unexpectedly returned OK")),
@@ -94,6 +94,31 @@ fn record_mirror_issue(observation: &mut GpuPagedKvMirrorIntegrityObservation, d
         observation.detail = Some(detail);
     }
     observation.coherence = GpuPagedKvMirrorCoherence::Inconsistent;
+}
+
+fn record_mirror_count_mismatches(observation: &mut GpuPagedKvMirrorIntegrityObservation) {
+    let native_registered_blocks = observation.native_registered_blocks;
+    let mirrored_registered_blocks = observation.mirrored_registered_blocks;
+    if native_registered_blocks != mirrored_registered_blocks {
+        record_mirror_issue(
+            observation,
+            format!(
+                "native registered blocks {} != mirrored {}",
+                native_registered_blocks, mirrored_registered_blocks
+            ),
+        );
+    }
+    let native_active_sequences = observation.native_active_sequences;
+    let mirrored_sequences = observation.mirrored_sequences;
+    if native_active_sequences != mirrored_sequences {
+        record_mirror_issue(
+            observation,
+            format!(
+                "native active sequences {} != mirrored {}",
+                native_active_sequences, mirrored_sequences
+            ),
+        );
+    }
 }
 
 fn map_native_streaming_error(error: StreamingError) -> GpuError {
@@ -256,24 +281,7 @@ impl ContextGpuPagedKv {
             mirrored_block_references: 0,
             detail: None,
         };
-        if observation.native_registered_blocks != observation.mirrored_registered_blocks {
-            record_mirror_issue(
-                &mut observation,
-                format!(
-                    "native registered blocks {} != mirrored {}",
-                    observation.native_registered_blocks, observation.mirrored_registered_blocks
-                ),
-            );
-        }
-        if observation.native_active_sequences != observation.mirrored_sequences {
-            record_mirror_issue(
-                &mut observation,
-                format!(
-                    "native active sequences {} != mirrored {}",
-                    observation.native_active_sequences, observation.mirrored_sequences
-                ),
-            );
-        }
+        record_mirror_count_mismatches(&mut observation);
         let mirror_blocks = self.store.block_observations()?;
         let resources = crate::streaming::streaming_resources_impl(
             raw_ctx,
@@ -1393,5 +1401,80 @@ impl Context {
                 }
                 other => GpuError::Internal(other.to_string()),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_observation() -> GpuPagedKvMirrorIntegrityObservation {
+        GpuPagedKvMirrorIntegrityObservation {
+            contract_version: PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+            coherence: GpuPagedKvMirrorCoherence::Coherent,
+            native_registered_blocks: 0,
+            mirrored_registered_blocks: 0,
+            native_active_sequences: 0,
+            mirrored_sequences: 0,
+            checked_sequences: 0,
+            native_committed_tokens: 0,
+            mirrored_committed_tokens: 0,
+            committed_lag_sequences: 0,
+            native_block_references: 0,
+            mirrored_block_references: 0,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn paged_status_accepts_non_static_operation_labels() {
+        let operation = ["dynamic", "operation"].join("_");
+        let error = map_paged_status(operation.as_str(), forge_sys::paged_kv_status::BUSY);
+        assert!(matches!(error, GpuError::Busy(_)), "{error:?}");
+        assert!(error.to_string().contains(&operation), "{error}");
+    }
+
+    #[test]
+    fn mirror_count_mismatches_record_registered_block_detail() {
+        let mut observation = empty_observation();
+        observation.native_registered_blocks = 3;
+        observation.mirrored_registered_blocks = 2;
+        record_mirror_count_mismatches(&mut observation);
+        assert_eq!(
+            observation.coherence,
+            GpuPagedKvMirrorCoherence::Inconsistent
+        );
+        assert_eq!(
+            observation.detail.as_deref(),
+            Some("native registered blocks 3 != mirrored 2")
+        );
+    }
+
+    #[test]
+    fn mirror_count_mismatches_record_active_sequence_detail() {
+        let mut observation = empty_observation();
+        observation.native_active_sequences = 4;
+        observation.mirrored_sequences = 1;
+        record_mirror_count_mismatches(&mut observation);
+        assert_eq!(
+            observation.coherence,
+            GpuPagedKvMirrorCoherence::Inconsistent
+        );
+        assert_eq!(
+            observation.detail.as_deref(),
+            Some("native active sequences 4 != mirrored 1")
+        );
+    }
+
+    #[test]
+    fn mirror_count_matches_leave_observation_coherent() {
+        let mut observation = empty_observation();
+        observation.native_registered_blocks = 2;
+        observation.mirrored_registered_blocks = 2;
+        observation.native_active_sequences = 1;
+        observation.mirrored_sequences = 1;
+        record_mirror_count_mismatches(&mut observation);
+        assert_eq!(observation.coherence, GpuPagedKvMirrorCoherence::Coherent);
+        assert!(observation.detail.is_none());
     }
 }
