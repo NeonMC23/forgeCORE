@@ -176,6 +176,15 @@ While a model-level GPU paged-KV session is active:
   [`NATIVE_EXPERT_GROUP_ATOMICITY.md`](NATIVE_EXPERT_GROUP_ATOMICITY.md)).
   Validation is deferred/NOT EXECUTED; see
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
+- **Compile correction (2026-12-31, forgeCORE issue #25):** at public baseline
+  `5e80585`, B2's borrowed operation label and two count-mismatch formatting
+  calls caused five Rust compile errors (`E0521`/`E0502`) in
+  `context/gpu_paged_kv.rs`. The operation-label helper now accepts `&str` and
+  the count checks snapshot fields before mutating the observation; exact
+  details, verdicts, public APIs/contracts and B1/B3/D08 semantics are
+  unchanged. Correction `ba4c740` and new unit tests are **unvalidated**;
+  compilation/tests/hardware checks are NOT EXECUTED. See
+  [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
 
 ### Transactional copy and COW destination bytes (FC-PAGED-KV-D08, 2026-12-28)
 

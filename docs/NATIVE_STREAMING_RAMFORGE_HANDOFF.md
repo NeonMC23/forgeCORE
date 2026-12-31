@@ -69,6 +69,12 @@ duplicating forgeCORE's ownership/lifetime responsibilities.
   observations/mutations validate native/mirror coherence and
   `gpu_paged_kv_sync_mirror()` reconciles decode committed-token lag; see
   [`PAGED_KV_MUTATION_INTEGRITY.md`](PAGED_KV_MUTATION_INTEGRITY.md).
+  **FC-PAGED-KV-COMPILE-25 correction (2026-12-31):** forgeCORE issue #25's
+  five B2 mirror-integrity compile errors are corrected in source at
+  `ba4c740` (operation-label lifetime and observation-borrow overlap only; no
+  public API, contract, B1/B2/B3/D08 semantics or native change). Validation is
+  still **NOT EXECUTED**; RAMforge must separately pin and validate a published
+  revision before treating integration as unblocked.
 - **Not usable yet:** full llama-model CUDA inference across arbitrary
   architectures, in-flight CUDA cancellation, quantized external expert or
   quantized KV CUDA parity claims, mutable external expert resources,

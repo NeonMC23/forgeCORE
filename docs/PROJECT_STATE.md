@@ -11,7 +11,7 @@
 > validation periods; later sections and recorded CUDA/Vulkan evidence
 > supersede them.
 
-**As of:** 2026-12-28 (FC-PAGED-KV-D08 transactional paged-KV copy/COW destination bytes on public baseline `5dc46bfb8b175473baa30bfc55b1bc06509863af`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; earlier FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-D08 validation deferred)<br>
+**As of:** 2026-12-31 (FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction on public baseline `5e805850d0e1eed7a5d6023e69f474b028791665`: upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`, 16-patch / 30-file series unchanged, manifest `68576294...`; earlier FC-PAGED-KV-D08/FC-PAGED-KV-B3/FC-PAGED-KV-B2/FC-PAGED-FORK-01/N2.3/FC-N3.5-01 sections preserved below, FC-PAGED-KV-COMPILE-25 and D08 validation deferred)<br>
 **Repository:** `forgeCORE` (`NeonMC23/forgeCORE`)<br>
 **Role:** safe Rust abstraction and integration layer between RAMforge and the
 pinned llama.cpp/ggml native implementation.
@@ -30,6 +30,30 @@ model/context/batch/graph/backend/device/buffer primitives, and low-level
 inspection facts. It does **not** own RAMforge's memory budget, residency,
 eviction, cache, placement, scheduling, or prefetch policy. GGUF ownership is
 recorded in [`GGUF_OWNERSHIP.md`](GGUF_OWNERSHIP.md).
+
+## FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction (2026-12-31; validation deferred)
+
+- **Corrected:** forgeCORE issue #25 reported five compile diagnostics in
+  `context/gpu_paged_kv.rs`: one `E0521` where B2's borrowed `operation: &str`
+  reached the over-constrained `&'static str` parameter of `map_paged_status`,
+  and four `E0502` diagnostics (two sites, two field reads each) where
+  `record_mirror_issue(&mut observation, format!(... observation.fields ...))`
+  overlapped mutable and immutable borrows of `observation`. The helper now
+  accepts `&str`; initial count-mismatch checks moved to a private helper that
+  copies field values before the mutable call, preserving exact detail strings,
+  first-detail priority and `Inconsistent` verdict.
+- **Preserved:** no public API/type layout, contract version, B1/B2/B3/D08
+  semantics, operation lease, generation/retention/quarantine rule, byte
+  pre-image/rollback or fail-closed recovery distinction changed. Native
+  16-patch / 30-file series and manifest remain unchanged. D08 continues to
+  distinguish proven rollback (`FailedRolledBack`) from unproven recovery
+  (`FailedRetained`/`ProcessRestart`); no new validation claim is made.
+- **Validation status:** NOT EXECUTED in this campaign (only static
+  `rustfmt --check` and `git diff --check`); new unit tests are unrun; manual
+  validation **NOT TESTED**. Compilation/runtime validation and RAMforge pin
+  adoption/integration validation remain required before claiming issue #25 is
+  resolved in practice. See
+  [`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
 
 ## FC-PAGED-KV-D08 Transactional paged-KV copy and COW destination bytes (2026-12-28; provider capability, validation deferred)
 

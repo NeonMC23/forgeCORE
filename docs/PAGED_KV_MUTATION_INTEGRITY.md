@@ -215,3 +215,26 @@ Provider mutation checks:
 - No hardware/performance/failure-injection evidence is claimed in this
   campaign. Validation is deferred; exact commands and unresolved risks are in
   the evidence report. Manual validation **NOT TESTED**.
+
+## 5. B2 compile correction (2026-12-31, forgeCORE issue #25)
+
+A downstream compile check at public baseline `5e80585` exposed five Rust
+diagnostics confined to this module's mirror-integrity implementation:
+
+- `map_paged_status` required `&'static str` although `validate_sequence_mirror`
+  accepts `&str` and `GpuError` stores owned formatted strings. It now accepts
+  `&str`; error kinds, message text and status mapping are unchanged.
+- The initial registered-block and active-sequence mismatch branches read
+  `observation` fields inside `format!` while passing `&mut observation` to
+  `record_mirror_issue`, causing two borrow conflicts per branch. A private
+  `record_mirror_count_mismatches` helper now snapshots the fields before the
+  mutable call, preserving exact details, first-detail-wins behavior and the
+  `Inconsistent` verdict.
+
+No public API, contract version, mirror-coherence invariant, guard, native
+patch/ABI/pin, B1/B3 or D08 byte-transaction/safety behavior changed. New
+unit tests covering non-static operation labels and count-mismatch/coherent
+outcomes are **unrun**; compilation, Clippy, native replay/build, tests,
+hardware/GPU workloads and verification scripts remain **NOT EXECUTED** and
+manual validation **NOT TESTED**. See
+[`evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).

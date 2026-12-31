@@ -5,6 +5,34 @@ in lockstep at `0.1.0` until the first release tag is created; see
 [`docs/API_COMPATIBILITY.md`](docs/API_COMPATIBILITY.md) for the compatibility
 and release policy.
 
+## Unreleased — FC-PAGED-KV-COMPILE-25 B2 mirror-integrity compile correction (2026-12-31)
+
+### Fixed
+
+- **Compile validity of B2 mirror-integrity code (forgeCORE issue #25):**
+  `map_paged_status` now accepts any `&str` operation label instead of
+  requiring `&'static str`, matching B2's borrowed operation labels and the
+  owned `GpuError` messages. Initial registered-block/active-sequence
+  mismatch checks now snapshot observation fields before passing
+  `&mut observation` to `record_mirror_issue`, eliminating the borrow overlap
+  while preserving detail strings, first-detail priority and `Inconsistent`
+  verdicts. No public API, contract version, B1/B2/B3/D08 transaction/safety
+  semantics, lease/retention/quarantine rule or native patch/ABI/pin changed.
+- **Tests added (unrun):** unit coverage in `context/gpu_paged_kv.rs` for
+  runtime operation labels, both initial count-mismatch detail paths and the
+  matching-count coherent outcome.
+
+### Validation
+
+- **NOT EXECUTED in this campaign (deferred):** compilation, Clippy,
+  native replay/build, ABI probes, tests, benchmarks, hardware checks, GPU
+  workloads and verification scripts were not run; only static
+  `rustfmt --check` and `git diff --check` were run. Manual validation **NOT
+  TESTED**. See
+  [`docs/evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md`](docs/evidence/FC_PAGED_KV_COMPILE_FIX_25_2026-12-31/README.md).
+  RAMforge integration remains unconfirmed until authorized compilation/tests
+  and separate consumer adoption.
+
 ## Unreleased — FC-PAGED-KV-D08 Transactional copy and COW destination bytes (2026-12-28)
 
 ### Added
