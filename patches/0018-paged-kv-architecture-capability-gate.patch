@@ -1,0 +1,80 @@
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -577,8 +577,8 @@
+ 
+     // init the memory module
+     if (!hparams.vocab_only) {
+-        if (cparams.paged_kv && model.arch != LLM_ARCH_LLAMA && model.arch != LLM_ARCH_QWEN2 && model.arch != LLM_ARCH_QWEN2MOE) {
+-            throw std::runtime_error("paged KV execution currently supports only llama, qwen2 and qwen2moe architectures");
++        if (cparams.paged_kv && !llama_arch_supports_paged_kv(model.arch)) {
++            throw std::runtime_error(format("paged KV execution is not supported for architecture %s", llm_arch_name(model.arch)));
+         }
+         params_mem = {
+             /*.type_k    =*/ params.type_k,
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -258,12 +258,18 @@
+     }
+ 
+     if (paged) {
+-        if (model.arch != LLM_ARCH_LLAMA && model.arch != LLM_ARCH_QWEN2 && model.arch != LLM_ARCH_QWEN2MOE) {
+-            throw std::runtime_error("paged KV execution currently supports only llama, qwen2 and qwen2moe architectures");
++        if (!llama_arch_supports_paged_kv(model.arch)) {
++            throw std::runtime_error(format("paged KV execution is not supported for architecture %s", llm_arch_name(model.arch)));
+         }
+         if (hparams.swa_type != LLAMA_SWA_TYPE_NONE || hparams.is_mla() || hparams.n_pos_per_embd() != 1 || hparams.ple_n_heads != 0) {
+             throw std::runtime_error("paged KV execution requires a standard single-attention cache without SWA/MLA/PLE/multi-position extensions");
+         }
++        if (hparams.n_layer_nextn != 0) {
++            throw std::runtime_error("paged KV execution does not support nextn/MTP layers");
++        }
++        if (hparams.indexer_n_head != 0 || hparams.indexer_head_size != 0 || hparams.indexer_kpool != 0) {
++            throw std::runtime_error("paged KV execution does not support separate indexer/sparse-attention caches");
++        }
+         bool all_cpu = true;
+         bool all_cuda = true;
+         for (int32_t il = 0; il < (int32_t) hparams.n_layer_all; ++il) {
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3583,10 +3583,22 @@
+     return layers[il].rope_short;
+ }
+ 
++bool llama_arch_supports_paged_kv(llm_arch arch) {
++    switch (arch) {
++        case LLM_ARCH_LLAMA:
++        case LLM_ARCH_QWEN2:
++        case LLM_ARCH_QWEN2MOE:
++        case LLM_ARCH_GPTNEOX:
++            return true;
++        default:
++            return false;
++    }
++}
++
+ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+     if (params.paged_kv) {
+-        if (arch != LLM_ARCH_LLAMA && arch != LLM_ARCH_QWEN2 && arch != LLM_ARCH_QWEN2MOE) {
+-            throw std::runtime_error("paged KV execution currently supports only llama, qwen2 and qwen2moe architectures");
++        if (!llama_arch_supports_paged_kv(arch)) {
++            throw std::runtime_error(format("paged KV execution is not supported for architecture %s", llm_arch_name(arch)));
+         }
+         return new llama_kv_cache(
+                 *this,
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -1201,6 +1201,14 @@
+ llama_model * llama_model_create(llm_arch arch, const llama_model_params & params);
+ llama_model * llama_model_create(llama_model_loader & ml, const llama_model_params & params);
+ 
++// Verified capability gate for model-level external paged KV execution.
++// Architectures are added only after their memory layout and graph use a
++// single homogeneous standard-attention KV cache and their real/fixture
++// execution has been validated; all remaining structural checks (no SWA/MLA/
++// PLE/indexer/nextn/softcap/ALiBi, homogeneous geometry, supported dtypes,
++// all-CPU or all-CUDA placement) are still enforced by llama_kv_cache.
++bool llama_arch_supports_paged_kv(llm_arch arch);
++
+ // model must inherit from this
+ struct llama_model_base : public llama_model {
+     friend struct llama_model;

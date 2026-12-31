@@ -226,6 +226,27 @@
         "src/llama-kv-cache.cpp"
       ],
       "summary": "R11.7 CPU paged-KV attention numeric parity with the current baseline kernels: keep F32 query vectors/softmax weights for F16 KV, preserve BF16 query conversion, emulate the graph F32-to-F16 K/V cast for flash attention, and accumulate flash V in F32 instead of the prior F16 accumulator; also honor the baseline mixed F16-storage x F32-query dot path instead of rounding queries to the storage type."
+    },
+    {
+      "order": 18,
+      "path": "patches/0018-paged-kv-architecture-capability-gate.patch",
+      "sha256": "45ac393e6f026ee9f22f97b888ca2a4e5663802fb2716a37cb7f156799e847ca",
+      "files": [
+        "src/llama-context.cpp",
+        "src/llama-kv-cache.cpp",
+        "src/llama-model.cpp",
+        "src/llama-model.h"
+      ],
+      "summary": "FC-PAGED-KV-ARCHITECTURE-EXPANSION capability gate: centralize paged-KV architecture eligibility in llama_arch_supports_paged_kv, replace the three scattered allowlist checks with it and include GPT-NeoX as a verified standard-attention graph (fused QKV, partial RoPE, parallel residual, single homogeneous KV cache), and add explicit fail-closed rejection of nextn/MTP layers and separate indexer/sparse-attention caches while keeping all existing homogeneous-geometry/placement/dtype checks."
+    },
+    {
+      "order": 19,
+      "path": "patches/0019-paged-kv-flash-f16-accumulation-parity.patch",
+      "sha256": "1b3d0b5ed7aac0b687bed336fe667272068e8315730b2d877b34275701199781",
+      "files": [
+        "src/llama-kv-cache.cpp"
+      ],
+      "summary": "Match the baseline flash-attention numerical path in paged CPU attention: use AVX-512/AVX2 F16-vector and F32-vector FMA accumulation (with scalar fallback) and the graph-equivalent F32-to-F16 cast for F32 V, and match the baseline flash kernel's FMA-contracted softmax sum update, eliminating amplified flash logits divergence seen on real GPT-NeoX 20B while preserving exact Qwen2.5 parity."
     }
   ],
   "applied_state": {
@@ -278,19 +299,19 @@
       "ggml/src/ggml-impl.h": "da5cea03c979df3268d46baa57462f2f5f1f93518125021eddb50f4ac02cc6dd",
       "ggml/src/ggml.c": "c73d5b4632be456a22a7d6a1fc8431b073c837dcf1995674f510ec75f8fb2fd4",
       "include/llama.h": "8056ea7c256c4ffb3a4e134064b4cec1cd2486e1740f1a9a386133549140651f",
-      "src/llama-context.cpp": "30185c017ec9a49d0fa094a17b12dd5cb00c35f760cf5f7c16912f6843f4f30e",
+      "src/llama-context.cpp": "d24bfbb03fe2cca5a2f91fef43d56f95a6366915c3c8c4618fe656754f5531b9",
       "src/llama-context.h": "f1cc7cea0649d705bc8ade1a42e9532516f617e85fa6bdc9e98f0111e9fa2103",
       "src/llama-cparams.h": "b3181f0f210948e65577e7b9d63880b2d34b5b354eadeeb246469795ac757fd8",
       "src/llama-graph.cpp": "ef22d534bb752aad240f4f540a86ebd5464bd14def51e1fa75e3d8802f53f9ab",
       "src/llama-graph.h": "9b4477b1a8f29ea506c4cb11162cd7660f839938be5e153bc878a28ac198784f",
-      "src/llama-kv-cache.cpp": "9f5311871858aefe6c402aff9a56310e797cd22bf6ff40102312c677b73fb155",
+      "src/llama-kv-cache.cpp": "9970e766be2c5761733b9f3a2d2a30fca87e8a9bd42752f48767ba335cccbebd",
       "src/llama-kv-cache.h": "4af784719a0b48bedc12c948a9c5cc144f5ef631ef0a7e3bc39c9febb1204408",
       "src/llama-memory.h": "e5905fbfa5bb84808bd9cc6a5217c5ad6f386e98601c72cf1be9ec641a7946d1",
       "src/llama-mmap.cpp": "cd2a9b5b46260eb5da096a8892d9e73c098c3a60e36b5bd29a2a54141169f942",
       "src/llama-mmap.h": "b9fbd8c6f598cc0b22df35bc6d5ab6c527a6d90e4dfc7fda6ebee3f52d8d686d",
       "src/llama-model-loader.cpp": "b5c850a43f52ea7d85b3f84140bf9a2cad191797081ed346ffaadc8f31929393",
-      "src/llama-model.cpp": "9af2d0dbbaf6841e415a443eb5628e169d76ece6a6ffe1a6ded2bec9887e35f1",
-      "src/llama-model.h": "b813e376d90ccdf0f84da6c684541c5a40c24ffc0593ce159703c549533fa692",
+      "src/llama-model.cpp": "aedd59c33eb173f57ed6c1aae4c11e9e980415273eb8d86dd55ef0abb1c168c7",
+      "src/llama-model.h": "1fc6a512bf325d62b1dba398e9438235ee7451290e3a258c50ef603114002418",
       "src/llama.cpp": "ecbab1ff30e118951fe0528a3812c22382f4fd9b5067e33e46e7e167caf84521"
     },
     "note": "Applied native tree must match every listed file hash; verified by scripts/native_patches.py. Target baseline b13531 (517de4be6d22b2a9d6612a384d8d4520ba519cd5)."
