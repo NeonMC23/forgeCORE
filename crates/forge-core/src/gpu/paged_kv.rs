@@ -4405,6 +4405,7 @@ impl Drop for GpuPagedKv {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::retirement::{GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue};
     use crate::gpu::safety::{process_safety_observation, GpuFailureCause};
     use crate::gpu::{GpuBackend, GpuMemoryAccess, GpuTransferEndpoint, GpuTransferRequest};
     use crate::native_streaming::NativeStreamingResourceRef;
@@ -4556,6 +4557,74 @@ mod tests {
             rolled_back.cancel(),
             Err(GpuError::DeviceUnavailable(_))
         ));
+    }
+
+    #[test]
+    fn paged_copy_owner_thread_retirement_classifies_completed_and_rolled_back() {
+        let completed = build_copy_operation();
+        completed.mark_completed();
+        let mut queue = GpuOwnerRetirementQueue::new();
+        assert_eq!(
+            queue.retire_paged_kv_copy(completed).unwrap(),
+            GpuOwnerRetirementOutcome::CompletedAndReleased
+        );
+        let rolled_back = build_copy_operation();
+        let failure = safety::new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::StagingRuntime,
+            "paged copy rolled back in retirement test",
+        );
+        rolled_back.mark_failed_restored(failure);
+        assert_eq!(
+            queue.retire_paged_kv_copy(rolled_back).unwrap(),
+            GpuOwnerRetirementOutcome::FailedRolledBackAndReleased
+        );
+        let observation = queue.try_shutdown().unwrap();
+        assert_eq!(observation.pending, 0);
+        assert_eq!(observation.completed_and_released, 1);
+        assert_eq!(observation.failed_rolled_back_and_released, 1);
+        assert_eq!(observation.failed_retained, 0);
+    }
+
+    #[test]
+    fn failed_retained_paged_copy_retirement_fails_closed_in_child() {
+        if std::env::var_os("FORGE_RETIREMENT_PAGED_FAILED_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("test exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "gpu::paged_kv::tests::failed_retained_paged_copy_retirement_fails_closed_in_child",
+                    "--nocapture",
+                ])
+                .env("FORGE_RETIREMENT_PAGED_FAILED_CHILD", "1")
+                .status()
+                .expect("spawn child");
+            assert!(
+                status.success(),
+                "child paged retirement failure test failed: {status}"
+            );
+            return;
+        }
+        let failed = build_copy_operation();
+        let failure = safety::new_failure(
+            GpuFailureCause::Unknown,
+            GpuFailureSource::StagingRuntime,
+            "paged copy failed retained in retirement test",
+        );
+        failed.mark_failed(failure);
+        let mut queue = GpuOwnerRetirementQueue::new();
+        assert_eq!(
+            queue.retire_paged_kv_copy(failed).unwrap(),
+            GpuOwnerRetirementOutcome::FailedRetained
+        );
+        let observation = queue.observation().unwrap();
+        assert_eq!(observation.pending, 0);
+        assert_eq!(observation.failed_retained, 1);
+        assert!(matches!(
+            queue.try_shutdown(),
+            Err(GpuError::DeviceUnavailable(_))
+        ));
+        assert!(process_safety_observation().restart_required);
     }
 
     #[test]

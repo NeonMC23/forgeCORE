@@ -18,10 +18,11 @@ use forge_core::{
     BatchBuilder, Context, ContextOptions, DType, DeviceInfo, DeviceType, FlashAttnType,
     GpuAsyncState, GpuBackend, GpuBuffer, GpuCancellationOutcome, GpuDenseBufferDescriptor,
     GpuDenseStreaming, GpuDeviceId, GpuError, GpuExpertBufferDescriptor, GpuExpertStreaming,
-    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess, GpuPagedKv,
+    GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess,
+    GpuOwnerRetirementObservation, GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue, GpuPagedKv,
     GpuPagedKvBlockDescriptor, GpuPagedKvLayout, GpuRuntime, GpuStream, GpuStreamKind,
     GpuTransferRequest, Model, ModelLoadMode, ModelOptions, NativeStreamingResourceRef, SplitMode,
-    Tensor,
+    Tensor, GPU_OWNER_RETIREMENT_CONTRACT_VERSION,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -729,7 +730,7 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
             .collect::<Vec<_>>(),
     )
     .expect("v tensor");
-    let mut store_op = gpu
+    let store_op = gpu
         .store_layer_async(0, 0, &positions, &store_k, &store_v)
         .expect("async paged store");
     let before_store = gpu.block_observation(5001, 1).unwrap().observation;
@@ -741,12 +742,39 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
         before_store.consume_count, 0,
         "paged async store enqueue must not increment consumption"
     );
-    assert_eq!(
-        store_op
-            .wait_timeout(Duration::from_secs(10))
-            .expect("store wait_timeout"),
-        GpuAsyncState::Completed
-    );
+    let mut retirement = GpuOwnerRetirementQueue::new();
+    let retired = retirement
+        .retire_async_operation(store_op)
+        .expect("retire async paged store");
+    assert!(matches!(
+        retired,
+        GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
+            | GpuOwnerRetirementOutcome::CompletedAndReleased
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let observation = retirement
+            .drain()
+            .expect("drain owner-thread retirement queue");
+        assert_eq!(
+            observation.contract_version,
+            GPU_OWNER_RETIREMENT_CONTRACT_VERSION
+        );
+        if observation.pending == 0 {
+            assert_eq!(observation.completed_and_released, 1);
+            assert_eq!(observation.failed_retained, 0);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "paged async store did not retire after completion"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let retired_shutdown: GpuOwnerRetirementObservation = retirement
+        .try_shutdown()
+        .expect("owner-thread retirement queue shutdown");
+    assert_eq!(retired_shutdown.pending, 0);
     let after_store = gpu.block_observation(5001, 1).unwrap().observation;
     assert_eq!(after_store.write_count, positions.len() as u64);
     assert_eq!(after_store.consume_count, 0);
@@ -817,7 +845,7 @@ fn native_cuda_expert_and_paged_kv_async_variants() {
     assert_eq!(state.registry.copied_bytes, 0);
     assert!(state.total_block_reads > 0);
     assert!(state.total_token_writes > 0);
-    drop((attn_out, store_k, store_v, q_tensor, store_op));
+    drop((attn_out, store_k, store_v, q_tensor));
     gpu.unbind_sequence(0, 2).expect("unbind sequence");
     let release = gpu.release_block(5001, 1).expect("release paged block");
     assert!(!release.deferred);
@@ -959,4 +987,153 @@ fn native_cuda_transfer_cancel_completion_race_and_abandon_contracts() {
     runtime
         .shutdown()
         .expect("shutdown after abandonment drain");
+}
+
+#[test]
+#[ignore = "requires R13 CUDA-enabled native build (patch 0012), CUDA runtime libs and a physical GPU"]
+fn native_cuda_owner_thread_retirement_pending_session_shutdown() {
+    let (runtime, device) = mapped_cuda();
+    let mut streaming = GpuDenseStreaming::open(&runtime, device).expect("open dense session");
+    let transfer_stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("transfer stream");
+    let (k, m, n) = (2048usize, 2048usize, 2048usize);
+    let weight_len = k * m * 4;
+    let host_weight = runtime
+        .allocate_host_pinned(device, weight_len as u64)
+        .expect("pinned weight");
+    let device_weight = runtime
+        .allocate_device(device, weight_len as u64)
+        .expect("device weight");
+    let weights: Vec<f32> = (0..k * m)
+        .map(|index| ((index * 17 + 5) % 47) as f32 / 23.5 - 1.0)
+        .collect();
+    upload(
+        &runtime,
+        &transfer_stream,
+        &host_weight,
+        &device_weight,
+        &f32_bytes(&weights),
+    );
+    let mut host_weight = host_weight;
+    host_weight.release().expect("release weight upload host");
+    let weight_view = device_weight
+        .device_view(0, weight_len as u64, GpuMemoryAccess::ReadOnly)
+        .expect("weight view");
+    streaming
+        .register_dense_buffer(
+            weight_view,
+            GpuDenseBufferDescriptor::f32_matrix(1, 1, "blk.0.attn_q.weight", [k, m]),
+        )
+        .expect("register dense buffer");
+    streaming
+        .bind_dense_resource(1, 1, 0)
+        .expect("bind dense resource");
+    let activation_values: Vec<f32> = (0..k * n)
+        .map(|index| ((index * 13 + 3) % 41) as f32 / 20.5 - 1.0)
+        .collect();
+    let activation = Tensor::from_f32(streaming.session().backend(), &[k, n], &activation_values)
+        .expect("activation tensor");
+
+    // Hold the ggml compute stream behind a real pending 64 MiB transfer so
+    // the async matmul completion fence must still be pending at retirement.
+    let large_bytes = 64 * 1024 * 1024usize;
+    let large_data = vec![0x5au8; large_bytes];
+    let large_source = runtime
+        .allocate_host_pinned(device, large_bytes as u64)
+        .expect("large pinned source");
+    let large_destination = runtime
+        .allocate_device(device, large_bytes as u64)
+        .expect("large device destination");
+    large_source
+        .write_host(0, &large_data)
+        .expect("write large source");
+    let large_transfer = runtime
+        .submit_transfer(
+            &transfer_stream,
+            GpuTransferRequest::between(
+                &large_source,
+                0,
+                &large_destination,
+                0,
+                large_bytes as u64,
+            ),
+        )
+        .expect("submit large H2D");
+    assert!(matches!(
+        large_transfer.wait_timeout(Duration::from_millis(1)),
+        Err(GpuError::NotReady(_))
+    ));
+    let transfer_fence = transfer_stream.record_fence().expect("transfer fence");
+    streaming
+        .session()
+        .wait_for_fence(&transfer_fence)
+        .expect("ggml stream waits on transfer fence");
+    let async_tensor = streaming
+        .matmul_bound_async(1, 1, &activation)
+        .expect("async dense matmul behind transfer");
+
+    let mut retirement = GpuOwnerRetirementQueue::new();
+    assert_eq!(
+        retirement
+            .retire_async_tensor(async_tensor)
+            .expect("retire pending async tensor"),
+        GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
+    );
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+
+    // Release the dense resource while the retired handle is still pending;
+    // the queue retains its operation/read leases and tensors.
+    let (release, completion) = streaming
+        .release_dense_resource_with_completion(1, 1)
+        .expect("release dense resource with pending retired handle");
+    assert!(release.deferred);
+    assert_eq!(
+        completion.query().state,
+        forge_core::NativeStreamingReleaseState::ReleaseRequested
+    );
+    assert!(!completion.is_destroyed());
+    assert_eq!(streaming.state().live_resources, 1);
+    assert_eq!(streaming.state().destroyed_resources, 0);
+    // Repeated retirement drain requests while pending are idempotent and
+    // shutdown must refuse while the queue still owns the retired handle.
+    assert_eq!(retirement.drain().unwrap().pending, 1);
+    assert!(matches!(retirement.try_shutdown(), Err(GpuError::Busy(_))));
+    assert!(!completion.is_destroyed());
+
+    // Session shutdown may synchronize backend work, but the queue still owns
+    // the non-Send handle, so the resource remains deferred/retained until a
+    // later owner-thread drain proves completion and releases it.
+    let shutdown_state = streaming.shutdown().expect("shutdown dense session");
+    assert_eq!(shutdown_state.live_resources, 1);
+    assert_eq!(shutdown_state.destroyed_resources, 0);
+    assert_eq!(shutdown_state.inflight_operations, 1);
+    assert!(!completion.is_destroyed());
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+
+    let drained = retirement.drain().expect("drain completed retired tensor");
+    assert_eq!(drained.pending, 0);
+    assert_eq!(drained.completed_and_released, 1);
+    assert_eq!(drained.failed_retained, 0);
+    assert!(completion.is_destroyed());
+    let shutdown = retirement
+        .try_shutdown()
+        .expect("shutdown empty retirement queue");
+    assert_eq!(shutdown.completed_and_released, 1);
+
+    assert!(large_transfer.wait().expect("wait large H2D").completed);
+    let mut large_source = large_source;
+    let mut large_destination = large_destination;
+    large_source.release().expect("release large source");
+    large_destination
+        .release()
+        .expect("release large destination");
+    let mut device_weight = device_weight;
+    device_weight.release().expect("release device weight");
+    let mut transfer_stream = transfer_stream;
+    transfer_stream.release().expect("release transfer stream");
+    let stats = runtime.stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
 }

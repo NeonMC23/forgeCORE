@@ -123,6 +123,10 @@ pub use gpu::paged_kv::{
     CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION,
     CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, CUDA_PAGED_KV_STREAMING_CONTRACT_VERSION,
 };
+pub use gpu::retirement::{
+    GpuOwnerRetirementObservation, GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue,
+    GPU_OWNER_RETIREMENT_CONTRACT_VERSION,
+};
 pub use gpu::safety::{
     process_safety_observation, GpuContextSafetyObservation, GpuDeviceSafetyObservation,
     GpuFailure, GpuFailureCause, GpuFailureCounters, GpuFailureSource,

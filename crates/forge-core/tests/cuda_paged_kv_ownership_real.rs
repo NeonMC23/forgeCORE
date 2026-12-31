@@ -8,13 +8,14 @@ use forge_core::model::set_log_quiet;
 use forge_core::{
     BatchBuilder, Context, ContextOptions, DType, FlashAttnType, GpuBackend, GpuBuffer,
     GpuDeviceId, GpuError, GpuGgmlDeviceMappingState, GpuGgmlIntegrationStatus, GpuMemoryAccess,
-    GpuPagedKv, GpuPagedKvBlockDescriptor, GpuPagedKvCopyState, GpuPagedKvCowDestination,
-    GpuPagedKvLayout, GpuRuntime, GpuScopeHealth, GpuStream, GpuStreamKind, GpuTransferDirection,
-    GpuTransferRequest, MemoryMutationPolicy, Model, ModelLoadMode, ModelOptions,
-    NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat, PagedKvLayout, SeqState, SplitMode,
-    State, Tensor, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
-    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION, CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
-    CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
+    GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue, GpuPagedKv, GpuPagedKvBlockDescriptor,
+    GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout, GpuRuntime, GpuScopeHealth,
+    GpuStream, GpuStreamKind, GpuTransferDirection, GpuTransferRequest, MemoryMutationPolicy,
+    Model, ModelLoadMode, ModelOptions, NativeStreamingResourceRef, PagedKvBlockId, PagedKvFormat,
+    PagedKvLayout, SeqState, SplitMode, State, Tensor,
+    CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
 fn mapped_cuda() -> (GpuRuntime, GpuDeviceId) {
@@ -1535,4 +1536,136 @@ fn native_cuda_paged_kv_byte_transaction_restores_destinations() {
     assert_eq!(stats.current_owned_bytes, 0);
     assert_eq!(stats.inflight_operations, 0);
     runtime.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires CUDA native build, CUDA runtime libs and a physical GPU"]
+fn native_cuda_paged_kv_owner_thread_retirement_retains_preimages_and_leases() {
+    let (runtime, device) = mapped_cuda();
+    let layout = GpuPagedKvLayout {
+        n_layer: 1,
+        n_head: 64,
+        n_head_kv: 64,
+        head_dim_k: 256,
+        head_dim_v: 256,
+        block_tokens: 2048,
+        dtype_k: DType::F32,
+        dtype_v: DType::F32,
+    };
+    let derived = layout.validate().unwrap();
+    let mut gpu = GpuPagedKv::open(&runtime, device, layout).expect("open paged");
+    let stream = runtime
+        .create_stream(device, GpuStreamKind::Transfer)
+        .expect("stream");
+    let mut owners = Vec::new();
+    for (block_id, resource_id) in [(70u64, 3001u64), (71u64, 3002u64)] {
+        let owner_k = runtime
+            .allocate_device(device, derived.block_bytes_k)
+            .unwrap();
+        let owner_v = runtime
+            .allocate_device(device, derived.block_bytes_v)
+            .unwrap();
+        let view_k = owner_k
+            .device_view(0, derived.block_bytes_k, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        let view_v = owner_v
+            .device_view(0, derived.block_bytes_v, GpuMemoryAccess::ReadWrite)
+            .unwrap();
+        gpu.register_block(
+            view_k,
+            view_v,
+            GpuPagedKvBlockDescriptor::new(resource_id, 1, block_id, 1, false),
+        )
+        .expect("register block");
+        owners.push((owner_k, owner_v));
+    }
+
+    // The 128 MiB K + 128 MiB V commit copy is still pending immediately after
+    // submission, so retirement must retain the native operation and its
+    // pre-images instead of waiting or dropping them.
+    let copy = gpu
+        .copy_block(3001, 1, 3002, 1, &stream)
+        .expect("submit large D2D copy");
+    assert_eq!(copy.state(), GpuPagedKvCopyState::Pending);
+    let scratch_pending = gpu.scratch_pool_observation();
+    assert_eq!(scratch_pending.active_leases, 2);
+    assert_eq!(
+        scratch_pending.active_capacity_bytes,
+        derived.block_bytes_k + derived.block_bytes_v
+    );
+    assert_eq!(scratch_pending.cached_buffers, 0);
+
+    let mut retirement = GpuOwnerRetirementQueue::new();
+    assert_eq!(
+        retirement
+            .retire_paged_kv_copy(copy)
+            .expect("retire pending paged copy"),
+        GpuOwnerRetirementOutcome::PendingOwnerThreadDrain
+    );
+    assert_eq!(retirement.observation().unwrap().pending, 1);
+
+    // Release both endpoint resources while the retired copy is pending. The
+    // operation/read/write leases must defer destruction and keep pre-images.
+    let (src_release, src_completion) = gpu
+        .release_block_with_completion(3001, 1)
+        .expect("release source block");
+    let (dst_release, dst_completion) = gpu
+        .release_block_with_completion(3002, 1)
+        .expect("release destination block");
+    assert!(src_release.deferred);
+    assert!(dst_release.deferred);
+    assert!(!src_completion.is_destroyed());
+    assert!(!dst_completion.is_destroyed());
+    assert_eq!(gpu.scratch_pool_observation().active_leases, 2);
+    assert_eq!(gpu.scratch_pool_observation().cached_buffers, 0);
+    assert_eq!(retirement.drain().unwrap().pending, 1);
+    assert!(matches!(retirement.try_shutdown(), Err(GpuError::Busy(_))));
+    assert!(!src_completion.is_destroyed());
+    assert!(!dst_completion.is_destroyed());
+
+    // Completing the stream does not itself retire the handle: the queue still
+    // owns the operation, leases, fence and pre-image scratch until drained.
+    stream.synchronize().expect("synchronize copy stream");
+    assert!(!src_completion.is_destroyed());
+    assert!(!dst_completion.is_destroyed());
+    assert_eq!(gpu.scratch_pool_observation().active_leases, 2);
+    assert_eq!(gpu.scratch_pool_observation().cached_buffers, 0);
+
+    // Session shutdown observes the retired handle's retained resources and
+    // does not release pre-images/leases while the queue owns the handle.
+    let shutdown_state = gpu.shutdown().expect("shutdown paged session");
+    assert_eq!(shutdown_state.registry.live_resources, 2);
+    assert_eq!(shutdown_state.registry.destroyed_resources, 0);
+    assert_eq!(shutdown_state.registry.inflight_operations, 1);
+    assert!(shutdown_state.registry.shutdown);
+    assert!(!src_completion.is_destroyed());
+    assert!(!dst_completion.is_destroyed());
+
+    let drained = retirement.drain().expect("drain completed retired copy");
+    assert_eq!(drained.pending, 0);
+    assert_eq!(drained.completed_and_released, 1);
+    assert_eq!(drained.failed_rolled_back_and_released, 0);
+    assert_eq!(drained.failed_retained, 0);
+    assert!(src_completion.is_destroyed());
+    assert!(dst_completion.is_destroyed());
+    assert_eq!(
+        retirement
+            .try_shutdown()
+            .expect("shutdown retired copy queue")
+            .total_retired,
+        1
+    );
+
+    for (mut k, mut v) in owners {
+        assert_eq!(k.info().unwrap().view_count, 0);
+        assert_eq!(v.info().unwrap().view_count, 0);
+        k.release().expect("release source/dest K owner");
+        v.release().expect("release source/dest V owner");
+    }
+    let mut stream = stream;
+    stream.release().expect("release stream");
+    let stats = runtime.stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
 }

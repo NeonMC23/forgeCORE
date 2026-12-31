@@ -39,6 +39,7 @@ pub mod expert;
 pub mod expert_demand;
 pub mod expert_transfer;
 pub mod paged_kv;
+pub mod retirement;
 pub mod safety;
 pub(crate) mod scratch;
 pub mod streaming;
