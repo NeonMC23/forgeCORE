@@ -956,7 +956,7 @@ fn native_cuda_model_paged_kv_mutation_integrity_guards() {
     context
         .decode(&batch.build().expect("paged batch"))
         .expect("paged decode");
-    context.synchronize().unwrap();
+    context.synchronize();
     let after_decode = context.gpu_paged_kv_sequence(0).unwrap();
     assert_eq!(after_decode.committed_tokens, 2);
     let integrity = context.gpu_paged_kv_mirror_integrity().unwrap();
@@ -1075,7 +1075,7 @@ fn native_cuda_model_paged_kv_mutation_integrity_guards() {
     context
         .decode(&next.build().expect("next paged batch"))
         .expect("provider decode remains usable");
-    context.synchronize().unwrap();
+    context.synchronize();
     assert_eq!(
         context.gpu_paged_kv_sequence(0).unwrap().committed_tokens,
         3

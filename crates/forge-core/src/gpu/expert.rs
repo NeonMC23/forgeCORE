@@ -3326,7 +3326,7 @@ mod tests {
         let error = store
             .prepare_bind_expert_group_replacing(
                 TEST_TENSOR,
-                &[ref_b, NativeStreamingResourceRef::new(182, 2)],
+                &[ref_b, NativeStreamingResourceRef::new(181, 2)],
                 0,
             )
             .expect_err("stale second member must reject complete group");
@@ -3379,7 +3379,13 @@ mod tests {
         let error = store
             .prepare_unbind_group(&[ref_a, ref_b], 0)
             .expect_err("unbound member must reject complete unbind");
-        assert!(matches!(error, GpuError::NotBound(_)), "{error:?}");
+        assert!(
+            matches!(
+                error,
+                GpuError::InvalidState(ref message) if message.contains("not bound")
+            ),
+            "{error:?}"
+        );
         let outcome = store
             .commit_unbind_group(staged_unbind)
             .expect("commit staged unbind");

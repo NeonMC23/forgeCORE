@@ -505,6 +505,7 @@ type StreamingBindingRef = (u64, u64);
 /// Holds resource cores alive while a native group transaction is issued so
 /// the Rust commit after native success cannot observe a released resource.
 /// No registry state changes until [`NativeStreamingRegistry::commit_bind_expert_group`].
+#[derive(Debug)]
 pub(crate) struct PreparedExpertBindGroup {
     base_binding_generation: u64,
     new_generation: u64,
@@ -516,6 +517,7 @@ pub(crate) struct PreparedExpertBindGroup {
 }
 
 /// Staged, fully validated unbind of an exact expert resource group.
+#[derive(Debug)]
 pub(crate) struct PreparedExpertUnbindGroup {
     base_binding_generation: u64,
     new_generation: u64,
