@@ -7,6 +7,15 @@ completion, bounded wait APIs, host file staging, and model-level `Context`
 completion fences, validated on a real RTX 3050. It is the prerequisite for
 R14 (overlapped scheduling) and R15 (multi-tier resource transitions).
 
+**FC-TRANSFER-CANCELLATION update (2026-12-31):** additive
+`GPU_CANCELLATION_CONTRACT_VERSION = 1` adds explicit cancellation/abandonment
+outcomes, a pre-submission cancellation token and `request_cancel()` across
+`GpuTransfer`, `GpuAsyncOperation`/`GpuAsyncTensor` and paged-copy handles
+(plus explicit abandonment for provider-scheduled transfer/expert-job
+handles). Enqueued CUDA work remains non-interruptible; completion is polled
+before reporting a pending request. See
+[`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
+
 ## 1. Scope, baseline and boundary
 
 - Repository: `/home/neon/Documents/CODE LOCAL/forge/forgeCORE`, branch `main`.

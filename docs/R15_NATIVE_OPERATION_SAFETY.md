@@ -157,7 +157,14 @@ depend on a quarantined GPU scope.
 
 - In-flight CUDA cancellation remains `CancellationUnsupported`; pending
   cancellation refusal changes no state and does not latch. Completed/failed
-  states remain terminal.
+  states remain terminal. **FC-TRANSFER-CANCELLATION update (2026-12-31):**
+  `request_cancel()`/`GpuCancellationOutcome` distinguish completion-before-
+  request, non-interruptible pending request, proven rolled-back failure,
+  fail-closed retained failure and pre-submission cancellation; completion is
+  polled first. Explicit abandonment for provider-scheduled `GpuTransfer` and
+  `GpuExpertTransferJob` retains ownership until safe completion/failure;
+  owner-thread ggml lease/tensor handles continue to drain on Drop. See
+  [`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
 - Healthy runtime/session/context Drop and shutdown follow existing paths.
   Runtime shutdown remains compatible with healthy live sessions but refuses
   when external streaming guards or quarantine are present. Native destroy is

@@ -363,3 +363,40 @@ remains blocked by the same 7 pre-existing library diagnostics. External-model
 Qwen2.5 test was filtered (`FORGE_PAGED_KV_MODEL` unset); manual/real-model/
 performance validation remains **NOT TESTED**. Evidence:
 [`evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md`](evidence/FC_TRANSFER_LIFECYCLE_2026-12-31/README.md).
+
+## 12. Cancellation and abandonment semantics (FC-TRANSFER-CANCELLATION, 2026-12-31)
+
+`GpuExpertTransferJob::cancel` now polls completion/failure through `query()`
+before classifying; an already-completed job returns `Completed`, not
+`CancellationUnsupported`. The additive `request_cancel()` method returns
+`GpuCancellationOutcome::{CompletedBeforeCancellation,
+CancellationRequestedNotInterruptible, FailedRetained}` without fabricating
+in-flight interruption.
+
+Additive `GPU_CANCELLATION_CONTRACT_VERSION = 1` and
+`GpuCancellationRequest` allow pre-submission cancellation tokenization.
+`GpuRuntime::submit_expert_transfer_cancellable` runs all validation/setup and
+commits the token atomically before native submission. If cancellation wins
+before that commit, temporary endpoint reservations and the transfer stream are
+released and `GpuCancellableSubmission::Cancelled(CancelledResourcesReleased)`
+is returned with zero job/accounting/unresolved residue. After commit, token
+cancellation returns `CancellationRequestedNotInterruptible`.
+
+`GpuExpertTransferJob::abandon(self)` explicitly abandons caller waiting and
+ownership: if pending, job ownership moves to a provider background observer
+and the call returns `AbandonedPendingCompletion` immediately; retained
+source/destination handles, endpoint reservations, stream/fence and memory stay
+retained until completion is proven, then ownership is released and accounting
+updated. Failure keeps fail-closed retention/process quarantine and shutdown
+refusal. `Drop` without explicit abandonment keeps the previous blocking drain
+behavior. `GpuExpertTransferJob` is now move-safe (`Send`) so the provider
+worker can own an abandoned job while the handle remains single-owner.
+
+In-flight CUDA copies remain non-interruptible; no `Cancelled` state is added.
+The owner-thread non-`Send` ggml lease/tensor handles do not offer nonblocking
+abandonment. Validation executed 2026-12-31: CPU/CUDA workspace **604/0/93**
+each, RTX 3050 targeted **56/0**, ignored transfer lib tests **3/0**,
+`scripts/verify.sh --cuda` exit 0; external-model Qwen2.5 test filtered
+(`FORGE_PAGED_KV_MODEL` unset), manual/performance validation **NOT TESTED**.
+Evidence:
+[`evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).

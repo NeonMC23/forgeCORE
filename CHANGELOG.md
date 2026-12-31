@@ -1,3 +1,51 @@
+## Unreleased — FC-TRANSFER-CANCELLATION explicit cancel and abandon contract (2026-12-31)
+
+### Added
+
+- **Additive cancellation/abandonment contract (`224316a`):**
+  `GPU_CANCELLATION_CONTRACT_VERSION = 1`, `GpuCancellationOutcome` (pre-submission
+  cancellation, safe pre-submission cleanup/release, non-interruptible pending
+  request, completed-before-cancellation, abandoned-pending-completion,
+  rolled-back failure and fail-closed retained failure),
+  `GpuCancellationRequest` atomic pre-submission token and generic
+  `GpuCancellableSubmission<T>`. `GpuRuntime::submit_transfer_cancellable` and
+  `submit_expert_transfer_cancellable` accept pre-submission cancellation without
+  pretending an enqueued CUDA operation can be interrupted.
+- **Outcome-aware cancellation across handles:** `request_cancel()` on
+  `GpuTransfer`, `GpuExpertTransferJob`, `GpuAsyncOperation`, `GpuAsyncTensor`
+  and `GpuPagedKvCopyOperation`; new `GpuPagedKvCopyOperation::{request_cancel,
+  cancel}`; native `fgpu_transfer_cancel` polls completion before classifying;
+  expert-job and async cancellation polls completion before returning
+  non-interruptible.
+- **Explicit caller abandonment:** `GpuTransfer::abandon` and
+  `GpuExpertTransferJob::abandon` return immediately for pending work and move
+  ownership to provider background observers that retain reservations,
+  handles, fences and memory until completion or fail-closed failure. Already
+  completed/failed work returns its terminal outcome. `GpuExpertTransferJob`
+  is move-safe for provider retirement.
+
+### Fixed
+
+- **Deferred-release timeout overflow (`2167c86`):**
+  `NativeStreamingReleaseCompletion::wait_timeout` now uses checked deadline
+  arithmetic and returns `InvalidArgument` instead of panicking.
+
+### Validation
+
+- CPU and CUDA-linked workspace **604 passed / 0 failed / 93 ignored** across 61
+  top-level binaries each; targeted RTX 3050 suites **56/0** across 11 suites
+  (including new pre-submission token, completion-race and 64 MiB pending
+  abandonment tests); ignored expert-transfer lib tests **3/0**;
+  `scripts/verify.sh --cuda` exit 0; rustfmt/docs (links checked after final
+  docs update)/fixtures/native-pin/hash/diff checks pass; standard Clippy exit
+  0 with the same 7 pre-existing library warning lines, strict `-D warnings`
+  remains blocked by those pre-existing diagnostics. External-model Qwen2.5
+  test filtered (`FORGE_PAGED_KV_MODEL` unset); manual/real-model/benchmark
+  validation is **NOT TESTED**. In-flight CUDA cancellation and nonblocking
+  abandonment of non-Send ggml lease/tensor handles remain unsupported and
+  explicitly documented. See
+  [`docs/evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md`](docs/evidence/FC_TRANSFER_CANCELLATION_2026-12-31/README.md).
+
 ## Unreleased — FC-TRANSFER-LIFECYCLE endpoint reservation and timeout hardening (2026-12-31)
 
 ### Fixed
@@ -25,7 +73,7 @@
   patches / 30 files and RTX 3050: CPU and CUDA-linked workspace **593 passed /
   0 failed / 91 ignored** each; targeted RTX 3050 suites **54/0**; ignored
   expert-transfer lib tests **3/0**; `scripts/verify.sh --cuda` exit 0;
-  rustfmt/docs (892 links/163 files/0 missing)/fixtures/native-pin/hash/diff
+  rustfmt/docs (900 links/164 files/0 missing)/fixtures/native-pin/hash/diff
   checks pass. Standard Clippy exit 0 with pre-existing warning lines; strict
   `-D warnings` remains blocked by the same 7 pre-existing library diagnostics.
   External-model Qwen2.5 test was filtered (`FORGE_PAGED_KV_MODEL` unset);

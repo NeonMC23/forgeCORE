@@ -188,7 +188,11 @@ D2D copies and peer access allocations are explicitly unsupported.
   - In-flight cancellation is explicitly unsupported: `GpuTransfer::cancel`
     returns `GpuError::CancellationUnsupported` (native status
     `FGPU_CANCELLATION_UNSUPPORTED`) and leaves the operation unchanged;
-    completed operations return their report. Query/wait returns complete
+    completed operations return their report after native cancel polls
+    completion first. Additive `request_cancel()` reports
+    `CompletedBeforeCancellation` or `CancellationRequestedNotInterruptible`
+    (or fail-closed retention), and `abandon()` explicitly detaches a pending
+    caller to provider-owned completion retention. Query/wait returns complete
     reports with byte counts, direction, asynchronous/pinned flags,
     submit/wait/duration nanoseconds and truthful GPU event timing.
 - `GpuStreamingBinding`: binds a runtime buffer to `GpuResourceKind`
